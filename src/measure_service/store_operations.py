@@ -56,9 +56,14 @@ _OPTIONAL_ACQUISITION_TABLES = {
     "acquisitions",
     "acquisition_files",
 }
+_OPTIONAL_ANNOTATION_TABLES = {
+    "record_annotation_revisions",
+    "record_annotations",
+}
 _OPTIONAL_TABLE_GROUPS = (
     _OPTIONAL_SUGGESTION_TABLES,
     _OPTIONAL_ACQUISITION_TABLES,
+    _OPTIONAL_ANNOTATION_TABLES,
     {"ms_traces", "ms_trace_rows"},
 )
 

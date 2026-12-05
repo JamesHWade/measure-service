@@ -41,6 +41,7 @@ from . import (
     result_tables,
     retention,
     tool_catalog,
+    vocabularies,
 )
 from . import experiments as registry
 from .acquisition_models import MAX_MEMBER_BYTES
@@ -251,13 +252,20 @@ def source_for(owner: str, dataset_id: str) -> dict[str, Any] | None:
 
 
 def register_dataset(
-    owner: str, dataset: Dataset, source: dict[str, Any] | None = None
+    owner: str,
+    dataset: Dataset,
+    source: dict[str, Any] | None = None,
+    annotations: list[vocabularies.VocabularyAnnotationSpec] | None = None,
 ) -> dict[str, Any]:
+    if annotations:
+        vocabularies.normalize_annotations(annotations)
     payload = dataset.model_dump(mode="json")
     serialized = canonical(payload)
     if len(serialized.encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise ValueError("Dataset exceeds the request-size limit")
     dataset_id, digest, created = str(uuid.uuid4()), sha256(payload), now()
+    annotation_revision = 0
+    stored_annotations: list[dict[str, Any]] = []
     with connect() as con:
         con.execute(
             "INSERT INTO datasets VALUES (?, ?, ?, ?, ?)",
@@ -274,13 +282,20 @@ def register_dataset(
                     canonical(source["mapping"]),
                 ),
             )
+        if annotations:
+            annotation_revision, stored_annotations = vocabularies.insert_initial_annotations(
+                con, owner, "dataset", dataset_id, annotations, created
+            )
     return {
         "dataset_id": dataset_id,
+        "catalog_id": vocabularies.catalog_id("dataset", dataset_id),
         "input_sha256": digest,
         "source_sha256": None if source is None else source["source_sha256"],
         "created_at": created,
         "trace_count": len(dataset.traces),
         "point_count": sum(len(t.axis) for t in dataset.traces),
+        "annotation_revision": annotation_revision,
+        "annotations": stored_annotations,
     }
 
 
@@ -500,6 +515,7 @@ def measurement_registry_capabilities(ctx: Context) -> dict[str, Any]:
         "qualification": "experimental",
         "storage": "single_node_sqlite",
         "tool_catalog": mcp.catalog_configuration(),
+        "vocabularies": vocabularies.vocabulary_capabilities(),
         "experiment_specs": "immutable",
         "design_lineage": {
             "profile": design_lineage.LINEAGE_PROFILE,
@@ -681,6 +697,65 @@ def measurement_method_capabilities(ctx: Context) -> dict[str, Any]:
             "violations": MAX_VIOLATIONS,
         },
     }
+
+
+@mcp.tool(annotations=RETRY_WRITE, structured_output=True)
+def measurement_annotate_record(
+    record_kind: vocabularies.RecordKind,
+    record_id: RecordId,
+    annotations: Annotated[
+        list[vocabularies.VocabularyAnnotationSpec],
+        Field(min_length=1, max_length=vocabularies.MAX_ANNOTATIONS_PER_BATCH),
+    ],
+    idempotency_key: RequestKey,
+    ctx: Context,
+    reason: Annotated[
+        StrictStr, Field(min_length=1, max_length=vocabularies.MAX_NOTE_TEXT)
+    ] = "caller_annotation",
+) -> dict[str, Any]:
+    """Append validated published-vocabulary annotations to an owned dataset, acquisition, analysis or result as a new immutable annotation revision. Rejects unrecognized vocabularies and malformed identifiers."""
+    return vocabularies.annotate_record(
+        identity(ctx),
+        record_kind,
+        record_id,
+        annotations,
+        idempotency_key,
+        reason=reason,
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_get_record_annotations(
+    record_kind: vocabularies.RecordKind,
+    record_id: RecordId,
+    ctx: Context,
+) -> dict[str, Any]:
+    """Read declared vocabulary annotations, catalog identifier and append-only revision history for an owned dataset, acquisition, analysis or result."""
+    return vocabularies.get_record_annotations(identity(ctx), record_kind, record_id)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_lookup_by_term(
+    vocabulary: Annotated[StrictStr, Field(min_length=1, max_length=64)],
+    term_id: Annotated[StrictStr, Field(min_length=1, max_length=vocabularies.MAX_TERM_TEXT)],
+    ctx: Context,
+    record_kind: vocabularies.LookupRecordKind = "any",
+    element: vocabularies.ElementKind | None = None,
+    vocabulary_version: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = None,
+    offset: Annotated[StrictInt, Field(ge=0)] = 0,
+    limit: Annotated[StrictInt, Field(ge=1, le=vocabularies.MAX_LOOKUP_PAGE)] = 20,
+) -> dict[str, Any]:
+    """Find caller-owned records carrying an exact declared vocabulary term. Returns a bounded page with identical empty results for unknown terms and terms with no visible matches."""
+    return vocabularies.lookup_by_term(
+        identity(ctx),
+        vocabulary,
+        term_id,
+        record_kind=record_kind,
+        element=element,
+        vocabulary_version=vocabulary_version,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @mcp.tool(annotations=READ, structured_output=True)
@@ -1156,6 +1231,7 @@ async def measurement_capabilities(ctx: Context) -> dict[str, Any]:
         "service": "measure-separations",
         "qualification": "experimental",
         "backend": result,
+        "vocabularies": vocabularies.vocabulary_capabilities(),
         "input_formats": [
             "structured_traces",
             "delimited_single_trace",
@@ -1266,9 +1342,22 @@ def measurement_read_ms_trace(
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
-def measurement_register_dataset(dataset: Dataset, ctx: Context) -> dict[str, Any]:
+def measurement_register_dataset(
+    dataset: Dataset,
+    ctx: Context,
+    annotations: Annotated[
+        list[vocabularies.VocabularyAnnotationSpec] | None,
+        Field(
+            max_length=vocabularies.MAX_ANNOTATIONS_PER_BATCH,
+            description=(
+                "Optional explicitly declared vocabulary terms for this dataset. "
+                "Never inferred from titles or column names."
+            ),
+        ),
+    ] = None,
+) -> dict[str, Any]:
     """Register bounded one-dimensional traces and their sample, injection, detector and unit metadata."""
-    return register_dataset(identity(ctx), dataset)
+    return register_dataset(identity(ctx), dataset, annotations=annotations)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
@@ -1280,13 +1369,20 @@ def measurement_register_csv(
     metadata: TraceMetadata,
     ctx: Context,
     delimiter: Literal[",", "\t", ";"] = ",",
+    annotations: Annotated[
+        list[vocabularies.VocabularyAnnotationSpec] | None,
+        Field(
+            max_length=vocabularies.MAX_ANNOTATIONS_PER_BATCH,
+            description="Optional explicitly declared vocabulary terms for this dataset.",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Register one explicitly mapped numeric trace from bounded CSV/TSV text; metadata are the same as for a Trace, excluding axis and signal."""
     owner = identity(ctx)
     traces, source = parse_csv(
         csv_text, axis_column, [CSVChannel(column=signal_column, metadata=metadata)], delimiter
     )
-    return register_dataset(owner, Dataset(title=title, traces=traces), source)
+    return register_dataset(owner, Dataset(title=title, traces=traces), source, annotations)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
@@ -1297,11 +1393,18 @@ def measurement_register_wide_csv(
     channels: Annotated[list[CSVChannel], Field(min_length=1, max_length=MAX_TRACES)],
     ctx: Context,
     delimiter: Literal[",", "\t", ";"] = ",",
+    annotations: Annotated[
+        list[vocabularies.VocabularyAnnotationSpec] | None,
+        Field(
+            max_length=vocabularies.MAX_ANNOTATIONS_PER_BATCH,
+            description="Optional explicitly declared vocabulary terms for this dataset.",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Register multiple explicitly mapped detector columns that share one numeric axis; retain the source text and mapping."""
     owner = identity(ctx)
     traces, source = parse_csv(csv_text, axis_column, channels, delimiter)
-    return register_dataset(owner, Dataset(title=title, traces=traces), source)
+    return register_dataset(owner, Dataset(title=title, traces=traces), source, annotations)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
@@ -1314,13 +1417,20 @@ def measurement_register_long_csv(
     groups: Annotated[list[CSVGroup], Field(min_length=1, max_length=MAX_TRACES)],
     ctx: Context,
     delimiter: Literal[",", "\t", ";"] = ",",
+    annotations: Annotated[
+        list[vocabularies.VocabularyAnnotationSpec] | None,
+        Field(
+            max_length=vocabularies.MAX_ANNOTATIONS_PER_BATCH,
+            description="Optional explicitly declared vocabulary terms for this dataset.",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Register row-oriented traces grouped by explicit column values, with a separate axis and metadata for each group."""
     owner = identity(ctx)
     traces, source = parse_long_csv(
         csv_text, axis_column, signal_column, group_columns, groups, delimiter
     )
-    return register_dataset(owner, Dataset(title=title, traces=traces), source)
+    return register_dataset(owner, Dataset(title=title, traces=traces), source, annotations)
 
 
 @mcp.tool(annotations=READ, structured_output=True)
@@ -1341,12 +1451,19 @@ def measurement_inspect_dataset(dataset_id: str, ctx: Context) -> dict[str, Any]
         )
         traces.append(summary)
     source_info = None if source is None else {k: v for k, v in source.items() if k != "content"}
+    with registry_connection() as con:
+        annotation_revision, annotations = vocabularies.read_annotations_for_connection(
+            con, owner, "dataset", dataset_id
+        )
     return {
         "dataset_id": dataset_id,
+        "catalog_id": vocabularies.catalog_id("dataset", dataset_id),
         "input_sha256": digest,
         "title": dataset["title"],
         "traces": traces,
         "source": source_info,
+        "annotation_revision": annotation_revision,
+        "annotations": annotations,
     }
 
 
@@ -1665,15 +1782,21 @@ def measurement_get_analysis(analysis_id: str, ctx: Context) -> dict[str, Any]:
     with registry_connection() as con:
         origin = get_import_origin(con, owner, "analysis", analysis_id)
         input_origin = get_import_origin(con, owner, "dataset", record["dataset_id"])
+        annotation_revision, annotations = vocabularies.read_annotations_for_connection(
+            con, owner, "analysis", analysis_id
+        )
     result = record.pop("result")
     record.update(
         {
+            "catalog_id": vocabularies.catalog_id("analysis", analysis_id),
             "status": "completed_with_warnings" if result.get("warnings") else "completed",
             "qualification": "experimental",
             "summary": result.get("summary", {"peak_count": result.get("peak_count")}),
             "diagnostics": result.get("diagnostics"),
             "warnings": result.get("warnings", []),
             "notes": result.get("notes", []),
+            "annotation_revision": annotation_revision,
+            "annotations": annotations,
         }
     )
     if origin is not None:

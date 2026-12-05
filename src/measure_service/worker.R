@@ -692,7 +692,15 @@ analyze <- function(input) {
             getNamespaceExports("measure")
         ),
       centroid_xic_support = requireNamespace("measure", quietly = TRUE) &&
-        "measure_ms_trace" %in% getNamespaceExports("measure")
+        "measure_ms_trace" %in% getNamespaceExports("measure"),
+      vocabulary_annotations_support = requireNamespace(
+        "measure",
+        quietly = TRUE
+      ) &&
+        all(
+          c("measure_vocabularies", "measure_annotate") %in%
+            getNamespaceExports("measure")
+        )
     ))
   }
   if (

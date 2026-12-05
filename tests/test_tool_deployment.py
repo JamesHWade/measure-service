@@ -65,7 +65,7 @@ def test_production_mcp_filters_tools_and_enforces_runtime_trace_limit(tmp_path,
     async def run():
         async with create_connected_server_and_client_session(server.mcp._mcp_server) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 17
+            assert len(tools) == 20
             assert all(
                 tool.meta[tool_catalog.TOOL_GROUP_META_KEY] in {"discovery", "traces", "evidence"}
                 for tool in tools
@@ -90,7 +90,7 @@ def test_production_mcp_filters_tools_and_enforces_runtime_trace_limit(tmp_path,
             )
             assert rejected.isError
             assert "50000" in rejected.content[0].text or "50,000" in rejected.content[0].text
-            assert len(await server.mcp.registered_tools()) == 82
+            assert len(await server.mcp.registered_tools()) == 85
 
     asyncio.run(run())
     assert not (tmp_path / "absent").exists()

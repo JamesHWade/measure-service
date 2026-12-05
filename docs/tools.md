@@ -11,13 +11,14 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 82 tools.
+The current catalog contains 85 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
 | `measurement_abandon_campaign_suggestion_attempt` | `campaigns` | `suggestion_attempt_id`, `expected_start_sha256`, `reason`, `idempotency_key` | write | idempotent |
 | `measurement_analyze_chromatogram` | `traces` | `dataset_id`, `trace_id`, `method` | write | creates new record |
 | `measurement_analyze_sec` | `sec` | `dataset_id`, `trace_id`, `method` | write | creates new record |
+| `measurement_annotate_record` | `discovery` | `record_kind`, `record_id`, `annotations`, `idempotency_key` | write | idempotent |
 | `measurement_cancel_chromatogram_batch` | `batches` | `batch_id`, `idempotency_key`, `expected_revision` | write | idempotent |
 | `measurement_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_compare_sec` | `sec` | `analysis_ids` | read | idempotent |
@@ -50,6 +51,7 @@ The current catalog contains 82 tools.
 | `measurement_get_observation` | `observations` | `observation_id` | read | idempotent |
 | `measurement_get_observation_contract` | `observations` | `contract_id` | read | idempotent |
 | `measurement_get_observation_snapshot` | `observations` | `snapshot_id` | read | idempotent |
+| `measurement_get_record_annotations` | `discovery` | `record_kind`, `record_id` | read | idempotent |
 | `measurement_get_result` | `experiments` | `result_id` | read | idempotent |
 | `measurement_get_result_table_import` | `experiments` | `import_id` | read | idempotent |
 | `measurement_get_retention_model` | `retention` | `model_id` | read | idempotent |
@@ -61,6 +63,7 @@ The current catalog contains 82 tools.
 | `measurement_list_experiments` | `experiments` | — | read | idempotent |
 | `measurement_list_methods` | `methods` | — | read | idempotent |
 | `measurement_list_results` | `experiments` | `attempt_id` | read | idempotent |
+| `measurement_lookup_by_term` | `discovery` | `vocabulary`, `term_id` | read | idempotent |
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
 | `measurement_preview_result_table` | `experiments` | `spec` | read | idempotent |
@@ -111,6 +114,10 @@ Process one trace and detect/integrate peaks using measure; peak areas are not c
 ### `measurement_analyze_sec`
 
 Calculate relative SEC molecular-weight moments from a baseline-corrected concentration trace and explicit standards.
+
+### `measurement_annotate_record`
+
+Append validated published-vocabulary annotations to an owned dataset, acquisition, analysis or result as a new immutable annotation revision. Rejects unrecognized vocabularies and malformed identifiers.
 
 ### `measurement_cancel_chromatogram_batch`
 
@@ -240,6 +247,10 @@ Read an owned observation contract and its exact input digest; declarations do n
 
 Read immutable owned snapshot membership; later result corrections or attempt revisions cannot change its contents.
 
+### `measurement_get_record_annotations`
+
+Read declared vocabulary annotations, catalog identifier and append-only revision history for an owned dataset, acquisition, analysis or result.
+
 ### `measurement_get_result`
 
 Retrieve an immutable outcome with evidence provenance, attempt revision and any later superseding result.
@@ -283,6 +294,10 @@ List compact method identities in a bounded owner-scoped page.
 ### `measurement_list_results`
 
 List compact current outcome heads or the full result history for an owned attempt; no missing outcome is converted to zero.
+
+### `measurement_lookup_by_term`
+
+Find caller-owned records carrying an exact declared vocabulary term. Returns a bounded page with identical empty results for unknown terms and terms with no visible matches.
 
 ### `measurement_method_capabilities`
 
