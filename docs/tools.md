@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 85 tools.
+The current catalog contains 86 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ The current catalog contains 85 tools.
 | `measurement_analyze_chromatogram` | `traces` | `dataset_id`, `trace_id`, `method` | write | creates new record |
 | `measurement_analyze_sec` | `sec` | `dataset_id`, `trace_id`, `method` | write | creates new record |
 | `measurement_annotate_record` | `discovery` | `record_kind`, `record_id`, `annotations`, `idempotency_key` | write | idempotent |
+| `measurement_applicable_tools` | `discovery` | `record_id` | read | idempotent |
 | `measurement_cancel_chromatogram_batch` | `batches` | `batch_id`, `idempotency_key`, `expected_revision` | write | idempotent |
 | `measurement_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_compare_sec` | `sec` | `analysis_ids` | read | idempotent |
@@ -118,6 +119,10 @@ Calculate relative SEC molecular-weight moments from a baseline-corrected concen
 ### `measurement_annotate_record`
 
 Append validated published-vocabulary annotations to an owned dataset, acquisition, analysis or result as a new immutable annotation revision. Rejects unrecognized vocabularies and malformed identifiers.
+
+### `measurement_applicable_tools`
+
+Report which cataloged tools structurally apply to an owned dataset or acquisition, which do not and why, which could apply with missing context or prior steps, and workflow next steps. Does not rank scientific suitability or execute any tool.
 
 ### `measurement_cancel_chromatogram_batch`
 

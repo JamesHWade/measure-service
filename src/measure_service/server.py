@@ -26,6 +26,7 @@ from . import (
     analysis_evidence,
     analysis_pages,
     analysis_runtime,
+    applicability,
     batch_exports,
     batches,
     campaign_protocol_registry,
@@ -755,6 +756,23 @@ def measurement_lookup_by_term(
         vocabulary_version=vocabulary_version,
         offset=offset,
         limit=limit,
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_applicable_tools(
+    record_id: RecordId,
+    ctx: Context,
+    record_kind: applicability.ApplicabilityRecordKind = "dataset",
+    context: applicability.ApplicabilityContext | None = None,
+) -> dict[str, Any]:
+    """Report which cataloged tools structurally apply to an owned dataset or acquisition, which do not and why, which could apply with missing context or prior steps, and workflow next steps. Does not rank scientific suitability or execute any tool."""
+    return applicability.applicable_tools_for_record(
+        identity(ctx),
+        record_id,
+        record_kind=record_kind,
+        context=context,
+        enabled_groups=mcp._selected_groups,
     )
 
 

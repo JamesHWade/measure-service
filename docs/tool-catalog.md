@@ -41,7 +41,7 @@ validation or storage access. The setting is a deployment-wide catalog filter;
 it does not change the service's identity,
 access, retention, or storage policy.
 
-The trace-only example offers 20 tools. Add `sec` or `batches` for those
+The trace-only example offers 21 tools. Add `sec` or `batches` for those
 workflows; groups do not implicitly enable other groups. The installed
 two-account numerical pilot additionally needs `experiments` and `sec` along
 with `discovery`, `traces` and `evidence`. Select the full default catalog when

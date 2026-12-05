@@ -700,6 +700,14 @@ analyze <- function(input) {
         all(
           c("measure_vocabularies", "measure_annotate") %in%
             getNamespaceExports("measure")
+        ),
+      step_applicability_support = requireNamespace(
+        "measure",
+        quietly = TRUE
+      ) &&
+        all(
+          c("measure_step_applicability", "measure_applicable_steps") %in%
+            getNamespaceExports("measure")
         )
     ))
   }
