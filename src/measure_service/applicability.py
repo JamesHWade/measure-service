@@ -12,12 +12,13 @@ import json
 import math
 import os
 import sqlite3
+import sys
 from collections.abc import Iterable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import tool_catalog, vocabularies
+from . import batch_exports, tool_catalog, vocabularies
 from .storage import registry_connection
 
 APPLICABILITY_PROFILE = "measure-service.tool-applicability.v1"
@@ -146,6 +147,30 @@ def _count_where(
     return int(row[0]) if row is not None else 0
 
 
+def _distinct_values_where(
+    con: sqlite3.Connection,
+    table: str,
+    column: str,
+    clause: str,
+    params: tuple[Any, ...],
+) -> list[str]:
+    if not _table_exists(con, table):
+        return []
+    rows = con.execute(
+        f'SELECT DISTINCT "{column}" FROM "{table}" WHERE {clause}', params
+    ).fetchall()
+    return [str(row[0]) for row in rows if row[0] is not None]
+
+
+def _cached_chromatogram_evidence_count(owner: str, analysis_ids: list[str]) -> int:
+    if not analysis_ids:
+        return 0
+    server_mod = sys.modules.get("measure_service.server")
+    if server_mod is None:
+        return 0
+    return int(server_mod.cached_evidence_count(owner, analysis_ids))
+
+
 def _dataset_structure(
     con: sqlite3.Connection,
     owner: str,
@@ -185,12 +210,14 @@ def _dataset_structure(
 
     has_retained_source = _count_where(con, "dataset_sources", "dataset_id=?", (dataset_id,)) > 0
     analysis_count = _count_where(con, "analyses", "owner=? AND dataset_id=?", (owner, dataset_id))
-    chromatogram_analysis_count = _count_where(
+    chromatogram_analysis_ids = _distinct_values_where(
         con,
         "analyses",
+        "id",
         "owner=? AND dataset_id=? AND kind=?",
         (owner, dataset_id, "chromatogram"),
     )
+    chromatogram_analysis_count = len(chromatogram_analysis_ids)
     quantifiable_peak_count = _quantifiable_peak_count(con, owner, dataset_id)
     sec_analysis_count = _count_where(
         con,
@@ -204,11 +231,22 @@ def _dataset_structure(
         "owner=? AND kind=?",
         (owner, "sec"),
     )
+    chromatogram_batch_ids = _distinct_values_where(
+        con,
+        "analysis_batch_items",
+        "batch_id",
+        "owner=? AND dataset_id=?",
+        (owner, dataset_id),
+    )
     chromatogram_batch_count = _count_where(
         con,
         "analysis_batch_items",
         "owner=? AND dataset_id=?",
         (owner, dataset_id),
+    )
+    captured_batch_export_count = batch_exports.cached_export_count(owner, chromatogram_batch_ids)
+    captured_chromatogram_evidence_count = _cached_chromatogram_evidence_count(
+        owner, chromatogram_analysis_ids
     )
     annotation_revision, annotations = vocabularies.read_annotations_for_connection(
         con, owner, "dataset", dataset_id
@@ -236,6 +274,8 @@ def _dataset_structure(
             "sec_analysis_count": sec_analysis_count,
             "owner_sec_analysis_count": owner_sec_analysis_count,
             "chromatogram_batch_count": chromatogram_batch_count,
+            "captured_batch_export_count": captured_batch_export_count,
+            "captured_chromatogram_evidence_count": captured_chromatogram_evidence_count,
             "ms_trace_count": 0,
             "array_count": 0,
             "scan_count": 0,
@@ -346,6 +386,8 @@ def _acquisition_structure(
             "sec_analysis_count": 0,
             "owner_sec_analysis_count": 0,
             "chromatogram_batch_count": 0,
+            "captured_batch_export_count": 0,
+            "captured_chromatogram_evidence_count": 0,
             "ms_trace_count": ms_trace_count,
             "array_count": array_count,
             "scan_count": scan_count,
@@ -373,6 +415,14 @@ def _context_requirement_reason(requirement: str) -> str:
         ),
         "prior_ms_trace": "Requires at least one extracted MS trace from this acquisition.",
         "chromatogram_batch": "Requires a declared chromatogram batch referencing this dataset.",
+        "captured_batch_export": (
+            "Requires a live captured batch export snapshot from "
+            "measurement_export_chromatogram_batch in this server process."
+        ),
+        "captured_chromatogram_evidence": (
+            "Requires a live captured chromatogram evidence snapshot from "
+            "measurement_get_chromatogram_evidence in this server process."
+        ),
     }
     return descriptions.get(requirement, f"Missing required context: {requirement}.")
 
@@ -502,41 +552,42 @@ def _build_next_in_workflow(
                     "Compute relative SEC molecular-weight averages and distribution.",
                 )
             )
-        if state["analysis_count"] == 0:
+        if state["chromatogram_analysis_count"] == 0:
             candidates.append(
                 (
                     "measurement_analyze_chromatogram",
                     "Run baseline/smoothing/peak integration on a 1D trace.",
                 )
             )
+            if state["chromatogram_batch_count"] == 0:
+                candidates.append(
+                    (
+                        "measurement_create_chromatogram_batch",
+                        "Create a frozen chromatogram batch for multi-trace processing.",
+                    )
+                )
+        else:
             candidates.append(
                 (
-                    "measurement_create_chromatogram_batch",
-                    "Create a frozen chromatogram batch for multi-trace processing.",
+                    "measurement_get_chromatogram_evidence",
+                    "Capture linked raw/processed trace and peak evidence.",
                 )
             )
-        else:
-            if state["chromatogram_analysis_count"] > 0:
+            if state["quantifiable_peak_count"] > 0:
                 candidates.append(
                     (
-                        "measurement_get_chromatogram_evidence",
-                        "Capture linked raw/processed trace and peak evidence.",
+                        "measurement_quantify_peak",
+                        "Quantify a detected peak against calibration response standards.",
                     )
                 )
-                if state["quantifiable_peak_count"] > 0:
-                    candidates.append(
-                        (
-                            "measurement_quantify_peak",
-                            "Quantify a detected peak against calibration response standards.",
-                        )
-                    )
-            if state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2:
-                candidates.append(
-                    (
-                        "measurement_compare_sec",
-                        "Compare completed SEC analyses and check comparability flags.",
-                    )
+        if state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2:
+            candidates.append(
+                (
+                    "measurement_compare_sec",
+                    "Compare completed SEC analyses and check comparability flags.",
                 )
+            )
+        if state["analysis_count"] > 0:
             candidates.append(
                 (
                     "measurement_get_analysis",
@@ -676,6 +727,8 @@ def applicable_tools_for_record(
         ),
         "prior_ms_trace": state["ms_trace_count"] >= 1,
         "chromatogram_batch": state["chromatogram_batch_count"] >= 1,
+        "captured_batch_export": state["captured_batch_export_count"] >= 1,
+        "captured_chromatogram_evidence": state["captured_chromatogram_evidence_count"] >= 1,
     }
 
     applicable: list[dict[str, Any]] = []

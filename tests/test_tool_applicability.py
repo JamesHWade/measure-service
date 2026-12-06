@@ -13,6 +13,9 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from measure_service import (
     acquisition_models,
     acquisition_store,
+    analysis_evidence,
+    batch_exports,
+    batches,
     server,
     storage,
     tool_catalog,
@@ -25,6 +28,7 @@ from measure_service.applicability import (
     ApplicabilityContext,
     applicable_tools_for_record,
 )
+from measure_service.capture_cache import CaptureCache
 from measure_service.vocabularies import VocabularyAnnotationSpec
 
 
@@ -625,3 +629,121 @@ def test_deterministic_model_client_selection_evaluation(tmp_path, monkeypatch):
     assert len(evaluation_rows) == 6
     assert guided_hits == len(cases), json.dumps(evaluation_rows, indent=2)
     assert guided_hits > baseline_hits, json.dumps(evaluation_rows, indent=2)
+
+
+def test_chromatogram_workflow_progress_independent_of_sec(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+
+    sec_ds = server.register_dataset(
+        "local",
+        Dataset(
+            title="SEC with completed SEC run",
+            traces=[_scalar_trace(separation="SEC", detector="RI")],
+        ),
+    )
+    with storage.connect() as con:
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "sec-only",
+                "local",
+                sec_ds["dataset_id"],
+                "t1",
+                "sec",
+                "{}",
+                "{}",
+                "{}",
+                "2026-12-05T00:00:00Z",
+            ),
+        )
+
+    chrom_report = applicable_tools_for_record(
+        "local",
+        sec_ds["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(task_focus="chromatogram"),
+    )
+    chrom_next = [step["tool"] for step in chrom_report["next_in_workflow"]]
+    assert "measurement_analyze_chromatogram" in chrom_next
+
+
+def test_captured_export_and_evidence_gates(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+    monkeypatch.setattr(
+        batch_exports, "_CAPTURE_CACHE", CaptureCache(max_bytes=batch_exports.MAX_EXPORT_BYTES)
+    )
+    monkeypatch.setattr(
+        server, "_EVIDENCE_CAPTURE_CACHE", CaptureCache(max_bytes=server.MAX_EVIDENCE_CACHE_BYTES)
+    )
+
+    lc_rec = server.register_dataset(
+        "local",
+        Dataset(title="LC snapshot gate", traces=[_scalar_trace(separation="LC", detector="UV")]),
+    )
+    batch = batches.create_batch(
+        "local",
+        {
+            "title": "Exportable batch",
+            "method": {},
+            "inputs": [{"dataset_id": lc_rec["dataset_id"], "trace_id": "t1", "role": "reference"}],
+        },
+        "batch-create-1",
+    )
+    chrom_result = {
+        "kind": "chromatogram",
+        "peak_count": 1,
+        "peaks": [
+            {
+                "peak_id": 1,
+                "location": 3.0,
+                "height": 1.2,
+                "left_base": 1.0,
+                "right_base": 5.0,
+                "prominence": 1.1,
+                "area": 4.0,
+            }
+        ],
+        "processed_trace": {"axis": [1.0, 2.0, 3.0, 4.0, 5.0], "signal": [0.1, 0.4, 1.2, 0.5, 0.1]},
+        "warnings": [],
+        "notes": [],
+    }
+    _, digest = server.dataset_for("local", lc_rec["dataset_id"])
+    saved = server.save_analysis(
+        "local",
+        lc_rec["dataset_id"],
+        "t1",
+        "chromatogram",
+        server.ChromatogramMethod().model_dump(mode="json"),
+        chrom_result,
+        digest,
+    )
+
+    before_capture = applicable_tools_for_record(
+        "local", lc_rec["dataset_id"], record_kind="dataset"
+    )
+    before_could = _bucket_map(before_capture["could_apply"])
+    assert before_could["measurement_read_chromatogram_batch_export"]["missing_requirements"] == [
+        "captured_batch_export"
+    ]
+    assert before_could["measurement_read_chromatogram_evidence"]["missing_requirements"] == [
+        "captured_chromatogram_evidence"
+    ]
+
+    batch_exports.export_batch("local", batch["batch_id"], batch["revision"], "references")
+    store_identity = server._evidence_store_identity()
+    snapshot = analysis_evidence.capture_evidence(
+        server._owned_chromatogram_evidence("local", saved["analysis_id"])
+    )
+    manifest = analysis_evidence.manifest_for(snapshot)
+    server._cache_evidence_snapshot(
+        "local", saved["analysis_id"], manifest["evidence_sha256"], snapshot, store_identity
+    )
+
+    after_capture = applicable_tools_for_record(
+        "local", lc_rec["dataset_id"], record_kind="dataset"
+    )
+    after_app = _bucket_map(after_capture["applicable"])
+    assert "measurement_read_chromatogram_batch_export" in after_app
+    assert "measurement_read_chromatogram_evidence" in after_app

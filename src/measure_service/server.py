@@ -14,6 +14,7 @@ import io
 import json
 import os
 import uuid
+from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -1772,6 +1773,22 @@ def _cached_evidence_snapshot(owner: str, analysis_id: str, digest: str) -> Any:
     if snapshot is None:
         raise ValueError("Evidence snapshot was not found or is not accessible; request a manifest")
     return snapshot
+
+
+def cached_evidence_count(owner: str, analysis_ids: Collection[str]) -> int:
+    """Count live captured chromatogram evidence snapshots for ``analysis_ids``."""
+    if not analysis_ids:
+        return 0
+    try:
+        identity = _evidence_store_identity()
+    except ValueError:
+        return 0
+    targets = set(analysis_ids)
+    return sum(
+        1
+        for key, _ in _EVIDENCE_CAPTURE_CACHE.owner_items((identity, owner))
+        if isinstance(key, tuple) and len(key) >= 1 and key[0] in targets
+    )
 
 
 @mcp.tool(annotations=READ, structured_output=True)

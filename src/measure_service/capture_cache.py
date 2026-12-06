@@ -166,6 +166,17 @@ class CaptureCache:
             self._prune_expired(self._clock())
             return sum(bucket == owner_bucket for bucket, _ in self._entries)
 
+    def owner_items(self, owner_bucket: tuple[Hashable, ...]) -> tuple[tuple[Hashable, Any], ...]:
+        """Return live ``(key, value)`` pairs for ``owner_bucket`` without refreshing LRU."""
+        owner_bucket = self._validate_owner_bucket(owner_bucket)
+        with self._lock:
+            self._prune_expired(self._clock())
+            return tuple(
+                (key, capture.value)
+                for (bucket, key), capture in self._entries.items()
+                if bucket == owner_bucket
+            )
+
     def _fits(self, count: int, owner_count: int, size_bytes: int) -> bool:
         return (
             count <= self.max_entries
