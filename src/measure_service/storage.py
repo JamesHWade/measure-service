@@ -277,6 +277,29 @@ def _connect_at(path: Path) -> sqlite3.Connection:
       FOREIGN KEY(observation_id) REFERENCES analytical_observations(id),
       FOREIGN KEY(attempt_id, attempt_revision) REFERENCES attempt_revisions(attempt_id, revision)
     );
+    CREATE TABLE IF NOT EXISTS record_annotation_revisions (
+      owner TEXT NOT NULL, record_kind TEXT NOT NULL, record_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, digest TEXT NOT NULL, declared_by TEXT NOT NULL,
+      reason TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY(record_kind, record_id, revision)
+    );
+    CREATE INDEX IF NOT EXISTS record_annotation_revisions_owner_lookup
+      ON record_annotation_revisions(owner, record_kind, record_id, revision);
+    CREATE TABLE IF NOT EXISTS record_annotations (
+      owner TEXT NOT NULL, record_kind TEXT NOT NULL, record_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+      target_type TEXT NOT NULL, target_id TEXT, element TEXT NOT NULL,
+      vocabulary TEXT NOT NULL, term_id TEXT NOT NULL,
+      vocabulary_version TEXT NOT NULL, label TEXT, declared_by TEXT NOT NULL,
+      note TEXT, created_at TEXT NOT NULL,
+      PRIMARY KEY(record_kind, record_id, revision, ordinal),
+      FOREIGN KEY(record_kind, record_id, revision)
+        REFERENCES record_annotation_revisions(record_kind, record_id, revision)
+    );
+    CREATE INDEX IF NOT EXISTS record_annotations_owner_term
+      ON record_annotations(owner, vocabulary, term_id, record_kind, record_id);
+    CREATE INDEX IF NOT EXISTS record_annotations_owner_record
+      ON record_annotations(owner, record_kind, record_id, revision, ordinal);
     """)
     try:
         ensure_proposal_repetition_schema(con)

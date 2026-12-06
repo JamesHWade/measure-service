@@ -59,6 +59,9 @@ _NATIVE_ACQUISITION_TABLES = {"acquisitions", "acquisition_files", "ms_traces", 
 _NATIVE_ACQUISITION_INDEXES = {
     "acquisitions_owner_order",
     "acquisition_files_owner_lookup",
+    "record_annotation_revisions_owner_lookup",
+    "record_annotations_owner_record",
+    "record_annotations_owner_term",
 }
 _BACKEND_IDENTITY_FIELDS = (
     "backend_id",
@@ -118,6 +121,8 @@ _SERVICE_TABLES = {
     "acquisition_files",
     "ms_traces",
     "ms_trace_rows",
+    "record_annotation_revisions",
+    "record_annotations",
 }
 _SERVICE_INDEXES = {
     "analytical_observations_contract_attempt",
@@ -148,6 +153,9 @@ _SERVICE_INDEXES = {
     "analysis_batch_events_owner_order",
     "acquisitions_owner_order",
     "acquisition_files_owner_lookup",
+    "record_annotation_revisions_owner_lookup",
+    "record_annotations_owner_record",
+    "record_annotations_owner_term",
 }
 _SERVICE_OWNER_TABLES = _SERVICE_TABLES - {
     "attempt_revisions",

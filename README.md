@@ -8,7 +8,7 @@ MCP server connecting AI assistants and automated workflows to reproducible anal
 
 ![The measure Analytical Ecosystem](assets/ecosystem-architecture.png)
 
-Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 82-tool reference).
+Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 85-tool reference).
 
 **Status: research prototype.** Local analytical workflows and a bounded
 synthetic method-optimization loop are tested. BO-MCP execution uses an optional separate
@@ -111,6 +111,7 @@ broader BO policies and instrument adapters are [roadmap work](docs/roadmap.md).
 - [Build a bundle and host on Posit Connect](docs/connect-hosting.md)
 - [Connect identity lookup cost](docs/connect-identity-cost.md)
 - [Select tool groups and inspect schema profiles](docs/tool-catalog.md)
+- [Vocabulary annotations and term lookup](docs/vocabulary-lookup.md)
 - [Operator store backup, verification and exact restore](docs/store-recovery.md)
 - [Read existing records without creating or migrating a store](docs/read-only-store.md)
 - [Analysis page and backend warning limits](docs/analysis-response-limits.md)

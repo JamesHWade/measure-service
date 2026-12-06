@@ -645,9 +645,23 @@ def validate_checkpoint(checkpoint: Any) -> dict[str, Any]:
             inspection = expected["dataset_inspection"]
             if (
                 not _exact_keys(
-                    inspection, {"dataset_id", "input_sha256", "title", "traces", "source"}
+                    inspection,
+                    {
+                        "dataset_id",
+                        "catalog_id",
+                        "input_sha256",
+                        "title",
+                        "traces",
+                        "source",
+                        "annotation_revision",
+                        "annotations",
+                    },
                 )
                 or inspection.get("dataset_id") != account["dataset_id"]
+                or inspection.get("catalog_id")
+                != f"measure-service:dataset:{account['dataset_id']}"
+                or inspection.get("annotation_revision") != 0
+                or inspection.get("annotations") != []
                 or not _sha256(inspection.get("input_sha256"))
                 or type(inspection.get("title")) is not str
                 or not 1 <= len(inspection["title"]) <= 200
