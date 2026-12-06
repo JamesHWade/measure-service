@@ -123,6 +123,7 @@ broader BO policies and instrument adapters are [roadmap work](docs/roadmap.md).
 - [Run two-account pilot checks and restart verification](docs/pilot-client.md)
 - [Record actual host acceptance](docs/pilot-host-record.md)
 - [Proposed project sharing and deletion contract](docs/project-sharing-design.md)
+- [Proposed retrieval of prior reviewed interpretations](docs/reviewed-interpretations-design.md)
 - [Roadmap and acceptance criteria](docs/roadmap.md)
 - [Hierarchical objective scores](docs/hierarchy-scores.md)
 - [MoSeS metric reconciliation](docs/moses-metric-reconciliation.md)
