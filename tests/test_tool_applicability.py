@@ -174,6 +174,7 @@ def test_applicability_for_scalar_dad_ms_and_sec_records(tmp_path, monkeypatch):
     assert "measurement_quantify_peak" in lc_could
     assert set(lc_could["measurement_quantify_peak"]["missing_requirements"]) == {
         "prior_chromatogram_analysis",
+        "prior_quantifiable_peak",
         "calibration",
     }
     assert "measurement_analyze_sec" in lc_not
@@ -347,6 +348,108 @@ def test_sec_comparison_allows_cross_dataset_owned_analyses(tmp_path, monkeypatc
             step["tool"] for step in report["next_in_workflow"] if step["status"] == "ready"
         }
         assert "measurement_compare_sec" in ready_next
+
+
+def test_sec_progress_and_quantifiable_peak_gates(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+
+    sec_ds = server.register_dataset(
+        "local",
+        Dataset(
+            title="SEC with chrom run", traces=[_scalar_trace(separation="SEC", detector="RI")]
+        ),
+    )
+    lc_empty = server.register_dataset(
+        "local",
+        Dataset(title="LC empty peaks", traces=[_scalar_trace(separation="LC", detector="UV")]),
+    )
+    lc_peaks = server.register_dataset(
+        "local",
+        Dataset(
+            title="LC with integrated peak", traces=[_scalar_trace(separation="LC", detector="UV")]
+        ),
+    )
+    with storage.connect() as con:
+        # Completed chromatogram analysis on SEC dataset, zero SEC analyses, empty peaks
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "chrom-on-sec",
+                "local",
+                sec_ds["dataset_id"],
+                "t1",
+                "chromatogram",
+                "{}",
+                json.dumps({"peaks": []}),
+                "{}",
+                "2026-12-05T00:00:00Z",
+            ),
+        )
+        # Chromatogram analysis on LC with empty peaks
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "chrom-empty",
+                "local",
+                lc_empty["dataset_id"],
+                "t1",
+                "chromatogram",
+                "{}",
+                json.dumps({"peaks": []}),
+                "{}",
+                "2026-12-05T00:01:00Z",
+            ),
+        )
+        # Chromatogram analysis on LC with a valid integrated peak
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "chrom-valid",
+                "local",
+                lc_peaks["dataset_id"],
+                "t1",
+                "chromatogram",
+                "{}",
+                json.dumps({"peaks": [{"peak_id": 1, "area": 12.5}]}),
+                "{}",
+                "2026-12-05T00:02:00Z",
+            ),
+        )
+
+    sec_report = applicable_tools_for_record(
+        "local",
+        sec_ds["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(has_calibration=True, task_focus="sec"),
+    )
+    sec_next = [step["tool"] for step in sec_report["next_in_workflow"]]
+    assert "measurement_analyze_sec" in sec_next
+
+    empty_report = applicable_tools_for_record(
+        "local",
+        lc_empty["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(has_calibration=True),
+    )
+    assert "measurement_quantify_peak" in _bucket_map(empty_report["could_apply"])
+    assert _bucket_map(empty_report["could_apply"])["measurement_quantify_peak"][
+        "missing_requirements"
+    ] == ["prior_quantifiable_peak"]
+    assert "measurement_quantify_peak" not in [
+        step["tool"] for step in empty_report["next_in_workflow"]
+    ]
+
+    valid_report = applicable_tools_for_record(
+        "local",
+        lc_peaks["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(has_calibration=True),
+    )
+    assert "measurement_quantify_peak" in _bucket_map(valid_report["applicable"])
+    assert "measurement_quantify_peak" in [
+        step["tool"] for step in valid_report["next_in_workflow"]
+    ]
 
 
 def test_tool_groups_deployment_filter_marks_disabled_applicable_tools(tmp_path, monkeypatch):

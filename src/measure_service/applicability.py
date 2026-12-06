@@ -9,6 +9,7 @@ based; it never ranks tools by scientific suitability and never executes tools.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from collections.abc import Iterable
@@ -97,6 +98,42 @@ def _table_exists(con: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
+def _quantifiable_peak_count(
+    con: sqlite3.Connection,
+    owner: str,
+    dataset_id: str,
+) -> int:
+    if not _table_exists(con, "analyses"):
+        return 0
+    rows = con.execute(
+        "SELECT result FROM analyses WHERE owner=? AND dataset_id=? AND kind=?",
+        (owner, dataset_id, "chromatogram"),
+    ).fetchall()
+    count = 0
+    for (raw_result,) in rows:
+        try:
+            parsed = json.loads(raw_result)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        peaks = parsed.get("peaks", [])
+        if not isinstance(peaks, list):
+            continue
+        for peak in peaks:
+            if not isinstance(peak, dict):
+                continue
+            area = peak.get("area")
+            if (
+                peak.get("peak_id") is not None
+                and isinstance(area, (int, float))
+                and not isinstance(area, bool)
+                and math.isfinite(area)
+            ):
+                count += 1
+    return count
+
+
 def _count_where(
     con: sqlite3.Connection,
     table: str,
@@ -154,6 +191,7 @@ def _dataset_structure(
         "owner=? AND dataset_id=? AND kind=?",
         (owner, dataset_id, "chromatogram"),
     )
+    quantifiable_peak_count = _quantifiable_peak_count(con, owner, dataset_id)
     sec_analysis_count = _count_where(
         con,
         "analyses",
@@ -194,6 +232,7 @@ def _dataset_structure(
             "has_retained_source": has_retained_source,
             "analysis_count": analysis_count,
             "chromatogram_analysis_count": chromatogram_analysis_count,
+            "quantifiable_peak_count": quantifiable_peak_count,
             "sec_analysis_count": sec_analysis_count,
             "owner_sec_analysis_count": owner_sec_analysis_count,
             "chromatogram_batch_count": chromatogram_batch_count,
@@ -303,6 +342,7 @@ def _acquisition_structure(
             "has_retained_source": False,
             "analysis_count": 0,
             "chromatogram_analysis_count": 0,
+            "quantifiable_peak_count": 0,
             "sec_analysis_count": 0,
             "owner_sec_analysis_count": 0,
             "chromatogram_batch_count": 0,
@@ -322,6 +362,10 @@ def _context_requirement_reason(requirement: str) -> str:
         "prior_analysis": "Requires at least one completed analysis on this dataset.",
         "prior_chromatogram_analysis": (
             "Requires a completed chromatogram analysis on this dataset first."
+        ),
+        "prior_quantifiable_peak": (
+            "Requires at least one integrated peak with finite numeric area from a "
+            "completed chromatogram analysis on this dataset."
         ),
         "prior_sec_analyses": (
             "Requires a completed SEC analysis on this dataset plus at least one other "
@@ -451,14 +495,14 @@ def _build_next_in_workflow(
             candidates.append(
                 ("measurement_read_source", "Inspect retained delimited source text and mapping.")
             )
-        if state["analysis_count"] == 0:
-            if "SEC" in seps:
-                candidates.append(
-                    (
-                        "measurement_analyze_sec",
-                        "Compute relative SEC molecular-weight averages and distribution.",
-                    )
+        if "SEC" in seps and state["sec_analysis_count"] == 0:
+            candidates.append(
+                (
+                    "measurement_analyze_sec",
+                    "Compute relative SEC molecular-weight averages and distribution.",
                 )
+            )
+        if state["analysis_count"] == 0:
             candidates.append(
                 (
                     "measurement_analyze_chromatogram",
@@ -479,12 +523,13 @@ def _build_next_in_workflow(
                         "Capture linked raw/processed trace and peak evidence.",
                     )
                 )
-                candidates.append(
-                    (
-                        "measurement_quantify_peak",
-                        "Quantify a detected peak against calibration response standards.",
+                if state["quantifiable_peak_count"] > 0:
+                    candidates.append(
+                        (
+                            "measurement_quantify_peak",
+                            "Quantify a detected peak against calibration response standards.",
+                        )
                     )
-                )
             if state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2:
                 candidates.append(
                     (
@@ -625,6 +670,7 @@ def applicable_tools_for_record(
         "retained_source": bool(state["has_retained_source"]),
         "prior_analysis": state["analysis_count"] >= 1,
         "prior_chromatogram_analysis": state["chromatogram_analysis_count"] >= 1,
+        "prior_quantifiable_peak": state["quantifiable_peak_count"] >= 1,
         "prior_sec_analyses": (
             state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2
         ),
