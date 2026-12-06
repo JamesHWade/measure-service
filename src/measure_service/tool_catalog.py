@@ -163,6 +163,7 @@ class ToolApplicability:
     accepted_record_kinds: tuple[str, ...] = ()
     dimensionality: tuple[str, ...] = ()
     separations: tuple[str, ...] = ()
+    accepted_axis_units: tuple[str, ...] = ()
     required_context: tuple[str, ...] = ()
     requires_r_backend: bool = False
     backend_step: str | None = None
@@ -175,6 +176,7 @@ class ToolApplicability:
             "accepted_record_kinds": list(self.accepted_record_kinds),
             "dimensionality": list(self.dimensionality),
             "separations": list(self.separations),
+            "accepted_axis_units": list(self.accepted_axis_units),
             "required_context": list(self.required_context),
             "requires_r_backend": self.requires_r_backend,
             "backend_step": self.backend_step,
@@ -520,11 +522,12 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         accepted_record_kinds=("dataset",),
         dimensionality=("1d_trace",),
         separations=("SEC",),
+        accepted_axis_units=("min", "mL"),
         required_context=("calibration", "axis_unit", "signal_unit"),
         requires_r_backend=True,
         backend_step="step_sec_conventional_cal",
         task_categories=("sec",),
-        declaration="Computes relative SEC molecular-weight averages and distributions on an SEC trace using supplied calibration standards.",
+        declaration="Computes relative SEC molecular-weight averages and distributions on an SEC trace (axis in min or mL) using supplied calibration standards.",
     ),
     "measurement_quantify_peak": ToolApplicability(
         scope="data_record",

@@ -131,6 +131,7 @@ def _dataset_structure(
     axes_and_units = [
         {
             "trace_id": t["trace_id"],
+            "separation": t.get("separation"),
             "axis_unit": t.get("axis_unit"),
             "signal_unit": t.get("signal_unit"),
             "point_count": len(t.get("axis", [])),
@@ -158,6 +159,12 @@ def _dataset_structure(
         "analyses",
         "owner=? AND dataset_id=? AND kind=?",
         (owner, dataset_id, "sec"),
+    )
+    owner_sec_analysis_count = _count_where(
+        con,
+        "analyses",
+        "owner=? AND kind=?",
+        (owner, "sec"),
     )
     chromatogram_batch_count = _count_where(
         con,
@@ -188,6 +195,7 @@ def _dataset_structure(
             "analysis_count": analysis_count,
             "chromatogram_analysis_count": chromatogram_analysis_count,
             "sec_analysis_count": sec_analysis_count,
+            "owner_sec_analysis_count": owner_sec_analysis_count,
             "chromatogram_batch_count": chromatogram_batch_count,
             "ms_trace_count": 0,
             "array_count": 0,
@@ -296,6 +304,7 @@ def _acquisition_structure(
             "analysis_count": 0,
             "chromatogram_analysis_count": 0,
             "sec_analysis_count": 0,
+            "owner_sec_analysis_count": 0,
             "chromatogram_batch_count": 0,
             "ms_trace_count": ms_trace_count,
             "array_count": array_count,
@@ -314,7 +323,10 @@ def _context_requirement_reason(requirement: str) -> str:
         "prior_chromatogram_analysis": (
             "Requires a completed chromatogram analysis on this dataset first."
         ),
-        "prior_sec_analyses": "Requires at least two completed SEC analyses to compare.",
+        "prior_sec_analyses": (
+            "Requires a completed SEC analysis on this dataset plus at least one other "
+            "owned SEC analysis to compare."
+        ),
         "prior_ms_trace": "Requires at least one extracted MS trace from this acquisition.",
         "chromatogram_batch": "Requires a declared chromatogram batch referencing this dataset.",
     }
@@ -380,6 +392,20 @@ def _evaluate_tool(
         reasons.append(
             f"Requires separation in {list(spec.separations)}; observed {structure['separations']}."
         )
+
+    if spec.accepted_axis_units and structure["record_kind"] == "dataset":
+        matching_units = [
+            str(entry["axis_unit"])
+            for entry in structure["axes_and_units"]
+            if entry.get("axis_unit") is not None
+            and (not spec.separations or entry.get("separation") in spec.separations)
+        ]
+        if matching_units and not any(unit in spec.accepted_axis_units for unit in matching_units):
+            unmet.append("axis_unit")
+            reasons.append(
+                f"Requires an axis_unit in {list(spec.accepted_axis_units)}; "
+                f"observed {sorted(set(matching_units))}."
+            )
 
     if unmet:
         return "not_applicable", {
@@ -459,11 +485,11 @@ def _build_next_in_workflow(
                         "Quantify a detected peak against calibration response standards.",
                     )
                 )
-            if state["sec_analysis_count"] >= 2:
+            if state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2:
                 candidates.append(
                     (
                         "measurement_compare_sec",
-                        "Compare two completed SEC analyses and check comparability flags.",
+                        "Compare completed SEC analyses and check comparability flags.",
                     )
                 )
             candidates.append(
@@ -599,7 +625,9 @@ def applicable_tools_for_record(
         "retained_source": bool(state["has_retained_source"]),
         "prior_analysis": state["analysis_count"] >= 1,
         "prior_chromatogram_analysis": state["chromatogram_analysis_count"] >= 1,
-        "prior_sec_analyses": state["sec_analysis_count"] >= 2,
+        "prior_sec_analyses": (
+            state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2
+        ),
         "prior_ms_trace": state["ms_trace_count"] >= 1,
         "chromatogram_batch": state["chromatogram_batch_count"] >= 1,
     }

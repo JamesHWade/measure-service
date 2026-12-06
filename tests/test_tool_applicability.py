@@ -35,6 +35,7 @@ def _scalar_trace(
     detector: str = "UV",
     channel: str = "uv-254",
     sample_type: str = "unknown",
+    axis_unit: str = "min",
 ) -> Trace:
     return Trace(
         trace_id=trace_id,
@@ -43,7 +44,7 @@ def _scalar_trace(
         channel=channel,
         separation=separation,
         detector=detector,
-        axis_unit="min",
+        axis_unit=axis_unit,
         signal_unit="mAU" if detector == "UV" else "mV",
         sample_type=sample_type,
         axis=[1.0, 2.0, 3.0, 4.0, 5.0],
@@ -252,6 +253,100 @@ def test_applicability_for_scalar_dad_ms_and_sec_records(tmp_path, monkeypatch):
             "missing_requirements"
         ]
     )
+
+    # Unsupported SEC axis unit ("s") rejects measurement_analyze_sec even with calibration,
+    # whereas "mL" is accepted.
+    sec_sec_unit = server.register_dataset(
+        "local",
+        Dataset(
+            title="SEC in seconds",
+            traces=[_scalar_trace(separation="SEC", detector="RI", axis_unit="s")],
+        ),
+    )
+    sec_bad_unit = applicable_tools_for_record(
+        "local",
+        sec_sec_unit["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(has_calibration=True),
+    )
+    assert "measurement_analyze_sec" not in _bucket_map(sec_bad_unit["applicable"])
+    sec_unit_not = _bucket_map(sec_bad_unit["not_applicable"])["measurement_analyze_sec"]
+    assert "axis_unit" in sec_unit_not["unmet_requirements"]
+    assert "min" in sec_unit_not["reason"] and "mL" in sec_unit_not["reason"]
+
+    sec_ml_unit = server.register_dataset(
+        "local",
+        Dataset(
+            title="SEC in mL",
+            traces=[_scalar_trace(separation="SEC", detector="RI", axis_unit="mL")],
+        ),
+    )
+    sec_good_ml = applicable_tools_for_record(
+        "local",
+        sec_ml_unit["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(has_calibration=True),
+    )
+    assert "measurement_analyze_sec" in _bucket_map(sec_good_ml["applicable"])
+
+
+def test_sec_comparison_allows_cross_dataset_owned_analyses(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+
+    sec_a = server.register_dataset(
+        "local",
+        Dataset(title="SEC sample A", traces=[_scalar_trace(separation="SEC", detector="RI")]),
+    )
+    sec_b = server.register_dataset(
+        "local",
+        Dataset(title="SEC sample B", traces=[_scalar_trace(separation="SEC", detector="RI")]),
+    )
+    with storage.connect() as con:
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "sec-an-a",
+                "local",
+                sec_a["dataset_id"],
+                "t1",
+                "sec",
+                "{}",
+                "{}",
+                "{}",
+                "2026-12-05T00:00:00Z",
+            ),
+        )
+
+    # With only one SEC analysis total, comparison still needs another SEC analysis
+    only_one = applicable_tools_for_record("local", sec_a["dataset_id"], record_kind="dataset")
+    assert "measurement_compare_sec" in _bucket_map(only_one["could_apply"])
+
+    # Once a second owned SEC dataset also has a completed SEC analysis, both datasets become
+    # ready for cross-dataset comparison.
+    with storage.connect() as con:
+        con.execute(
+            "INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "sec-an-b",
+                "local",
+                sec_b["dataset_id"],
+                "t1",
+                "sec",
+                "{}",
+                "{}",
+                "{}",
+                "2026-12-05T00:01:00Z",
+            ),
+        )
+
+    for ds_id in (sec_a["dataset_id"], sec_b["dataset_id"]):
+        report = applicable_tools_for_record("local", ds_id, record_kind="dataset")
+        assert "measurement_compare_sec" in _bucket_map(report["applicable"])
+        ready_next = {
+            step["tool"] for step in report["next_in_workflow"] if step["status"] == "ready"
+        }
+        assert "measurement_compare_sec" in ready_next
 
 
 def test_tool_groups_deployment_filter_marks_disabled_applicable_tools(tmp_path, monkeypatch):
