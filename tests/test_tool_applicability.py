@@ -747,3 +747,65 @@ def test_captured_export_and_evidence_gates(tmp_path, monkeypatch):
     after_app = _bucket_map(after_capture["applicable"])
     assert "measurement_read_chromatogram_batch_export" in after_app
     assert "measurement_read_chromatogram_evidence" in after_app
+
+
+def test_batch_run_gate_and_existing_batch_workflow_steps(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+
+    lc_rec = server.register_dataset(
+        "local",
+        Dataset(title="LC batch workflow", traces=[_scalar_trace(separation="LC", detector="UV")]),
+    )
+    batch = batches.create_batch(
+        "local",
+        {
+            "title": "Pending batch",
+            "method": {},
+            "inputs": [{"dataset_id": lc_rec["dataset_id"], "trace_id": "t1", "role": "reference"}],
+        },
+        "batch-pending-1",
+    )
+
+    before_run = applicable_tools_for_record(
+        "local",
+        lc_rec["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(task_focus="batch"),
+    )
+    before_could = _bucket_map(before_run["could_apply"])
+    assert before_could["measurement_get_chromatogram_batch_run"]["missing_requirements"] == [
+        "prior_chromatogram_batch_run"
+    ]
+    before_next = [step["tool"] for step in before_run["next_in_workflow"]]
+    assert "measurement_get_chromatogram_batch" in before_next
+    assert "measurement_run_chromatogram_batch" in before_next
+    assert "measurement_export_chromatogram_batch" in before_next
+    assert "measurement_get_chromatogram_batch_run" not in before_next
+
+    with storage.connect() as con:
+        con.execute(
+            "INSERT INTO analysis_batch_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "run-1",
+                "local",
+                batch["batch_id"],
+                "run-key-1",
+                "digest-1",
+                1,
+                1,
+                1,
+                "2026-12-06T00:00:00Z",
+            ),
+        )
+
+    after_run = applicable_tools_for_record(
+        "local",
+        lc_rec["dataset_id"],
+        record_kind="dataset",
+        context=ApplicabilityContext(task_focus="batch"),
+    )
+    assert "measurement_get_chromatogram_batch_run" in _bucket_map(after_run["applicable"])
+    after_next = [step["tool"] for step in after_run["next_in_workflow"]]
+    assert "measurement_get_chromatogram_batch_run" in after_next
+    assert "measurement_run_chromatogram_batch" not in after_next

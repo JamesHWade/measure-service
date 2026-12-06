@@ -15,8 +15,8 @@ principal) and reports:
    specific missing context (`calibration`, `axis_unit`, `signal_unit`) or
    missing prior step (`prior_chromatogram_analysis`, `prior_analysis`,
    `prior_sec_analyses`, `prior_ms_trace`, `retained_source`,
-   `chromatogram_batch`, `captured_batch_export`,
-   `captured_chromatogram_evidence`).
+   `chromatogram_batch`, `prior_chromatogram_batch_run`,
+   `captured_batch_export`, `captured_chromatogram_evidence`).
 4. **Not applicable**: tools excluded by structure or scope, naming each unmet
    requirement (`record_kind`, `dimensionality`, `separation`).
 5. **Next in workflow**: deterministic next-step suggestions derived from the

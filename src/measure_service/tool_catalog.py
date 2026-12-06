@@ -473,7 +473,7 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         workflow_stage="inspect",
         accepted_record_kinds=("dataset",),
         dimensionality=("1d_trace",),
-        required_context=("chromatogram_batch",),
+        required_context=("chromatogram_batch", "prior_chromatogram_batch_run"),
         task_categories=("batch",),
         declaration="Reads status and per-item outcomes of a chromatogram batch run.",
     ),

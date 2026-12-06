@@ -244,6 +244,15 @@ def _dataset_structure(
         "owner=? AND dataset_id=?",
         (owner, dataset_id),
     )
+    if chromatogram_batch_ids and _table_exists(con, "analysis_batch_runs"):
+        placeholders = ", ".join("?" for _ in chromatogram_batch_ids)
+        run_row = con.execute(
+            f"SELECT COUNT(*) FROM analysis_batch_runs WHERE owner=? AND batch_id IN ({placeholders})",
+            (owner, *chromatogram_batch_ids),
+        ).fetchone()
+        chromatogram_batch_run_count = int(run_row[0]) if run_row is not None else 0
+    else:
+        chromatogram_batch_run_count = 0
     captured_batch_export_count = batch_exports.cached_export_count(owner, chromatogram_batch_ids)
     captured_chromatogram_evidence_count = _cached_chromatogram_evidence_count(
         owner, chromatogram_analysis_ids
@@ -274,6 +283,7 @@ def _dataset_structure(
             "sec_analysis_count": sec_analysis_count,
             "owner_sec_analysis_count": owner_sec_analysis_count,
             "chromatogram_batch_count": chromatogram_batch_count,
+            "chromatogram_batch_run_count": chromatogram_batch_run_count,
             "captured_batch_export_count": captured_batch_export_count,
             "captured_chromatogram_evidence_count": captured_chromatogram_evidence_count,
             "ms_trace_count": 0,
@@ -386,6 +396,7 @@ def _acquisition_structure(
             "sec_analysis_count": 0,
             "owner_sec_analysis_count": 0,
             "chromatogram_batch_count": 0,
+            "chromatogram_batch_run_count": 0,
             "captured_batch_export_count": 0,
             "captured_chromatogram_evidence_count": 0,
             "ms_trace_count": ms_trace_count,
@@ -415,6 +426,9 @@ def _context_requirement_reason(requirement: str) -> str:
         ),
         "prior_ms_trace": "Requires at least one extracted MS trace from this acquisition.",
         "chromatogram_batch": "Requires a declared chromatogram batch referencing this dataset.",
+        "prior_chromatogram_batch_run": (
+            "Requires at least one execution run for a chromatogram batch referencing this dataset."
+        ),
         "captured_batch_export": (
             "Requires a live captured batch export snapshot from "
             "measurement_export_chromatogram_batch in this server process."
@@ -559,13 +573,6 @@ def _build_next_in_workflow(
                     "Run baseline/smoothing/peak integration on a 1D trace.",
                 )
             )
-            if state["chromatogram_batch_count"] == 0:
-                candidates.append(
-                    (
-                        "measurement_create_chromatogram_batch",
-                        "Create a frozen chromatogram batch for multi-trace processing.",
-                    )
-                )
         else:
             candidates.append(
                 (
@@ -580,6 +587,40 @@ def _build_next_in_workflow(
                         "Quantify a detected peak against calibration response standards.",
                     )
                 )
+        if state["chromatogram_batch_count"] == 0:
+            candidates.append(
+                (
+                    "measurement_create_chromatogram_batch",
+                    "Create a frozen chromatogram batch for multi-trace processing.",
+                )
+            )
+        else:
+            candidates.append(
+                (
+                    "measurement_get_chromatogram_batch",
+                    "Inspect status, revision and item summary of an existing chromatogram batch.",
+                )
+            )
+            if state["chromatogram_batch_run_count"] == 0:
+                candidates.append(
+                    (
+                        "measurement_run_chromatogram_batch",
+                        "Execute pending items in the chromatogram batch.",
+                    )
+                )
+            else:
+                candidates.append(
+                    (
+                        "measurement_get_chromatogram_batch_run",
+                        "Inspect status and per-item outcomes of a chromatogram batch run.",
+                    )
+                )
+            candidates.append(
+                (
+                    "measurement_export_chromatogram_batch",
+                    "Capture a portable snapshot of a quiescent chromatogram batch.",
+                )
+            )
         if state["sec_analysis_count"] >= 1 and state["owner_sec_analysis_count"] >= 2:
             candidates.append(
                 (
@@ -727,6 +768,7 @@ def applicable_tools_for_record(
         ),
         "prior_ms_trace": state["ms_trace_count"] >= 1,
         "chromatogram_batch": state["chromatogram_batch_count"] >= 1,
+        "prior_chromatogram_batch_run": state["chromatogram_batch_run_count"] >= 1,
         "captured_batch_export": state["captured_batch_export_count"] >= 1,
         "captured_chromatogram_evidence": state["captured_chromatogram_evidence_count"] >= 1,
     }
