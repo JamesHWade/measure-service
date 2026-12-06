@@ -13,8 +13,9 @@ import json
 import math
 import os
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 TOOL_CATALOG_VERSION = "1.0"
 TOOL_GROUPS = (
@@ -45,6 +46,7 @@ _CATALOG_ROWS = (
     ("measurement_annotate_record", "discovery"),
     ("measurement_get_record_annotations", "discovery"),
     ("measurement_lookup_by_term", "discovery"),
+    ("measurement_applicable_tools", "discovery"),
     ("measurement_validate_method", "methods"),
     ("measurement_register_method", "methods"),
     ("measurement_get_method", "methods"),
@@ -141,6 +143,489 @@ def _build_registry(rows: Iterable[tuple[str, str]]) -> Mapping[str, str]:
 TOOL_GROUP_BY_NAME = _build_registry(_CATALOG_ROWS)
 
 
+ApplicabilityScope = Literal["data_record", "workflow_registry", "discovery"]
+WorkflowStage = Literal[
+    "discover", "register", "inspect", "analyze", "evidence", "compare", "manage"
+]
+
+
+@dataclass(frozen=True)
+class ToolApplicability:
+    """Declarative structural applicability requirements for one cataloged tool.
+
+    Applicability is strictly structural and workflow-based; it does not assert
+    scientific appropriateness for a particular question.
+    """
+
+    scope: ApplicabilityScope
+    workflow_stage: WorkflowStage
+    declaration: str
+    accepted_record_kinds: tuple[str, ...] = ()
+    dimensionality: tuple[str, ...] = ()
+    separations: tuple[str, ...] = ()
+    accepted_axis_units: tuple[str, ...] = ()
+    required_context: tuple[str, ...] = ()
+    requires_r_backend: bool = False
+    backend_step: str | None = None
+    task_categories: tuple[str, ...] = ()
+
+    def as_declaration_dict(self) -> dict[str, Any]:
+        return {
+            "scope": self.scope,
+            "workflow_stage": self.workflow_stage,
+            "accepted_record_kinds": list(self.accepted_record_kinds),
+            "dimensionality": list(self.dimensionality),
+            "separations": list(self.separations),
+            "accepted_axis_units": list(self.accepted_axis_units),
+            "required_context": list(self.required_context),
+            "requires_r_backend": self.requires_r_backend,
+            "backend_step": self.backend_step,
+            "task_categories": list(self.task_categories),
+            "summary": self.declaration,
+        }
+
+
+def _registry_tool(
+    group_label: str,
+    stage: WorkflowStage = "manage",
+    *,
+    declaration: str | None = None,
+    requires_r_backend: bool = False,
+) -> ToolApplicability:
+    return ToolApplicability(
+        scope="workflow_registry",
+        workflow_stage=stage,
+        declaration=declaration
+        or f"Operates on {group_label} records rather than directly on a registered dataset or acquisition.",
+        requires_r_backend=requires_r_backend,
+    )
+
+
+_APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
+    # Discovery
+    "measurement_registry_capabilities": ToolApplicability(
+        scope="discovery",
+        workflow_stage="discover",
+        declaration="Reports service registry, vocabulary and record-store capabilities without R.",
+        task_categories=("inspect",),
+    ),
+    "measurement_method_capabilities": ToolApplicability(
+        scope="discovery",
+        workflow_stage="discover",
+        declaration="Reports executable chromatography method validation capabilities without R.",
+        task_categories=("inspect",),
+    ),
+    "measurement_capabilities": ToolApplicability(
+        scope="discovery",
+        workflow_stage="discover",
+        declaration="Reports installed R backend, measure/measure.sec versions and capabilities.",
+        requires_r_backend=True,
+        task_categories=("inspect",),
+    ),
+    "measurement_annotate_record": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("dataset", "acquisition"),
+        declaration="Appends validated published-vocabulary terms to an owned dataset or acquisition.",
+        task_categories=("inspect",),
+    ),
+    "measurement_get_record_annotations": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("dataset", "acquisition"),
+        declaration="Reads declared published-vocabulary annotations and revision history for an owned record.",
+        task_categories=("inspect", "evidence"),
+    ),
+    "measurement_lookup_by_term": ToolApplicability(
+        scope="discovery",
+        workflow_stage="discover",
+        declaration="Finds caller-owned records by exact declared vocabulary term.",
+        task_categories=("inspect",),
+    ),
+    "measurement_applicable_tools": ToolApplicability(
+        scope="data_record",
+        workflow_stage="discover",
+        accepted_record_kinds=("dataset", "acquisition"),
+        declaration="Reports structurally applicable tools and workflow next steps for an owned dataset or acquisition.",
+        task_categories=("inspect",),
+    ),
+    # Methods
+    "measurement_validate_method": _registry_tool("LC method"),
+    "measurement_register_method": _registry_tool("LC method", "register"),
+    "measurement_get_method": _registry_tool("LC method", "inspect"),
+    "measurement_list_methods": _registry_tool("LC method", "inspect"),
+    # Experiments & result tables
+    "measurement_create_experiment": _registry_tool("experiment design", "register"),
+    "measurement_get_experiment": _registry_tool("experiment design", "inspect"),
+    "measurement_supersede_experiment": _registry_tool("experiment design"),
+    "measurement_get_experiment_design_lineage": _registry_tool("experiment design", "evidence"),
+    "measurement_list_experiments": _registry_tool("experiment design", "inspect"),
+    "measurement_record_attempt": _registry_tool("experiment attempt", "register"),
+    "measurement_revise_attempt": _registry_tool("experiment attempt"),
+    "measurement_get_attempt": _registry_tool("experiment attempt", "inspect"),
+    "measurement_list_attempts": _registry_tool("experiment attempt", "inspect"),
+    "measurement_record_results": _registry_tool("experiment result", "register"),
+    "measurement_get_result": _registry_tool("experiment result", "inspect"),
+    "measurement_list_results": _registry_tool("experiment result", "inspect"),
+    "measurement_preview_result_table": _registry_tool("mapped result table", "inspect"),
+    "measurement_import_result_table": _registry_tool("mapped result table", "register"),
+    "measurement_get_result_table_import": _registry_tool("mapped result table", "inspect"),
+    "measurement_read_result_table_rows": _registry_tool("mapped result table", "evidence"),
+    "measurement_read_result_table_source": _registry_tool("mapped result table", "evidence"),
+    # Observations & Gaussian producers
+    "measurement_register_observation_contract": _registry_tool("observation contract", "register"),
+    "measurement_get_observation_contract": _registry_tool("observation contract", "inspect"),
+    "measurement_evaluate_observation": _registry_tool("analytical observation", "analyze"),
+    "measurement_get_observation": _registry_tool("analytical observation", "inspect"),
+    "measurement_create_observation_snapshot": _registry_tool("observation snapshot", "register"),
+    "measurement_get_observation_snapshot": _registry_tool("observation snapshot", "inspect"),
+    "measurement_register_gaussian_producer": _registry_tool("Gaussian producer", "register"),
+    "measurement_get_gaussian_producer": _registry_tool("Gaussian producer", "inspect"),
+    "measurement_record_gaussian_observation": _registry_tool("Gaussian observation", "register"),
+    "measurement_get_gaussian_observation": _registry_tool("Gaussian observation", "inspect"),
+    # Retention
+    "measurement_register_retention_model": _registry_tool("ideal retention model", "register"),
+    "measurement_get_retention_model": _registry_tool("ideal retention model", "inspect"),
+    "measurement_predict_retention": _registry_tool("ideal retention model", "analyze"),
+    "measurement_get_retention_prediction": _registry_tool("ideal retention prediction", "inspect"),
+    # Campaigns
+    "measurement_register_campaign_protocol": _registry_tool("synthetic campaign", "register"),
+    "measurement_get_campaign_protocol": _registry_tool("synthetic campaign", "inspect"),
+    "measurement_create_campaign": _registry_tool("synthetic campaign", "register"),
+    "measurement_get_campaign": _registry_tool("synthetic campaign", "inspect"),
+    "measurement_get_campaign_suggestion_attempt": _registry_tool("synthetic campaign", "inspect"),
+    "measurement_list_campaign_suggestion_attempts": _registry_tool(
+        "synthetic campaign", "inspect"
+    ),
+    "measurement_abandon_campaign_suggestion_attempt": _registry_tool("synthetic campaign"),
+    "measurement_suggest_campaign": _registry_tool("synthetic campaign", "analyze"),
+    "measurement_get_campaign_proposal": _registry_tool("synthetic campaign", "inspect"),
+    "measurement_consume_campaign_snapshot": _registry_tool("synthetic campaign"),
+    "measurement_get_campaign_consumption": _registry_tool("synthetic campaign", "inspect"),
+    # DAD 2D array acquisition
+    "measurement_read_dad_plane": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("acquisition",),
+        dimensionality=("2d_array",),
+        requires_r_backend=True,
+        backend_step="read_measure_acquisition",
+        task_categories=("dad",),
+        declaration="Reads bounded time-wavelength slices and source rows from a native 2D DAD/PDA array acquisition.",
+    ),
+    # Native MS acquisitions
+    "measurement_register_acquisition": _registry_tool(
+        "unregistered native acquisition bundle",
+        "register",
+        declaration="Registers a new native CSV/TSV acquisition bundle; not applied to an already-registered record.",
+        requires_r_backend=True,
+    ),
+    "measurement_get_acquisition": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("acquisition",),
+        task_categories=("inspect", "ms", "dad"),
+        declaration="Inspects streams, channels, arrays, scan counts and provenance of a registered native acquisition.",
+    ),
+    "measurement_extract_ms_trace": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("acquisition",),
+        dimensionality=("ms_scans",),
+        requires_r_backend=True,
+        backend_step="read_measure_acquisition",
+        task_categories=("ms",),
+        declaration="Extracts a bounded centroid extracted-ion chromatogram (XIC) from a native MS scan acquisition.",
+    ),
+    "measurement_get_ms_trace": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("acquisition",),
+        dimensionality=("ms_scans",),
+        required_context=("prior_ms_trace",),
+        task_categories=("ms", "evidence"),
+        declaration="Retrieves metadata and provenance for an MS trace extracted from a native MS acquisition.",
+    ),
+    "measurement_read_ms_trace": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("acquisition",),
+        dimensionality=("ms_scans",),
+        required_context=("prior_ms_trace",),
+        task_categories=("ms", "evidence"),
+        declaration="Reads bounded trace points and contributing scan/source rows from an extracted MS trace.",
+    ),
+    # Scalar 1D trace datasets
+    "measurement_register_dataset": _registry_tool(
+        "unregistered scalar JSON dataset",
+        "register",
+        declaration="Registers a new scalar 1D trace dataset from JSON; not applied to an already-registered record.",
+    ),
+    "measurement_register_csv": _registry_tool(
+        "unregistered single-channel CSV",
+        "register",
+        declaration="Registers a new scalar 1D trace dataset from CSV/TSV text; not applied to an already-registered record.",
+    ),
+    "measurement_register_wide_csv": _registry_tool(
+        "unregistered wide CSV",
+        "register",
+        declaration="Registers a new multi-channel wide CSV/TSV dataset; not applied to an already-registered record.",
+    ),
+    "measurement_register_long_csv": _registry_tool(
+        "unregistered grouped-long CSV",
+        "register",
+        declaration="Registers a new grouped-long CSV/TSV dataset; not applied to an already-registered record.",
+    ),
+    "measurement_inspect_dataset": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        task_categories=("inspect", "chromatogram", "sec"),
+        declaration="Inspects traces, sample/injection identities, axis/signal units and declared annotations of a 1D dataset.",
+    ),
+    "measurement_read_source": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("retained_source",),
+        task_categories=("evidence", "inspect"),
+        declaration="Reads bounded pages of retained delimited source text and column mapping for a CSV/TSV-imported dataset.",
+    ),
+    # Analytical batches (operating over 1D scalar datasets)
+    "measurement_create_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        task_categories=("batch", "chromatogram"),
+        declaration="Declares a frozen chromatogram processing batch referencing owned 1D dataset traces.",
+    ),
+    "measurement_get_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch",),
+        declaration="Reads status, revision and item summary of an existing chromatogram batch.",
+    ),
+    "measurement_export_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch", "evidence"),
+        declaration="Captures a portable snapshot of a quiescent chromatogram batch.",
+    ),
+    "measurement_read_chromatogram_batch_export": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch", "captured_batch_export"),
+        task_categories=("batch", "evidence"),
+        declaration="Reads bounded bytes of a captured chromatogram batch snapshot.",
+    ),
+    "measurement_get_analytical_import": _registry_tool("analytical snapshot import", "inspect"),
+    "measurement_read_chromatogram_batch_items": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch", "evidence"),
+        declaration="Reads bounded item states and linked analyses for a chromatogram batch.",
+    ),
+    "measurement_read_chromatogram_batch_attempts": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch", "evidence"),
+        declaration="Reads bounded worker execution attempts for a chromatogram batch.",
+    ),
+    "measurement_read_chromatogram_batch_control_events": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch", "evidence"),
+        declaration="Reads bounded lifecycle control events for a chromatogram batch.",
+    ),
+    "measurement_run_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        requires_r_backend=True,
+        backend_step="step_measure_peaks_detect",
+        task_categories=("batch", "chromatogram"),
+        declaration="Executes pending items in a declared chromatogram batch using the R backend.",
+    ),
+    "measurement_get_chromatogram_batch_run": ToolApplicability(
+        scope="data_record",
+        workflow_stage="inspect",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch", "prior_chromatogram_batch_run"),
+        task_categories=("batch",),
+        declaration="Reads status and per-item outcomes of a chromatogram batch run.",
+    ),
+    "measurement_cancel_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="manage",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch",),
+        declaration="Requests cancellation of pending work in a chromatogram batch.",
+    ),
+    "measurement_recover_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="manage",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch",),
+        declaration="Recovers stale claims in a chromatogram batch after worker interruption.",
+    ),
+    "measurement_retry_chromatogram_batch_items": ToolApplicability(
+        scope="data_record",
+        workflow_stage="manage",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("chromatogram_batch",),
+        task_categories=("batch",),
+        declaration="Re-queues eligible failed items in a chromatogram batch.",
+    ),
+    # 1D chromatogram, SEC, quantitation and analysis evidence
+    "measurement_analyze_chromatogram": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("axis_unit", "signal_unit"),
+        requires_r_backend=True,
+        backend_step="step_measure_peaks_detect",
+        task_categories=("chromatogram",),
+        declaration="Runs baseline correction, smoothing, peak detection and area integration on a 1D trace with declared units.",
+    ),
+    "measurement_analyze_sec": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        separations=("SEC",),
+        accepted_axis_units=("min", "mL"),
+        required_context=("calibration", "axis_unit", "signal_unit"),
+        requires_r_backend=True,
+        backend_step="step_sec_conventional_cal",
+        task_categories=("sec",),
+        declaration="Computes relative SEC molecular-weight averages and distributions on an SEC trace (axis in min or mL) using supplied calibration standards.",
+    ),
+    "measurement_quantify_peak": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("prior_chromatogram_analysis", "prior_quantifiable_peak", "calibration"),
+        requires_r_backend=True,
+        backend_step="measure_calibration_fit",
+        task_categories=("quantitation", "chromatogram"),
+        declaration="Quantifies an integrated peak from a prior chromatogram analysis using caller-supplied response standards.",
+    ),
+    "measurement_get_chromatogram_evidence": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("prior_chromatogram_analysis",),
+        task_categories=("evidence", "chromatogram"),
+        declaration="Captures an immutable manifest linking raw trace, processed trace and peaks for a chromatogram analysis.",
+    ),
+    "measurement_read_chromatogram_evidence": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("prior_chromatogram_analysis", "captured_chromatogram_evidence"),
+        task_categories=("evidence", "chromatogram"),
+        declaration="Reads bounded trace or peak pages from a captured chromatogram evidence snapshot.",
+    ),
+    "measurement_get_analysis": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("prior_analysis",),
+        task_categories=("evidence", "chromatogram", "sec"),
+        declaration="Retrieves compact summary, diagnostics, method and provenance for a completed analysis on this dataset.",
+    ),
+    "measurement_compare_sec": ToolApplicability(
+        scope="data_record",
+        workflow_stage="compare",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        separations=("SEC",),
+        required_context=("prior_sec_analyses",),
+        task_categories=("sec", "evidence"),
+        declaration="Compares molecular-weight averages and comparability flags across two completed SEC analyses.",
+    ),
+    "measurement_read_analysis_data": ToolApplicability(
+        scope="data_record",
+        workflow_stage="evidence",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        required_context=("prior_analysis",),
+        task_categories=("evidence", "chromatogram", "sec"),
+        declaration="Reads bounded pages of peaks, processed trace points or SEC distributions for a completed analysis.",
+    ),
+}
+
+
+def _build_applicability_registry(
+    specs: Mapping[str, ToolApplicability],
+    known_tools: Mapping[str, str],
+) -> Mapping[str, ToolApplicability]:
+    if set(specs) != set(known_tools):
+        missing = sorted(set(known_tools) - set(specs))
+        extra = sorted(set(specs) - set(known_tools))
+        raise RuntimeError(
+            f"Tool applicability metadata does not match catalog (missing={missing}, extra={extra})"
+        )
+    ordered = {name: specs[name] for name in known_tools}
+    return MappingProxyType(ordered)
+
+
+TOOL_APPLICABILITY_BY_NAME = _build_applicability_registry(_APPLICABILITY_SPECS, TOOL_GROUP_BY_NAME)
+
+
+def tool_applicability(name: str) -> ToolApplicability:
+    """Return declarative structural applicability metadata for a cataloged tool."""
+    try:
+        return TOOL_APPLICABILITY_BY_NAME[name]
+    except KeyError:
+        raise KeyError("Tool applicability metadata is missing from the catalog") from None
+
+
+def validate_tool_applicability(tool_names: Iterable[str] | None = None) -> None:
+    """Require exact one-to-one applicability metadata coverage for cataloged tools."""
+    target = set(TOOL_GROUP_BY_NAME) if tool_names is None else set(tool_names)
+    known = set(TOOL_APPLICABILITY_BY_NAME)
+    if target != known:
+        missing = sorted(target - known)
+        extra = sorted(known - target)
+        raise ValueError(
+            f"Tool applicability metadata does not cover every tool (missing={missing}, extra={extra})"
+        )
+
+
 def tool_group(name: str) -> str:
     """Return the registered group for a tool, rejecting uncataloged names."""
     try:
@@ -160,6 +645,7 @@ def validate_tool_registry(tool_names: Iterable[str]) -> None:
         # Keep this message independent of potentially untrusted registration
         # names while making the catalog drift easy to identify in logs.
         raise ValueError("Registered MCP tools do not match tool catalog version 1.0")
+    validate_tool_applicability(names)
 
 
 def parse_selection(raw: str | None) -> frozenset[str]:
@@ -506,6 +992,7 @@ def schema_for_profile(schema: Mapping[str, Any], profile: str | None = None) ->
 __all__ = [
     "CANONICAL_SCHEMA_PROFILE",
     "FUNCTION_HOST_SCHEMA_PROFILE",
+    "TOOL_APPLICABILITY_BY_NAME",
     "TOOL_CATALOG_VERSION",
     "TOOL_GROUPS",
     "TOOL_GROUPS_ENV",
@@ -513,6 +1000,7 @@ __all__ = [
     "TOOL_GROUP_META_KEY",
     "TOOL_SCHEMA_PROFILE_ENV",
     "SchemaStandardizationError",
+    "ToolApplicability",
     "UnsupportedSchemaProfileError",
     "configured_groups",
     "decorate_tool",
@@ -520,6 +1008,8 @@ __all__ = [
     "parse_selection",
     "schema_for_profile",
     "schema_profile",
+    "tool_applicability",
     "tool_group",
+    "validate_tool_applicability",
     "validate_tool_registry",
 ]

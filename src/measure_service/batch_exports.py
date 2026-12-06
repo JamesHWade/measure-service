@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import threading
+from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any
 
 from . import batches
@@ -26,6 +28,12 @@ _CAPTURE_CACHE = CaptureCache(
     max_bytes=MAX_EXPORT_BYTES,
     idle_seconds=CAPTURE_IDLE_SECONDS,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedExport:
+    batch_id: str
+    data: bytes
 
 
 def _store_identity() -> tuple:
@@ -54,7 +62,8 @@ def export_batch(owner: str, batch_id: str, expected_revision: int, mode: str) -
         if _store_identity() != identity:
             raise ValueError("Store identity changed during capture; request another export")
         owner_bucket = (identity, owner)
-        if not _CAPTURE_CACHE.put(owner_bucket, manifest["snapshot_sha256"], data, len(data)):
+        cached = _CachedExport(batch_id=batch_id, data=data)
+        if not _CAPTURE_CACHE.put(owner_bucket, manifest["snapshot_sha256"], cached, len(data)):
             raise ValueError(
                 "Export snapshot could not be retained under the process-local cache limits; "
                 "retry after idle captures expire and request a new export"
@@ -80,9 +89,10 @@ def read_export(owner: str, snapshot_sha256: str, offset: int = 0, limit: int = 
     ):
         raise ValueError("Use an integer byte offset and a limit from 1 through 48000")
     owner_bucket = (_store_identity(), owner)
-    data = _CAPTURE_CACHE.get(owner_bucket, snapshot_sha256)
-    if data is None:
+    entry = _CAPTURE_CACHE.get(owner_bucket, snapshot_sha256)
+    if entry is None:
         raise ValueError("Export snapshot was not found or is no longer cached; capture again")
+    data = entry.data if isinstance(entry, _CachedExport) else entry
     if offset > len(data):
         raise ValueError("Export byte offset is beyond the snapshot")
     chunk = data[offset : offset + limit]
@@ -95,3 +105,20 @@ def read_export(owner: str, snapshot_sha256: str, offset: int = 0, limit: int = 
         "next_offset": next_offset if next_offset < len(data) else None,
         "data_base64": base64.b64encode(chunk).decode("ascii"),
     }
+
+
+def cached_export_count(owner: str, batch_ids: Collection[str]) -> int:
+    """Count live captured export snapshots in the current process for ``batch_ids``."""
+    if not batch_ids:
+        return 0
+    owner = batches._owner(owner)
+    try:
+        identity = _store_identity()
+    except ValueError:
+        return 0
+    targets = set(batch_ids)
+    return sum(
+        1
+        for _, value in _CAPTURE_CACHE.owner_items((identity, owner))
+        if isinstance(value, _CachedExport) and value.batch_id in targets
+    )
