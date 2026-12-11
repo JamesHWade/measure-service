@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
+from .acquisition_models import validate_parser_declaration
 from .evidence_client import _call
 from .ms_trace_evidence import MAX_EVIDENCE_BYTES, MAX_PAGE, MAX_PAGE_BYTES, PROFILE
 from .portable_report import _axis_mapper, _csv_bytes, _e, _json, _ticks, write_report_files
@@ -102,6 +103,8 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> None:
         manifest["provenance"], Mapping
     ):
         raise ValueError("MS trace processing and provenance must be objects")
+    if "parser" in manifest["provenance"]:
+        validate_parser_declaration(manifest["provenance"]["parser"])
     if type(manifest["warnings"]) is not list or not all(
         isinstance(item, (str, Mapping)) for item in manifest["warnings"]
     ):

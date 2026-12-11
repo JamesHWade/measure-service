@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -39,6 +40,30 @@ def _fixture_files() -> dict[str, str]:
     for name in CSV_MEMBER_NAMES:
         with (FIXTURE / name).open("r", encoding="utf-8", newline="") as stream:
             files[name] = stream.read()
+    return files
+
+
+def _parser_fixture_files() -> dict[str, str]:
+    files = _fixture_files()
+    files["parser.csv"] = (
+        '"field","key","value"\n'
+        '"parser_name","","synthetic-parser"\n'
+        '"parser_version","","1.0.0"\n'
+        '"profile","","measure-acquisition"\n'
+        '"profile_version","","1"\n'
+        '"source_format","","Synthetic centroid export"\n'
+        '"source_digest","source-native","' + "b" * 64 + '"\n'
+        '"omitted_field","1","instrument metadata"\n'
+        '"assumption","1","Synthetic source rows are complete"\n'
+    )
+    files["parser-manifest.dcf"] = (
+        "Format: measure-parser-declaration\n"
+        "Version: 1\n"
+        "Delimiter: csv\n"
+        "Parser-Rows: 8\n"
+        "Parser-Columns: 3\n"
+        f"Parser-SHA256: {hashlib.sha256(files['parser.csv'].encode()).hexdigest()}\n"
+    )
     return files
 
 
@@ -112,6 +137,67 @@ def test_inspection_is_bounded_metadata_and_counts_only(monkeypatch: pytest.Monk
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 64 * 1024
     assert result["provenance"]["operation"] == "inspect_acquisition"
     assert result["provenance"]["backend"] == "measure"
+
+
+@pytest.mark.r_backend
+def test_parser_sidecar_is_validated_projected_and_carried_to_trace(monkeypatch):
+    files = _parser_fixture_files()
+    inspection = _run_worker(
+        {"operation": "inspect_acquisition", "files": files},
+        monkeypatch,
+    )
+    parser = inspection["summary"]["parser"]
+    assert parser == {
+        "parser_name": "synthetic-parser",
+        "parser_version": "1.0.0",
+        "source_format": "Synthetic centroid export",
+        "profile": "measure-acquisition",
+        "profile_version": "1",
+        "source_digests": [{"source_id": "source-native", "source_sha256": "b" * 64}],
+        "omitted_fields": ["instrument metadata"],
+        "assumptions": ["Synthetic source rows are complete"],
+    }
+
+    extracted = _run_worker(
+        {
+            "operation": "extract_ms_trace",
+            "files": files,
+            "stream_id": "ms-xic",
+            "polarity": "positive",
+            "ms_level": 1,
+            "mz_min": 100,
+            "mz_max": 101,
+        },
+        monkeypatch,
+    )
+    assert extracted["parser"] == parser
+
+
+@pytest.mark.r_backend
+@pytest.mark.parametrize("corruption", ["hash", "profile"])
+def test_parser_sidecar_corruption_or_incompatible_profile_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, corruption: str
+) -> None:
+    files = _parser_fixture_files()
+    if corruption == "hash":
+        files["parser.csv"] = files["parser.csv"].replace(
+            "Synthetic centroid export", "Corrupted export"
+        )
+    else:
+        files["parser.csv"] = files["parser.csv"].replace(
+            '"profile","","measure-acquisition"',
+            '"profile","","measure-record"',
+        )
+        digest = hashlib.sha256(files["parser.csv"].encode()).hexdigest()
+        files["parser-manifest.dcf"] = "".join(
+            f"Parser-SHA256: {digest}\n" if line.startswith("Parser-SHA256:") else line
+            for line in files["parser-manifest.dcf"].splitlines(keepends=True)
+        )
+    with pytest.raises(ValueError, match="Analysis failed"):
+        _run_worker(
+            {"operation": "inspect_acquisition", "files": files},
+            monkeypatch,
+        )
 
 
 @pytest.mark.r_backend

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +13,11 @@ import pytest
 from measure_service import acquisition_store, storage
 from measure_service.acquisition_models import (
     CSV_MEMBER_NAMES,
+    CSV_PARSER_MEMBER_NAMES,
     MAX_MEMBER_BYTES,
     acquisition_digest,
+    validate_files,
+    validate_parser_declaration,
 )
 from measure_service.store_operations import (
     StoreOperationError,
@@ -30,6 +34,31 @@ def _files(*, altered: str | None = None) -> dict[str, str]:
     if altered is not None:
         result["points.csv"] = altered
     return result
+
+
+def _parser_files() -> dict[str, str]:
+    files = _files()
+    files["parser.csv"] = (
+        '"field","key","value"\n'
+        '"parser_name","","synthetic-parser"\n'
+        '"parser_version","","1.0.0"\n'
+        '"profile","","measure-acquisition"\n'
+        '"profile_version","","1"\n'
+        '"source_format","","Synthetic centroid export"\n'
+        '"source_digest","source-native","' + "b" * 64 + '"\n'
+        '"omitted_field","1","instrument metadata"\n'
+        '"assumption","1","Synthetic source rows are complete"\n'
+    )
+    files["parser-manifest.dcf"] = (
+        "Format: measure-parser-declaration\n"
+        "Version: 1\n"
+        "Delimiter: csv\n"
+        "Parser-Rows: 8\n"
+        "Parser-Columns: 3\n"
+        f"Parser-SHA256: {hashlib.sha256(files['parser.csv'].encode()).hexdigest()}\n"
+    )
+    assert set(files) == set(CSV_PARSER_MEMBER_NAMES)
+    return files
 
 
 def _worker(payload: dict) -> dict:
@@ -78,6 +107,68 @@ def test_registers_exact_native_text_and_returns_bounded_summary(isolated_store:
     }
     assert registered["inspection"] == _worker({"operation": "inspect_acquisition", "files": files})
     assert acquisition_store.acquisition_files("chemist-a", registered["acquisition_id"]) == files
+
+
+def test_parser_sidecar_is_an_exact_optional_pair_and_changes_digest(isolated_store: Path) -> None:
+    legacy = _files()
+    with_parser = _parser_files()
+
+    assert set(validate_files(legacy)) == set(CSV_MEMBER_NAMES)
+    assert set(validate_files(with_parser)) == set(CSV_PARSER_MEMBER_NAMES)
+    assert acquisition_digest(legacy) != acquisition_digest(with_parser)
+    parser = {
+        "parser_name": "synthetic-parser",
+        "parser_version": "1.0.0",
+        "source_format": "Synthetic centroid export",
+        "profile": "measure-acquisition",
+        "profile_version": "1",
+        "source_digests": [{"source_id": "source-native", "source_sha256": "b" * 64}],
+        "omitted_fields": ["instrument metadata"],
+        "assumptions": ["Synthetic source rows are complete"],
+    }
+
+    def parser_worker(payload: dict) -> dict:
+        result = _worker(payload)
+        result["summary"]["parser"] = parser
+        return result
+
+    with pytest.raises(ValueError, match="does not match the acquisition member set"):
+        acquisition_store.register_acquisition("chemist-a", with_parser, worker=_worker)
+    registered = acquisition_store.register_acquisition(
+        "chemist-a", with_parser, worker=parser_worker
+    )
+    assert (
+        acquisition_store.acquisition_files("chemist-a", registered["acquisition_id"])
+        == with_parser
+    )
+    assert registered["inspection"]["summary"]["parser"] == parser
+    assert validate_parser_declaration(parser) == parser
+    with pytest.raises(ValueError, match="unsupported profile"):
+        validate_parser_declaration({**parser, "profile": "measure-record"})
+
+
+@pytest.mark.parametrize(
+    "mutate,match",
+    [
+        (lambda value: value.pop("parser.csv"), "exactly 13 fixed members"),
+        (
+            lambda value: value.__setitem__("parser.tsv", value.pop("parser.csv")),
+            "complete CSV or TSV",
+        ),
+        (
+            lambda value: (
+                value.pop("parser.csv"),
+                value.__setitem__("parser-extra.csv", "unexpected\n"),
+            ),
+            "unsupported member",
+        ),
+    ],
+)
+def test_parser_sidecar_requires_both_delimiter_matching_members(mutate, match) -> None:
+    files = _parser_files()
+    mutate(files)
+    with pytest.raises(ValueError, match=match):
+        validate_files(files)
 
 
 def test_lookup_is_owner_scoped_and_survives_reopening_store(isolated_store: Path) -> None:

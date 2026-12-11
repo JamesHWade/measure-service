@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from . import acquisition_store, analysis_runtime
+from .acquisition_models import validate_parser_declaration
 from .storage import canonical, sha256
 
 PROFILE = "measure-dad-plane/1"
@@ -63,6 +64,14 @@ def read_dad_plane(
     )
     if result["array_id"] != array_id:
         raise ValueError("The worker returned a different native array")
+    provenance = {
+        "worker_sha256": result.worker_sha256,
+        "packages": result["packages"],
+        "installed_r_code_md5": result["installed_r_code_md5"],
+        "r_version": result["r_version"],
+    }
+    if "parser" in result:
+        provenance["parser"] = validate_parser_declaration(result["parser"])
     evidence = {
         "profile": REGION_PROFILE if ranges else PROFILE,
         "acquisition_id": acquisition_id,
@@ -82,12 +91,7 @@ def read_dad_plane(
                 "points",
             )
         },
-        "provenance": {
-            "worker_sha256": result.worker_sha256,
-            "packages": result["packages"],
-            "installed_r_code_md5": result["installed_r_code_md5"],
-            "r_version": result["r_version"],
-        },
+        "provenance": provenance,
         "warnings": result["warnings"],
     }
     if ranges:
