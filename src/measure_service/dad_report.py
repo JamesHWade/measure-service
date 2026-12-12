@@ -17,6 +17,7 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .acquisition_models import validate_parser_declaration
 from .dad_plane import MAX_PLANE_BYTES, PROFILE, REGION_PROFILE, validate_range
 from .portable_report import _axis_mapper, _csv_bytes, _e, _json, _ticks, write_report_files
 from .storage import canonical, sha256
@@ -112,7 +113,9 @@ def _text(value: Any, field: str, *, nullable: bool = False) -> None:
 
 
 def _validate_provenance(value: Any) -> None:
-    if not isinstance(value, Mapping) or set(value) != _PROVENANCE_FIELDS:
+    required = _PROVENANCE_FIELDS
+    allowed = required | {"parser"}
+    if not isinstance(value, Mapping) or not required <= set(value) or not set(value) <= allowed:
         raise ValueError("DAD provenance has an unexpected shape")
     _digest(value["worker_sha256"], "provenance worker_sha256")
     _text(value["r_version"], "provenance r_version")
@@ -128,6 +131,8 @@ def _validate_provenance(value: Any) -> None:
             for key, item in entries.items():
                 if item is not None:
                     _md5(item, f"provenance installed_r_code_md5.{key}")
+    if "parser" in value:
+        validate_parser_declaration(value["parser"])
 
 
 def _validate_point(point: Any) -> None:

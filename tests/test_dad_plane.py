@@ -47,6 +47,16 @@ def test_reader_scopes_native_files_before_dispatch_and_hashes_the_returned_view
                 "packages": {"measure": "dev"},
                 "installed_r_code_md5": {},
                 "r_version": "test",
+                "parser": {
+                    "parser_name": "synthetic-parser",
+                    "parser_version": "1.0.0",
+                    "source_format": "Synthetic detector export",
+                    "profile": "measure-acquisition",
+                    "profile_version": "1",
+                    "source_digests": [],
+                    "omitted_fields": [],
+                    "assumptions": ["Synthetic detector rows are complete"],
+                },
             },
             "a" * 64,
         )
@@ -65,6 +75,7 @@ def test_reader_scopes_native_files_before_dispatch_and_hashes_the_returned_view
     assert result.pop("evidence_sha256") == sha256(result)
     assert result["input_sha256"] == original["input_sha256"]
     assert result["provenance"]["worker_sha256"] == "a" * 64
+    assert result["provenance"]["parser"]["parser_name"] == "synthetic-parser"
     assert result["points"][0]["value"] == 0
     assert result["points"][0]["source_row"] is None
 

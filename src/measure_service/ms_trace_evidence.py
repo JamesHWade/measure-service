@@ -11,6 +11,7 @@ from collections import Counter
 from typing import Any
 
 from . import acquisition_store, analysis_runtime
+from .acquisition_models import validate_parser_declaration
 from .storage import canonical, now, registry_connection, sha256
 
 PROFILE = "measure-ms-trace/1"
@@ -98,6 +99,14 @@ def extract_ms_trace(
         raise ValueError("Expected one or more scan results and an array of centroid rows")
     _validate_links(points, sources)
     trace_id = str(uuid.uuid4())
+    provenance = {
+        "worker_sha256": result.worker_sha256,
+        "packages": result["packages"],
+        "installed_r_code_md5": result["installed_r_code_md5"],
+        "r_version": result["r_version"],
+    }
+    if "parser" in result:
+        provenance["parser"] = validate_parser_declaration(result["parser"])
     manifest = {
         "profile": PROFILE,
         "trace_id": trace_id,
@@ -105,12 +114,7 @@ def extract_ms_trace(
         "input_sha256": input_digest,
         "created_at": now(),
         "processing": result["processing"],
-        "provenance": {
-            "worker_sha256": result.worker_sha256,
-            "packages": result["packages"],
-            "installed_r_code_md5": result["installed_r_code_md5"],
-            "r_version": result["r_version"],
-        },
+        "provenance": provenance,
         "warnings": result["warnings"],
         "point_count": len(points),
         "source_row_count": len(sources),

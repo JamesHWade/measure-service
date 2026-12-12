@@ -5,7 +5,12 @@ record ownership and stores records in SQLite. Trace-analysis calls pass JSON to
 a fixed R subprocess. Protocol resource accounting calls the R-free Python
 `measure_methods` package shipped in the service distribution. The R worker
 returns JSON; the MCP process stores the result and returns a compact record.
-Arrays and original text are read in pages.
+Arrays and original text are read in pages. Native `measure-acquisition/1`
+inputs accept either the historical 13-member CSV/TSV set or one exact
+15-member set with the delimiter-matching parser declaration sidecar. The
+service includes both files in the acquisition digest. The R worker requires a
+backend that can validate the declaration against the acquisition. Inspection
+and MS and DAD evidence retain the [parser metadata](inputs.md#native-acquisition-bundles).
 
 Chromatogram evidence pages bind the raw and processed recorded grids and peak
 rows to a versioned content digest. The service checks ownership and source

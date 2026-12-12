@@ -84,6 +84,16 @@ native_bundle_files <- list(
     "array_points.tsv"
   )
 )
+native_bundle_files$csv_parser <- c(
+  native_bundle_files$csv,
+  "parser-manifest.dcf",
+  "parser.csv"
+)
+native_bundle_files$tsv_parser <- c(
+  native_bundle_files$tsv,
+  "parser-manifest.dcf",
+  "parser.tsv"
+)
 native_bundle_max_bytes <- 4000000L
 native_bundle_max_file_bytes <- native_bundle_max_bytes
 native_trace_max_rows <- 50000L
@@ -170,6 +180,10 @@ with_native_acquisition <- function(input, callback) {
     directory,
     max_bytes = native_bundle_max_bytes
   )
+  bundle$parser <- native_parser_declaration(
+    acquisition,
+    has_sidecar = "parser-manifest.dcf" %in% bundle$names
+  )
   callback(acquisition, bundle)
 }
 
@@ -179,6 +193,93 @@ native_nullable <- function(x) {
   } else {
     unname(x[[1L]])
   }
+}
+
+native_parser_scalar <- function(x, field, nullable = TRUE) {
+  if (
+    is.null(x) ||
+      length(x) == 0L ||
+      (length(x) == 1L && is.na(x[[1L]]))
+  ) {
+    if (nullable) {
+      return(NULL)
+    }
+    stop(field, " is missing from the parser declaration.")
+  }
+  if (!is.character(x) || length(x) != 1L || !validUTF8(x[[1L]])) {
+    stop(field, " must be one UTF-8 string in the parser declaration.")
+  }
+  unname(x[[1L]])
+}
+
+native_parser_declaration <- function(acquisition, has_sidecar) {
+  if (!isTRUE(has_sidecar)) {
+    return(NULL)
+  }
+  required <- c("measure_parser", "validate_measure_parser_declaration")
+  if (
+    !requireNamespace("measure", quietly = TRUE) ||
+      !all(required %in% getNamespaceExports("measure"))
+  ) {
+    stop(
+      "The installed measure backend cannot validate parser declaration sidecars."
+    )
+  }
+  declaration <- measure::measure_parser(acquisition)
+  if (is.null(declaration)) {
+    stop(
+      "The installed measure backend dropped the parser declaration sidecar."
+    )
+  }
+  measure::validate_measure_parser_declaration(
+    declaration,
+    target = acquisition
+  )
+  source_digests <- declaration$source_digests
+  digest_rows <- if (nrow(source_digests) == 0L) {
+    list()
+  } else {
+    lapply(seq_len(nrow(source_digests)), function(i) {
+      list(
+        source_id = native_parser_scalar(
+          source_digests$source_id[[i]],
+          "source_digest.source_id",
+          FALSE
+        ),
+        source_sha256 = native_parser_scalar(
+          source_digests$source_sha256[[i]],
+          "source_digest.source_sha256",
+          FALSE
+        )
+      )
+    })
+  }
+  list(
+    parser_name = native_parser_scalar(
+      declaration$parser_name,
+      "parser_name",
+      FALSE
+    ),
+    parser_version = native_parser_scalar(
+      declaration$parser_version,
+      "parser_version",
+      FALSE
+    ),
+    source_format = native_parser_scalar(
+      declaration$source_format,
+      "source_format",
+      FALSE
+    ),
+    profile = native_parser_scalar(declaration$profile, "profile", FALSE),
+    profile_version = native_parser_scalar(
+      declaration$profile_version,
+      "profile_version",
+      FALSE
+    ),
+    source_digests = digest_rows,
+    omitted_fields = as.list(unname(declaration$omitted_fields)),
+    assumptions = as.list(unname(declaration$assumptions))
+  )
 }
 
 native_context_rows <- function(acquisition) {
@@ -276,6 +377,9 @@ native_inspection <- function(acquisition, bundle) {
   )
   if (nrow(acquisition$arrays) > 0L) {
     inspection_summary$arrays <- native_array_identity_rows(acquisition)
+  }
+  if (!is.null(bundle$parser)) {
+    inspection_summary$parser <- bundle$parser
   }
   list(
     profile = "measure-acquisition-inspection/1",
@@ -588,7 +692,7 @@ native_trace_rows <- function(acquisition, trace) {
   list(points = points, source_rows = source_rows)
 }
 
-native_trace_extraction <- function(acquisition, selection) {
+native_trace_extraction <- function(acquisition, selection, bundle) {
   trace <- measure::measure_ms_trace(
     acquisition,
     stream_id = selection$stream_id,
@@ -611,7 +715,7 @@ native_trace_extraction <- function(acquisition, selection) {
   if (!is.list(processing)) {
     stop("The measure backend returned no processing metadata.")
   }
-  list(
+  result <- list(
     points = rows$points,
     source_rows = rows$source_rows,
     processing = processing,
@@ -619,6 +723,10 @@ native_trace_extraction <- function(acquisition, selection) {
     installed_r_code_md5 = package_code_fingerprints(),
     r_version = as.character(getRversion())
   )
+  if (!is.null(bundle$parser)) {
+    result$parser <- bundle$parser
+  }
+  result
 }
 
 project_peak_rows <- function(value) {
@@ -691,6 +799,14 @@ analyze <- function(input) {
           c("read_measure_acquisition", "measure_acquisition") %in%
             getNamespaceExports("measure")
         ),
+      parser_declaration_support = requireNamespace(
+        "measure",
+        quietly = TRUE
+      ) &&
+        all(
+          c("measure_parser", "validate_measure_parser_declaration") %in%
+            getNamespaceExports("measure")
+        ),
       centroid_xic_support = requireNamespace("measure", quietly = TRUE) &&
         "measure_ms_trace" %in% getNamespaceExports("measure"),
       vocabulary_annotations_support = requireNamespace(
@@ -727,8 +843,8 @@ analyze <- function(input) {
     return(
       with_native_acquisition(
         input,
-        function(acquisition, ...) {
-          native_trace_extraction(acquisition, selection)
+        function(acquisition, bundle) {
+          native_trace_extraction(acquisition, selection, bundle)
         }
       )
     )
@@ -739,8 +855,12 @@ analyze <- function(input) {
     return(
       with_native_acquisition(
         input,
-        function(acquisition, ...) {
-          native_dad_plane(acquisition, selection)
+        function(acquisition, bundle) {
+          result <- native_dad_plane(acquisition, selection)
+          if (!is.null(bundle$parser)) {
+            result$parser <- bundle$parser
+          }
+          result
         }
       )
     )

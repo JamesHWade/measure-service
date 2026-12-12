@@ -91,11 +91,23 @@ def _files_for_connection(
     return checked
 
 
+def _check_parser_presence(files: Mapping[str, str], inspection: dict[str, Any]) -> None:
+    summary = inspection.get("summary")
+    has_parser = isinstance(summary, Mapping) and "parser" in summary
+    if ("parser-manifest.dcf" in files) != has_parser:
+        raise ValueError("Parser declaration does not match the acquisition member set")
+
+
 def _response_from_row(con: sqlite3.Connection, owner: str, row: sqlite3.Row) -> dict[str, Any]:
     inspection = _decode_json(row["summary"], "summary", MAX_SUMMARY_BYTES)
     if not isinstance(inspection, dict):
         raise ValueError("Stored acquisition summary is malformed")
-    _files_for_connection(con, owner, row["id"], row["digest"])
+    try:
+        validate_summary(inspection)
+    except ValueError as error:
+        raise ValueError("Stored acquisition summary is malformed") from error
+    files = _files_for_connection(con, owner, row["id"], row["digest"])
+    _check_parser_presence(files, inspection)
     return _response(row["id"], row["digest"], row["created_at"], inspection)
 
 
@@ -148,6 +160,7 @@ def register_acquisition(
     execute = analysis_runtime.run_worker if worker is None else worker
     result = execute({"operation": "inspect_acquisition", "files": dict(normalized)})
     inspection = validate_summary(result)
+    _check_parser_presence(normalized, inspection)
     serialized = canonical(inspection)
     created_at = now()
     acquisition_id = str(uuid.uuid4())

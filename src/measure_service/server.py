@@ -1283,7 +1283,7 @@ async def measurement_capabilities(ctx: Context) -> dict[str, Any]:
 
 @mcp.tool(annotations=RETRY_WRITE, structured_output=True)
 async def measurement_register_acquisition(
-    files: Annotated[dict[str, StrictStr], Field(min_length=13, max_length=13)], ctx: Context
+    files: Annotated[dict[str, StrictStr], Field(min_length=13, max_length=15)], ctx: Context
 ) -> dict[str, Any]:
     """Validate and retain the UTF-8 members of a native measure acquisition bundle. Repeating identical content returns the same owned acquisition."""
     return await asyncio.to_thread(acquisition_store.register_acquisition, identity(ctx), files)

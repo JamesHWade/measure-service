@@ -29,6 +29,20 @@ delimiter. The member texts can total up to 4,000,000 UTF-8 bytes. Empty
 tables retain their headers. The R reader checks the native
 manifest, table hashes and relationships before registration.
 
+If the acquisition includes a parser declaration, supply both
+`parser-manifest.dcf` and `parser.csv` (or `parser.tsv` for tab-separated
+tables). The service accepts exactly 13 members without this pair and 15
+with it. All members count toward the same 4,000,000-byte total. Changing
+the declaration changes the acquisition digest.
+
+The R reader checks the declaration hash, profile and version. A declared
+source digest must agree with a known hash for the same source ID. The
+inspection and the XIC and DAD provenance include the parser name, version,
+source format, profile, source digests, omissions and assumptions. This
+projection can occupy up to 32 KiB of the 64 KiB inspection budget. The
+stored files retain the full declaration. These checks establish internal
+consistency. Keep the source file to verify the parser's interpretation.
+
 Keep the returned `acquisition_id` to inspect the same input later with
 `measurement_get_acquisition`. An identical submission under the same owner
 returns that acquisition again. Sample, source and unit fields retain the

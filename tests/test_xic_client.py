@@ -42,6 +42,27 @@ def test_client_reads_exact_native_bytes(tmp_path):
         _read_members(tmp_path)
 
 
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_client_includes_both_parser_members_or_rejects_incomplete_pair(tmp_path, ext):
+    for name in _read_members(FIXTURE):
+        (tmp_path / name.replace(".csv", "." + ext)).write_bytes((FIXTURE / name).read_bytes())
+    (tmp_path / "parser-manifest.dcf").write_bytes(b"declaration\r\n")
+    with pytest.raises(ValueError, match="exactly one complete native"):
+        _read_members(tmp_path)
+    (tmp_path / f"parser.{ext}").write_bytes(b"payload\r\n")
+    files = _read_members(tmp_path)
+    assert files["parser-manifest.dcf"] == "declaration\r\n"
+    assert files[f"parser.{ext}"] == "payload\r\n"
+
+
+def test_client_rejects_extra_native_members(tmp_path):
+    for name in _read_members(FIXTURE):
+        (tmp_path / name).write_bytes((FIXTURE / name).read_bytes())
+    (tmp_path / "unexpected.csv").write_text("unexpected\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one complete native"):
+        _read_members(tmp_path)
+
+
 @pytest.mark.r_backend
 def test_installed_xic_client_persists_and_reopens_source_rows(tmp_path):
     r = os.environ.get("MEASURE_MCP_TEST_R")

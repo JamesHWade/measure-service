@@ -41,19 +41,32 @@ def add_commands(subparsers) -> None:
 def _read_members(directory: Path) -> dict[str, str]:
     from .acquisition_models import (
         CSV_MEMBER_NAMES,
+        CSV_PARSER_MEMBER_NAMES,
         MAX_ACQUISITION_BYTES,
         MAX_MEMBER_BYTES,
         TSV_MEMBER_NAMES,
+        TSV_PARSER_MEMBER_NAMES,
     )
 
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("the native acquisition path must be a regular directory")
     files = {}
+    entries = {entry.name for entry in directory.iterdir()}
     members = [
         group
-        for group in (CSV_MEMBER_NAMES, TSV_MEMBER_NAMES)
-        if all((directory / name).exists() for name in group)
+        for group in (
+            CSV_MEMBER_NAMES,
+            TSV_MEMBER_NAMES,
+            CSV_PARSER_MEMBER_NAMES,
+            TSV_PARSER_MEMBER_NAMES,
+        )
+        if entries == set(group)
     ]
     if len(members) != 1:
-        raise ValueError("expected manifest.dcf and one complete set of native CSV or TSV tables")
+        raise ValueError(
+            "expected exactly one complete native CSV or TSV member set "
+            "(legacy 13 members or 15 members with the parser sidecar)"
+        )
     remaining = MAX_ACQUISITION_BYTES
     for name in sorted(members[0]):
         path = directory / name

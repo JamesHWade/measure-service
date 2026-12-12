@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from measure_service import acquisition_store, analysis_runtime, ms_trace_evidence, storage
+from measure_service import (
+    acquisition_store,
+    analysis_runtime,
+    ms_trace_evidence,
+    ms_trace_report,
+    storage,
+)
 from measure_service.acquisition_models import CSV_MEMBER_NAMES
 
 
@@ -214,6 +220,40 @@ def test_mixed_statuses_and_independent_pages_preserve_worker_ordinals(
     assert [row["source_row"] for row in source_pages] == list(
         range(10, 10 + manifest["source_row_count"])
     )
+
+
+def test_parser_projection_is_retained_in_xic_evidence_provenance(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acquisition = _registered_acquisition()
+    parser = {
+        "parser_name": "synthetic-parser",
+        "parser_version": "1.0.0",
+        "source_format": "Synthetic centroid export",
+        "profile": "measure-acquisition",
+        "profile_version": "1",
+        "source_digests": [],
+        "omitted_fields": ["instrument metadata"],
+        "assumptions": ["Synthetic source rows are complete"],
+    }
+    result = _trace_worker_result()
+    result["parser"] = parser
+    result["processing"]["mz_range"] = [100.0, 200.0]
+    monkeypatch.setattr(analysis_runtime, "run_worker", lambda _payload: result)
+    manifest = ms_trace_evidence.extract_ms_trace(
+        "owner-a", acquisition["acquisition_id"], "ms-centroid", "positive", 1, 100.0, 200.0
+    )
+    assert manifest["provenance"]["parser"] == parser
+    complete = {
+        **manifest,
+        "points": ms_trace_evidence.read_ms_trace(
+            "owner-a", manifest["trace_id"], "points", manifest["evidence_sha256"], limit=100
+        )["data"],
+        "source_rows": ms_trace_evidence.read_ms_trace(
+            "owner-a", manifest["trace_id"], "source_rows", manifest["evidence_sha256"], limit=100
+        )["data"],
+    }
+    ms_trace_report.validate_xic_evidence(complete)
 
 
 def test_bounds_digest_and_link_validation_fail_before_retention(
