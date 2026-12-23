@@ -36,6 +36,8 @@ Analysis responses stay compact by design. To inspect full peak tables, processe
 
 The caller declares chemical identity and affirms comparable integration, response units, and detector conditions. Dilution factors, internal-standard corrections, LOD/LOQ, and uncertainty intervals are not automatically applied by this tool.
 
+To calibrate from a whole batch, with its blanks, QCs and dilution factors, see [Quantify the batch](batches.qmd#quantify-the-batch).
+
 ## Relative SEC / GPC
 
 [`measurement_analyze_sec`](../reference/mcp/measurement_analyze_sec.qmd) calculates conventional relative molecular-weight moments and distributions through `measure.sec`:

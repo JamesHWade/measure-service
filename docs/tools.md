@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 86 tools.
+The current catalog contains 87 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -68,6 +68,7 @@ The current catalog contains 86 tools.
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
 | `measurement_preview_result_table` | `experiments` | `spec` | read | idempotent |
+| `measurement_quantify_chromatogram_batch` | `batches` | `batch_id`, `method` | read | idempotent |
 | `measurement_quantify_peak` | `traces` | `analysis_id`, `peak_id`, `method` | write | creates new record |
 | `measurement_read_analysis_data` | `evidence` | `analysis_id`, `kind` | read | idempotent |
 | `measurement_read_chromatogram_batch_attempts` | `batches` | `batch_id`, `ordinal` | read | idempotent |
@@ -315,6 +316,10 @@ Calculate and retain ideal retention times for an owned constant-flow binary inl
 ### `measurement_preview_result_table`
 
 Parse explicitly mapped CSV outcomes without writing or resolving target records; preview does not reserve current attempt revisions. No values or statuses are inferred.
+
+### `measurement_quantify_chromatogram_batch`
+
+Calibrate one analyte from a batch's standards and calculate its unknowns, blanks and QCs; assigns peaks by retention window only and does not store the result.
 
 ### `measurement_quantify_peak`
 

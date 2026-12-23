@@ -29,6 +29,7 @@ from . import (
     analysis_runtime,
     applicability,
     batch_exports,
+    batch_quantitation,
     batches,
     campaign_protocol_registry,
     campaign_suggestion_attempts,
@@ -68,6 +69,7 @@ from .batch_models import (
 from .batch_models import (
     PROFILE as BATCH_PROFILE,
 )
+from .batch_quantitation import BatchQuantitationMethod
 from .campaign_protocol import (
     ABLATION_CAMPAIGN_PROFILE,
     CAMPAIGN_PROFILE,
@@ -1653,6 +1655,16 @@ def measurement_retry_chromatogram_batch_items(
     """Reset explicitly selected failed, interrupted or cancelled items to pending with a revision check; preserve attempt history and never reset completed items."""
     return batches.retry_items(
         identity(ctx), batch_id, idempotency_key, expected_revision, ordinals
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_quantify_chromatogram_batch(
+    batch_id: RecordId, method: BatchQuantitationMethod, ctx: Context
+) -> dict[str, Any]:
+    """Calibrate one analyte from a batch's standards and calculate its unknowns, blanks and QCs; assigns peaks by retention window only and does not store the result."""
+    return await asyncio.to_thread(
+        batch_quantitation.quantify_batch, identity(ctx), batch_id, method, worker=run_worker
     )
 
 

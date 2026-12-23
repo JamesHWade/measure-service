@@ -118,6 +118,7 @@ _CATALOG_ROWS = (
     ("measurement_cancel_chromatogram_batch", "batches"),
     ("measurement_recover_chromatogram_batch", "batches"),
     ("measurement_retry_chromatogram_batch_items", "batches"),
+    ("measurement_quantify_chromatogram_batch", "batches"),
     ("measurement_analyze_chromatogram", "traces"),
     ("measurement_analyze_sec", "sec"),
     ("measurement_quantify_peak", "traces"),
@@ -503,6 +504,18 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         required_context=("chromatogram_batch",),
         task_categories=("batch",),
         declaration="Re-queues eligible failed items in a chromatogram batch.",
+    ),
+    "measurement_quantify_chromatogram_batch": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        separations=("LC", "GC", "CE", "other"),
+        required_context=("chromatogram_batch", "calibration"),
+        requires_r_backend=True,
+        backend_step="measure_quantify_batch",
+        task_categories=("quantitation", "batch", "chromatogram"),
+        declaration="Calibrates one analyte from a batch's declared standards and calculates its unknown, blank and QC injections.",
     ),
     # 1D chromatogram, SEC, quantitation and analysis evidence
     "measurement_analyze_chromatogram": ToolApplicability(

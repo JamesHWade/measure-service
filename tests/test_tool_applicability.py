@@ -504,7 +504,7 @@ def test_deterministic_model_client_selection_evaluation(tmp_path, monkeypatch):
     """Fixed dataset+task evaluation comparing first-tool applicability with vs without the tool.
 
     Baseline simulates a model client choosing its first tool by matching task
-    keywords against the full 86-tool catalog prose descriptions alone.
+    keywords against the full 87-tool catalog prose descriptions alone.
     Structure-guided simulates a client consulting measurement_applicable_tools
     and picking the first ready workflow/applicable tool matching the task.
     """

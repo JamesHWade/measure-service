@@ -19,7 +19,7 @@ The MCP server validates tool arguments, resolves the caller principal, enforces
 | [`measure`](https://jameshwade.github.io/measure/) | Core measurement data structures (`measure_tbl`, `measure_nd_tbl`, `measure_record`, `measure_acquisition`), preprocessing recipes, peak operations, calibration, and validation primitives. |
 | [`measure.sec`](https://jameshwade.github.io/measure.sec/) | SEC/GPC calibration, molecular-weight moments, distributions, and detector calculations. |
 | Future technique packs *(e.g., `measure.lc`, `measure.ms`, thermal & spectroscopy packs)* | Domain-specific analytical methods validated independently of an agent protocol. |
-| **`measure-service`** *(including bundled `measure_methods`)* | 82 MCP tools, schemas, normalization, feasibility checks, immutable evidence records, batches/snapshots, synthetic campaign orchestration, SQLite storage, and Posit Connect hosting. |
+| **`measure-service`** *(including bundled `measure_methods`)* | 87 MCP tools, schemas, normalization, feasibility checks, immutable evidence records, batches/snapshots, synthetic campaign orchestration, SQLite storage, and Posit Connect hosting. |
 | Optional BO runtime *(external)* | Surrogate models and acquisition functions invoked through bounded campaign adapters (e.g., optional BO-MCP runtime). |
 | Client application *(external)* | User interaction, authenticated uploads, and policy decisions over tool outputs. |
 
@@ -41,7 +41,7 @@ The installed distribution provides four command-line entrypoints:
 Core source modules under `src/`:
 
 - `src/measure_methods/`: Standalone LC gradient integration and design helpers (independent of MCP and storage).
-- `src/measure_service/server.py` & `tool_catalog.py`: 82 MCP tools, 12 tool groups, and schema profiles.
+- `src/measure_service/server.py` & `tool_catalog.py`: 87 MCP tools, 12 tool groups, and schema profiles.
 - `src/measure_service/worker.R` & `dad_report.js`: Packaged analytical backend adapter and offline interactive DAD report asset.
 - `src/measure_service/methods.py`, `method_registry.py`, `experiments.py`, `storage.py`: Method contracts, experiment/attempt/outcome registry, and canonical SQLite persistence.
 - `src/measure_service/chromatogram_batches.py`, `observation_*.py`, `retention_*.py`, `campaign_*.py`: Resumable batches, portable snapshots, analytical acceptance, ideal retention, and synthetic BO campaign state machines.
