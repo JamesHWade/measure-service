@@ -491,3 +491,18 @@ def test_mixture_warning_forces_abstain_even_with_high_candidate_score():
     assert res["mixture_or_impurity_warning"] is True
     assert res["abstain"] is True
     assert any("mixture or impurity" in msg for msg in res["abstention_reasons"])
+
+
+def test_automatic_deconvolution_ranks_strongest_peaks_before_max_components():
+    # Two Lorentzians: dominant peak at 0.2 ppm (amp 10) and weak high-ppm peak at 0.8 ppm (amp 1).
+    # With max_components=1 and no manual peak_centers, automatic seeding MUST pick 0.2 ppm.
+    xs = [i * 0.002 for i in range(501)]
+    gam = 0.005
+    ys = [
+        10.0 * (gam**2) / ((x - 0.2) ** 2 + gam**2) + 1.0 * (gam**2) / ((x - 0.8) ** 2 + gam**2)
+        for x in xs
+    ]
+    fit = deconvolve_lorentzian_window(xs, ys, max_components=1)
+    assert len(fit["components"]) == 1
+    assert fit["components"][0]["center_ppm"] == pytest.approx(0.2, abs=0.01)
+    assert fit["r_squared"] > 0.95

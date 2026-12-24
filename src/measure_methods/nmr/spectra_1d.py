@@ -281,7 +281,10 @@ def deconvolve_lorentzian_window(
             min_sep_pts=1,
             min_separation_ppm=0.008,
         )
-        init_centers = [float(p["shift_ppm"]) for p in found[:max_components]]
+        # Rank detected peaks by intensity before applying max_components so
+        # automatic fitting never drops a dominant resonance in favor of a weak high-ppm peak.
+        found_ranked = sorted(found, key=lambda p: (-float(p["intensity"]), -float(p["shift_ppm"])))
+        init_centers = [float(p["shift_ppm"]) for p in found_ranked[:max_components]]
     if not init_centers:
         best_i = max(range(n), key=lambda idx: ys[idx])
         init_centers = [xs[best_i]]
