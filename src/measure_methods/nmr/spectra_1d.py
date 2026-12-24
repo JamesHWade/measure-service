@@ -92,7 +92,7 @@ def _detect_flat_top_saturation(
     max_v = max(values)
     if max_v <= 0.0:
         return False, 0
-    tol = 1e-9 * max(1.0, abs(max_v))
+    tol = 1e-9 * abs(max_v)
     run = 0
     max_run = 0
     for v in values:
@@ -267,7 +267,8 @@ def deconvolve_lorentzian_window(
     step = span / max(1, n - 1)
     y_min = min(ys)
     y_max = max(ys)
-    y_span = max(y_max - y_min, 1e-12)
+    raw_y_span = y_max - y_min
+    y_span = raw_y_span if raw_y_span > 0.0 else 1.0
     noise_sigma = _robust_noise_sigma(ys)
 
     if peak_centers:
@@ -399,9 +400,14 @@ def deconvolve_lorentzian_window(
     residuals = [y - f for y, f in zip(ys, fitted_curve)]
     res_rms = math.sqrt(sum(r * r for r in residuals) / n)
     y_mean = sum(ys) / n
-    ss_tot = sum((y - y_mean) ** 2 for y in ys)
-    ss_res = sum(r * r for r in residuals)
-    r_squared = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-18 else 1.0
+    if raw_y_span > 0.0:
+        # Compute R^2 in span-normalized coordinates so fit quality is strictly
+        # invariant to intensity scale even for sub-1e-9 normalized traces.
+        ss_tot_n = sum(((y - y_mean) / y_span) ** 2 for y in ys)
+        ss_res_n = sum((r / y_span) ** 2 for r in residuals)
+        r_squared = 1.0 - (ss_res_n / ss_tot_n) if ss_tot_n > 0.0 else 1.0
+    else:
+        r_squared = 1.0 if all(r == 0.0 for r in residuals) else 0.0
 
     # Check whether a coherent residual peak remains unexplained
     max_pos_res = max(residuals)

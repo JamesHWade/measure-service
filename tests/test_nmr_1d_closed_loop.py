@@ -437,3 +437,19 @@ def test_nonuniform_ppm_separation_and_small_scale_area_fractions():
     assert len(fit["components"]) == 1
     assert fit["components"][0]["lorentzian_area"] > 0.0
     assert fit["components"][0]["area_fraction"] == pytest.approx(1.0, abs=1e-4)
+
+    # 3. Ultra-low amplitude (1e-10) scale invariance:
+    #    - Unclipped single peak must NOT be flagged as flat-top saturation
+    #    - Underfit 2-peak signal with 1 component must give same R^2 as unit scale (not 1.0)
+    xs2 = [i * 0.002 for i in range(201)]
+    ys_unit = [
+        (0.01**2) / ((x - 0.12) ** 2 + 0.01**2) + (0.01**2) / ((x - 0.28) ** 2 + 0.01**2)
+        for x in xs2
+    ]
+    ys_tiny = [1e-10 * y for y in ys_unit]
+    win_tiny = slice_1d_ppm_window(xs2, ys_tiny, 0.0, 0.4, peak_centers=[0.12], max_components=1)
+    assert win_tiny["saturation_detected"] is False
+    fit_unit = deconvolve_lorentzian_window(xs2, ys_unit, peak_centers=[0.12], max_components=1)
+    fit_tiny = deconvolve_lorentzian_window(xs2, ys_tiny, peak_centers=[0.12], max_components=1)
+    assert fit_tiny["r_squared"] < 0.7
+    assert fit_tiny["r_squared"] == pytest.approx(fit_unit["r_squared"], abs=1e-3)

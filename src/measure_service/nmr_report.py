@@ -164,7 +164,7 @@ def _svg_measured_window_deconvolution(inspection_record: dict[str, Any]) -> str
     pad_y = 0.08 * raw_span_y if raw_span_y > 0.0 else 1.0
     lo_y -= pad_y
     hi_y += pad_y
-    span_y = max(hi_y - lo_y, 1e-18)
+    span_y = hi_y - lo_y
 
     w, h = 640.0, 230.0
     ml, mr, mt, mb = 52.0, 20.0, 30.0, 38.0
