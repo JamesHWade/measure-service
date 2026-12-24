@@ -100,6 +100,31 @@ def test_lorentzian_deconvolution_resolves_overlapping_peaks_and_flags_missing_c
     assert abs(centers[0] - 7.260) < 0.005
     assert abs(centers[1] - 7.285) < 0.005
 
+    # Coarse 5-point window must clamp initial linewidth inside optimizer bounds (no infeasible x0)
+    coarse_fit = deconvolve_lorentzian_window([0.0, 0.1, 0.2, 0.3, 0.4], [0.1, 0.4, 1.0, 0.4, 0.1])
+    assert coarse_fit["n_components"] >= 1
+    assert math.isfinite(coarse_fit["r_squared"])
+
+    # Supplying both inline peaks and a linked spectrum for the same nucleus must be rejected
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="not both"):
+        nmr_sessions.NMRVerifyRequest(
+            formula="C9H8O4",
+            solvent="CDCl3",
+            spectrum_1h_id="nmr_spec_1234567890ab",
+            experimental_1h_peaks=[nmr_sessions.NMR1HPeak(shift_ppm=2.29)],
+            candidates=[nmr_sessions.NMRCandidateInput(structure="CC(=O)Oc1ccccc1C(=O)O")],
+        )
+    with pytest.raises(ValidationError, match="not both"):
+        nmr_sessions.NMRVerifyRequest(
+            formula="C9H8O4",
+            solvent="CDCl3",
+            spectrum_13c_id="nmr_spec_1234567890ab",
+            experimental_13c_peaks=[170.0],
+            candidates=[nmr_sessions.NMRCandidateInput(structure="CC(=O)Oc1ccccc1C(=O)O")],
+        )
+
 
 def test_unexplained_resonance_mixture_warning_does_not_drop_extra_peaks():
     align_1h = {

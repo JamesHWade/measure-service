@@ -252,6 +252,16 @@ class NMRVerifyRequest(BaseModel):
             raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
         if self.peak_revision_13c_id and not self.spectrum_13c_id:
             raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
+        if self.spectrum_1h_id and self.experimental_1h_peaks:
+            raise ValueError(
+                "Supply either experimental_1h_peaks or spectrum_1h_id (not both); "
+                "use measurement_nmr_revise_peaks to record peak edits on a linked spectrum"
+            )
+        if self.spectrum_13c_id and self.experimental_13c_peaks:
+            raise ValueError(
+                "Supply either experimental_13c_peaks or spectrum_13c_id (not both); "
+                "use measurement_nmr_revise_peaks to record peak edits on a linked spectrum"
+            )
         return self
 
 

@@ -258,7 +258,12 @@ def deconvolve_lorentzian_window(
     # Initial baseline & component parameters: [b0, b1, (amp_k, center_k, gamma_k)...]
     b0_init = 0.5 * (ys[0] + ys[-1])
     b1_init = (ys[-1] - ys[0]) / span
-    default_gamma = max(step * 2.0, min(0.015, span / (8.0 * max(1, k_comp))))
+    lb_gamma = max(step * 0.5, 1e-4)
+    ub_gamma = max(0.35 * span, 0.02, lb_gamma * 4.0)
+    default_gamma = max(
+        lb_gamma,
+        min(ub_gamma, max(step * 2.0, min(0.015, span / (8.0 * max(1, k_comp))))),
+    )
 
     init_params: list[float] = [b0_init, b1_init]
     lb: list[float] = [y_min - y_span, -10.0 * y_span / span]
@@ -267,8 +272,10 @@ def deconvolve_lorentzian_window(
         nearest_i = min(range(n), key=lambda idx: abs(xs[idx] - c0))
         amp0 = max(0.05 * y_span, ys[nearest_i] - (b0_init + b1_init * (c0 - x_mid)))
         init_params.extend([amp0, c0, default_gamma])
-        lb.extend([0.0, max(xs[0], c0 - 0.15 * span), max(step * 0.5, 1e-4)])
-        ub.extend([3.0 * y_span, min(xs[-1], c0 + 0.15 * span), max(0.35 * span, 0.02)])
+        lb.extend([0.0, max(xs[0], c0 - 0.15 * span), lb_gamma])
+        ub.extend([3.0 * y_span, min(xs[-1], c0 + 0.15 * span), ub_gamma])
+    # Strictly clamp every initial parameter inside [lb, ub] so SciPy TRF never rejects x0
+    init_params = [max(lo_v, min(hi_v, p0)) for p0, lo_v, hi_v in zip(init_params, lb, ub)]
 
     def _eval_model(params: list[float]) -> list[float]:
         b0, b1 = params[0], params[1]
