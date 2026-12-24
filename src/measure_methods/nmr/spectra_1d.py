@@ -118,6 +118,7 @@ def _find_local_maxima_1d(
     *,
     min_height: float,
     min_sep_pts: int = 2,
+    min_separation_ppm: float = 0.0,
 ) -> list[dict[str, Any]]:
     peaks: list[dict[str, Any]] = []
     n = len(xs)
@@ -135,10 +136,12 @@ def _find_local_maxima_1d(
         right = ys[j + 1]
         if left is not None and right is not None and y > left and y >= right:
             center_idx = (i + j) // 2
+            raw_ppm = float(xs[center_idx])
             peaks.append(
                 {
                     "index": center_idx,
-                    "shift_ppm": round(float(xs[center_idx]), 5),
+                    "raw_ppm": raw_ppm,
+                    "shift_ppm": round(raw_ppm, 5),
                     "intensity": float(y),
                 }
             )
@@ -146,14 +149,26 @@ def _find_local_maxima_1d(
             continue
         i += 1
 
-    # Greedy suppression of peaks closer than min_sep_pts (strongest wins)
+    # Greedy suppression using both point separation and actual ppm separation
+    # (critical for strictly monotonic nonuniform ppm axes; strongest wins)
     peaks.sort(key=lambda p: -p["intensity"])
     kept: list[dict[str, Any]] = []
     for pk in peaks:
-        if all(abs(pk["index"] - other["index"]) >= min_sep_pts for other in kept):
+        if all(
+            abs(pk["index"] - other["index"]) >= min_sep_pts
+            and abs(pk["raw_ppm"] - other["raw_ppm"]) >= min_separation_ppm
+            for other in kept
+        ):
             kept.append(pk)
-    kept.sort(key=lambda p: -p["shift_ppm"])
-    return kept
+    kept.sort(key=lambda p: -p["raw_ppm"])
+    return [
+        {
+            "index": pk["index"],
+            "shift_ppm": pk["shift_ppm"],
+            "intensity": pk["intensity"],
+        }
+        for pk in kept
+    ]
 
 
 def extract_initial_1d_peaks(
@@ -179,12 +194,16 @@ def extract_initial_1d_peaks(
     max_y = max(valid_ys)
     noise_sigma = _robust_noise_sigma(valid_ys)
     min_height = max(prominence_fraction * max_y, 5.0 * noise_sigma)
-    step_ppm = abs(xs[-1] - xs[0]) / max(1, len(xs) - 1)
     if min_separation_ppm is None:
         min_separation_ppm = 0.015 if nucleus.upper() == "1H" else 0.15
-    min_sep_pts = max(1, int(round(min_separation_ppm / max(step_ppm, 1e-12))))
 
-    raw_peaks = _find_local_maxima_1d(xs, masked_ys, min_height=min_height, min_sep_pts=min_sep_pts)
+    raw_peaks = _find_local_maxima_1d(
+        xs,
+        masked_ys,
+        min_height=min_height,
+        min_sep_pts=1,
+        min_separation_ppm=float(min_separation_ppm),
+    )
     sat_flag, sat_count = _detect_flat_top_saturation(valid_ys, saturation_threshold)
 
     peaks_out: list[dict[str, Any]] = []
@@ -246,7 +265,8 @@ def deconvolve_lorentzian_window(
             xs,
             [y for y in ys],
             min_height=y_min + 0.08 * y_span,
-            min_sep_pts=max(1, int(round(0.008 / max(step, 1e-12)))),
+            min_sep_pts=1,
+            min_separation_ppm=0.008,
         )
         init_centers = [float(p["shift_ppm"]) for p in found[:max_components]]
     if not init_centers:
@@ -297,7 +317,25 @@ def deconvolve_lorentzian_window(
         from scipy.optimize import least_squares
 
         x_arr = np.asarray(xs, dtype=float)
-        y_arr = np.asarray(ys, dtype=float)
+        # Normalize intensities to O(1) so TRF tolerances (ftol/gtol) are scale-invariant
+        # across arbitrary instrument ADC gains or small-amplitude normalized traces.
+        y_arr = (np.asarray(ys, dtype=float) - y_min) / y_span
+
+        def _scale_params(params: list[float]) -> np.ndarray:
+            scaled = list(params)
+            scaled[0] = (scaled[0] - y_min) / y_span
+            scaled[1] = scaled[1] / y_span
+            for c_idx in range(k_comp):
+                scaled[2 + 3 * c_idx] = scaled[2 + 3 * c_idx] / y_span
+            return np.asarray(scaled, dtype=float)
+
+        def _unscale_params(scaled: Any) -> list[float]:
+            out_p = [float(v) for v in scaled]
+            out_p[0] = y_min + out_p[0] * y_span
+            out_p[1] = out_p[1] * y_span
+            for c_idx in range(k_comp):
+                out_p[2 + 3 * c_idx] = out_p[2 + 3 * c_idx] * y_span
+            return out_p
 
         def _res_vec(p: Any) -> Any:
             pred = p[0] + p[1] * (x_arr - x_mid)
@@ -311,11 +349,11 @@ def deconvolve_lorentzian_window(
 
         opt = least_squares(
             _res_vec,
-            x0=np.asarray(init_params, dtype=float),
-            bounds=(np.asarray(lb, dtype=float), np.asarray(ub, dtype=float)),
+            x0=_scale_params(init_params),
+            bounds=(_scale_params(lb), _scale_params(ub)),
             max_nfev=400,
         )
-        fitted_params = [float(v) for v in opt.x]
+        fitted_params = _unscale_params(opt.x)
         solver = "scipy_trf_least_squares"
     except ImportError:
         # Deterministic RDKit/SciPy-free coordinate refinement fallback
@@ -360,7 +398,7 @@ def deconvolve_lorentzian_window(
         noise_sigma > 0.0 and max_pos_res > max(5.0 * noise_sigma, 0.06 * y_span)
     ) or (max_pos_res > 0.12 * y_span)
 
-    components: list[dict[str, Any]] = []
+    components_with_raw: list[tuple[float, dict[str, Any]]] = []
     total_area = 0.0
     for c_idx in range(k_comp):
         amp = float(fitted_params[2 + 3 * c_idx])
@@ -369,23 +407,28 @@ def deconvolve_lorentzian_window(
         # Analytical Lorentzian area: pi * amplitude * gamma
         area = math.pi * amp * gam
         total_area += area
-        components.append(
-            {
-                "component_index": c_idx + 1,
-                "center_ppm": round(cen, 5),
-                "amplitude": round(amp, 4),
-                "hwhm_ppm": round(gam, 5),
-                "fwhm_hz": round(2.0 * gam * float(frequency_mhz), 3)
-                if frequency_mhz is not None
-                else None,
-                "lorentzian_area": round(area, 6),
-            }
+        amp_ser = round(amp, 4) if (abs(amp) >= 1e-4 or amp == 0.0) else float(f"{amp:.6g}")
+        area_ser = round(area, 6) if (abs(area) >= 1e-5 or area == 0.0) else float(f"{area:.6g}")
+        components_with_raw.append(
+            (
+                area,
+                {
+                    "component_index": c_idx + 1,
+                    "center_ppm": round(cen, 5),
+                    "amplitude": amp_ser,
+                    "hwhm_ppm": round(gam, 5),
+                    "fwhm_hz": round(2.0 * gam * float(frequency_mhz), 3)
+                    if frequency_mhz is not None
+                    else None,
+                    "lorentzian_area": area_ser,
+                },
+            )
         )
-    components.sort(key=lambda c: -c["center_ppm"])
-    for c in components:
-        c["area_fraction"] = round(
-            c["lorentzian_area"] / total_area if total_area > 1e-12 else 0.0, 4
-        )
+    components_with_raw.sort(key=lambda item: -item[1]["center_ppm"])
+    components: list[dict[str, Any]] = []
+    for raw_area, comp in components_with_raw:
+        comp["area_fraction"] = round(raw_area / total_area if total_area > 0.0 else 0.0, 4)
+        components.append(comp)
 
     return {
         "solver": solver,

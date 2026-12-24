@@ -398,3 +398,33 @@ def test_end_to_end_1d_closed_loop_challenge_and_history_preservation(tmp_path, 
         sess["evaluations"][1]["provenance"]["linked_spectra"]["1H"]["revision_id"]
         == rev2["revision_id"]
     )
+
+
+def test_nonuniform_ppm_separation_and_small_scale_area_fractions():
+    # 1. Nonuniform strictly monotonic grid: 1,000 dense zeros in [0, 0.001] ppm
+    #    followed by coarse points with peaks at 1.05 and 1.25 ppm (0.20 ppm apart).
+    dense_x = [i * 1e-6 for i in range(1000)]
+    dense_y = [0.0] * 1000
+    coarse_x = [1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3]
+    coarse_y = [0.0, 10.0, 0.0, 0.0, 0.0, 9.0, 0.0]
+    extracted = extract_initial_1d_peaks(
+        dense_x + coarse_x,
+        dense_y + coarse_y,
+        nucleus="1H",
+        min_separation_ppm=0.05,
+    )
+    shifts = [pk["shift_ppm"] for pk in extracted["peaks"]]
+    assert shifts == pytest.approx([1.25, 1.05], abs=1e-4)
+
+    # 2. Small-scale Lorentzian trace (amplitude 1e-5, HWHM 0.01 ppm -> area ~3.14e-7):
+    #    area_fraction MUST be computed from full-precision areas before rounding -> 1.0.
+    xs = [7.20 + i * 0.002 for i in range(61)]
+    amp_true = 1e-5
+    gam_true = 0.01
+    cen_true = 7.26
+    ys = [amp_true * (gam_true**2) / ((x - cen_true) ** 2 + gam_true**2) for x in xs]
+    fit = deconvolve_lorentzian_window(xs, ys, peak_centers=[7.26], max_components=1)
+    assert fit["r_squared"] > 0.99
+    assert len(fit["components"]) == 1
+    assert fit["components"][0]["lorentzian_area"] > 0.0
+    assert fit["components"][0]["area_fraction"] == pytest.approx(1.0, abs=1e-4)
