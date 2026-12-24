@@ -134,6 +134,9 @@ _CATALOG_ROWS = (
     ("measurement_nmr_get_session", "nmr"),
     ("measurement_nmr_compare_isomers", "nmr"),
     ("measurement_nmr_predict_2d_discriminators", "nmr"),
+    ("measurement_nmr_register_1d_spectrum", "nmr"),
+    ("measurement_nmr_inspect_window", "nmr"),
+    ("measurement_nmr_revise_peaks", "nmr"),
 )
 
 
@@ -637,6 +640,21 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "NMR prospective 2D prediction",
         "compare",
         declaration="Predicts coordinate-locked 2D COSY/HSQC/HMBC/NOESY correlations and discriminating cross-peak windows separating two candidate isomers.",
+    ),
+    "measurement_nmr_register_1d_spectrum": _registry_tool(
+        "owned 1D NMR spectrum",
+        "register",
+        declaration="Registers an owned 1D NMR spectrum with referencing metadata, excluded solvent intervals, SHA-256 digests and an initial peak-list revision.",
+    ),
+    "measurement_nmr_inspect_window": _registry_tool(
+        "owned 1D NMR ppm window",
+        "evidence",
+        declaration="Slices a bounded ppm window from an owned 1D NMR spectrum with Lorentzian deconvolution, residuals, saturation checks and masked exclusion guards.",
+    ),
+    "measurement_nmr_revise_peaks": _registry_tool(
+        "1D NMR peak-list revision",
+        "register",
+        declaration="Appends an immutable analyst peak-list revision linked to an owned 1D NMR spectrum and inspected ppm window without overwriting history.",
     ),
 }
 

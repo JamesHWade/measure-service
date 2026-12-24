@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from measure_methods.nmr.spectra_1d import extract_initial_1d_peaks, slice_1d_ppm_window
+
 from .nmr_backend import run_nmr_sidecar
 from .nmr_schema import ensure_nmr_schema
 from .storage import canonical, now, registry_connection, sha256
@@ -16,6 +18,8 @@ from .storage import canonical, now, registry_connection, sha256
 MAX_CANDIDATES = 64
 MAX_1H_PEAKS = 256
 MAX_13C_PEAKS = 256
+MAX_1D_SPECTRUM_POINTS = 32_768
+MAX_WINDOW_POINTS = 4_000
 
 
 def _finite_number(value: Any, name: str) -> float:
@@ -71,6 +75,137 @@ class NMRCandidateInput(BaseModel):
     input_format: Literal["auto", "smiles", "inchi", "molblock"] = "auto"
 
 
+class NMRExcludedInterval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lo_ppm: float = Field(ge=-50.0, le=300.0)
+    hi_ppm: float = Field(ge=-50.0, le=300.0)
+    label: str = Field(default="excluded_solvent", min_length=1, max_length=64)
+
+    @field_validator("lo_ppm", "hi_ppm", mode="before")
+    @classmethod
+    def _check_bounds(cls, v: Any) -> float:
+        return _finite_number(v, "excluded_interval")
+
+    @model_validator(mode="after")
+    def _order_bounds(self) -> NMRExcludedInterval:
+        if self.lo_ppm > self.hi_ppm:
+            self.lo_ppm, self.hi_ppm = self.hi_ppm, self.lo_ppm
+        return self
+
+
+class NMRRegister1DSpectrumRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    nucleus: Literal["1H", "13C"] = "1H"
+    solvent: str = Field(min_length=1, max_length=64)
+    frequency_mhz: float = Field(gt=1.0, le=2000.0)
+    ppm: list[float] = Field(min_length=5, max_length=MAX_1D_SPECTRUM_POINTS)
+    intensity: list[float] = Field(min_length=5, max_length=MAX_1D_SPECTRUM_POINTS)
+    specimen_id: str | None = Field(default=None, min_length=1, max_length=128)
+    source_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    parser_declaration: dict[str, Any] | None = None
+    processing_settings: dict[str, Any] = Field(default_factory=dict)
+    excluded_intervals: list[NMRExcludedInterval] = Field(default_factory=list, max_length=32)
+    initial_1h_peaks: list[NMR1HPeak] | None = Field(default=None, max_length=MAX_1H_PEAKS)
+    initial_13c_peaks: list[float] | None = Field(default=None, max_length=MAX_13C_PEAKS)
+
+    @field_validator("frequency_mhz", mode="before")
+    @classmethod
+    def _check_freq(cls, v: Any) -> float:
+        return _finite_number(v, "frequency_mhz")
+
+    @field_validator("ppm", "intensity", mode="before")
+    @classmethod
+    def _check_arrays(cls, v: Any) -> list[float]:
+        if not isinstance(v, list):
+            raise ValueError("ppm and intensity must be JSON arrays of finite numbers")
+        return [_finite_number(x, "spectrum_array") for x in v]
+
+    @field_validator("initial_13c_peaks", mode="before")
+    @classmethod
+    def _check_init_13c(cls, v: Any) -> list[float] | None:
+        if v is None:
+            return None
+        if not isinstance(v, list):
+            raise ValueError("initial_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "initial_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _check_curve_shape(self) -> NMRRegister1DSpectrumRequest:
+        if len(self.ppm) != len(self.intensity):
+            raise ValueError("ppm and intensity arrays must have identical length")
+        diffs = [self.ppm[i + 1] - self.ppm[i] for i in range(len(self.ppm) - 1)]
+        if not (all(d > 0.0 for d in diffs) or all(d < 0.0 for d in diffs)):
+            raise ValueError("ppm axis must be strictly monotonic (ascending or descending)")
+        return self
+
+
+class NMRInspectWindowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    spectrum_id: str = Field(min_length=1, max_length=64)
+    ppm_lo: float = Field(ge=-50.0, le=300.0)
+    ppm_hi: float = Field(ge=-50.0, le=300.0)
+    deconvolve: bool = True
+    peak_centers: list[float] | None = Field(default=None, max_length=12)
+    max_components: int = Field(default=6, ge=1, le=12)
+    integrate: bool = True
+    max_points: int = Field(default=MAX_WINDOW_POINTS, ge=10, le=MAX_WINDOW_POINTS)
+    saturation_threshold: float | None = Field(default=None, gt=0.0)
+
+    @field_validator("ppm_lo", "ppm_hi", mode="before")
+    @classmethod
+    def _check_win_bounds(cls, v: Any) -> float:
+        return _finite_number(v, "ppm_window_bound")
+
+    @field_validator("peak_centers", mode="before")
+    @classmethod
+    def _check_centers(cls, v: Any) -> list[float] | None:
+        if v is None:
+            return None
+        if not isinstance(v, list):
+            raise ValueError("peak_centers must be a list of finite numbers")
+        return [_finite_number(x, "peak_centers") for x in v]
+
+    @model_validator(mode="after")
+    def _check_non_degenerate_window(self) -> NMRInspectWindowRequest:
+        if self.ppm_lo > self.ppm_hi:
+            self.ppm_lo, self.ppm_hi = self.ppm_hi, self.ppm_lo
+        if self.ppm_hi - self.ppm_lo <= 0.0:
+            raise ValueError("ppm window must have positive width (ppm_lo < ppm_hi)")
+        return self
+
+
+class NMRRevisePeaksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    spectrum_id: str = Field(min_length=1, max_length=64)
+    parent_revision_id: str = Field(min_length=1, max_length=64)
+    inspection_id: str | None = Field(default=None, min_length=1, max_length=64)
+    rationale: str = Field(min_length=3, max_length=1000)
+    revised_1h_peaks: list[NMR1HPeak] | None = Field(default=None, max_length=MAX_1H_PEAKS)
+    revised_13c_peaks: list[float] | None = Field(default=None, max_length=MAX_13C_PEAKS)
+
+    @field_validator("revised_13c_peaks", mode="before")
+    @classmethod
+    def _check_rev_13c(cls, v: Any) -> list[float] | None:
+        if v is None:
+            return None
+        if not isinstance(v, list):
+            raise ValueError("revised_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "revised_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _require_one_nucleus_list(self) -> NMRRevisePeaksRequest:
+        if self.revised_1h_peaks is None and self.revised_13c_peaks is None:
+            raise ValueError("Supply either revised_1h_peaks or revised_13c_peaks")
+        if self.revised_1h_peaks is not None and self.revised_13c_peaks is not None:
+            raise ValueError("Supply only one of revised_1h_peaks or revised_13c_peaks")
+        return self
+
+
 class NMRVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +214,10 @@ class NMRVerifyRequest(BaseModel):
     solvent: str = Field(min_length=1, max_length=64)
     experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
     experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
+    spectrum_1h_id: str | None = Field(default=None, max_length=64)
+    peak_revision_1h_id: str | None = Field(default=None, max_length=64)
+    spectrum_13c_id: str | None = Field(default=None, max_length=64)
+    peak_revision_13c_id: str | None = Field(default=None, max_length=64)
     candidates: list[NMRCandidateInput] = Field(min_length=1, max_length=MAX_CANDIDATES)
     engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
     require_complete_stereo: bool = False
@@ -102,10 +241,17 @@ class NMRVerifyRequest(BaseModel):
 
     @model_validator(mode="after")
     def _require_non_empty_peaks(self) -> NMRVerifyRequest:
-        if not self.experimental_1h_peaks and not self.experimental_13c_peaks:
+        has_inline = bool(self.experimental_1h_peaks) or bool(self.experimental_13c_peaks)
+        has_linked = bool(self.spectrum_1h_id) or bool(self.spectrum_13c_id)
+        if not has_inline and not has_linked:
             raise ValueError(
-                "At least one experimental 1H or 13C peak is required for verification"
+                "At least one experimental 1H or 13C peak (inline or via owned spectrum_1h_id/spectrum_13c_id) "
+                "is required for verification"
             )
+        if self.peak_revision_1h_id and not self.spectrum_1h_id:
+            raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
+        if self.peak_revision_13c_id and not self.spectrum_13c_id:
+            raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
         return self
 
 
@@ -200,22 +346,446 @@ def validate_nmr_candidates(request: NMRValidateRequest) -> dict[str, Any]:
     }
 
 
+def _load_owned_spectrum_revision(
+    con: Any,
+    owner: str,
+    spectrum_id: str,
+    revision_id: str | None,
+    expected_nucleus: str,
+) -> dict[str, Any]:
+    spec_row = con.execute(
+        """
+        SELECT id, nucleus, solvent, frequency_mhz, source_sha256, curve_sha256,
+               excluded_intervals, specimen_id
+        FROM nmr_1d_spectra
+        WHERE id = ? AND owner = ?
+        """,
+        (spectrum_id, owner),
+    ).fetchone()
+    if spec_row is None:
+        raise ValueError("Owned 1D NMR spectrum was not found")
+    if str(spec_row[1]).upper() != expected_nucleus.upper():
+        raise ValueError(
+            f"Spectrum {spectrum_id} has nucleus {spec_row[1]!r}, expected {expected_nucleus!r}"
+        )
+    if revision_id is not None:
+        rev_row = con.execute(
+            """
+            SELECT id, revision_number, source_kind, peaks_payload, peaks_sha256, inspection_id
+            FROM nmr_peak_revisions
+            WHERE id = ? AND spectrum_id = ? AND owner = ?
+            """,
+            (revision_id, spectrum_id, owner),
+        ).fetchone()
+    else:
+        rev_row = con.execute(
+            """
+            SELECT id, revision_number, source_kind, peaks_payload, peaks_sha256, inspection_id
+            FROM nmr_peak_revisions
+            WHERE spectrum_id = ? AND owner = ?
+            ORDER BY revision_number DESC, id DESC
+            LIMIT 1
+            """,
+            (spectrum_id, owner),
+        ).fetchone()
+    if rev_row is None:
+        raise ValueError("Owned 1D NMR peak revision was not found")
+    return {
+        "spectrum_id": str(spec_row[0]),
+        "nucleus": str(spec_row[1]),
+        "solvent": str(spec_row[2]),
+        "frequency_mhz": float(spec_row[3]),
+        "source_sha256": str(spec_row[4]),
+        "curve_sha256": str(spec_row[5]),
+        "excluded_intervals": json.loads(spec_row[6]),
+        "specimen_id": spec_row[7],
+        "revision_id": str(rev_row[0]),
+        "revision_number": int(rev_row[1]),
+        "source_kind": str(rev_row[2]),
+        "peaks": json.loads(rev_row[3]),
+        "peaks_sha256": str(rev_row[4]),
+        "inspection_id": rev_row[5],
+    }
+
+
+def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) -> dict[str, Any]:
+    """Persist an owned 1D NMR spectrum and its initial immutable peak-list revision."""
+    excluded = [iv.model_dump(mode="json") for iv in request.excluded_intervals]
+    curve_obj = {"ppm": request.ppm, "intensity": request.intensity}
+    curve_digest = sha256(curve_obj)
+    source_digest = request.source_sha256 or curve_digest
+
+    extracted = extract_initial_1d_peaks(
+        request.ppm,
+        request.intensity,
+        nucleus=request.nucleus,
+        excluded_intervals=excluded,
+    )
+    if request.nucleus == "1H":
+        if request.initial_1h_peaks is not None:
+            peaks_data = [p.model_dump(mode="json") for p in request.initial_1h_peaks]
+            source_kind = "caller_supplied_initial"
+        else:
+            peaks_data = [
+                {
+                    "shift_ppm": p["shift_ppm"],
+                    "multiplicity": p.get("multiplicity"),
+                    "integral_h": p.get("integral_h"),
+                    "j_hz": [],
+                }
+                for p in extracted["peaks"]
+            ]
+            source_kind = "auto_extracted"
+    else:
+        if request.initial_13c_peaks is not None:
+            peaks_data = [float(v) for v in request.initial_13c_peaks]
+            source_kind = "caller_supplied_initial"
+        else:
+            peaks_data = [float(p["shift_ppm"]) for p in extracted["peaks"]]
+            source_kind = "auto_extracted"
+
+    peaks_digest = sha256(peaks_data)
+    timestamp = now()
+    spectrum_id = f"nmr_spec_{uuid.uuid4().hex[:12]}"
+    revision_id = f"nmr_prev_{uuid.uuid4().hex[:12]}"
+
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        con.execute(
+            """
+            INSERT INTO nmr_1d_spectra (
+              id, owner, specimen_id, title, nucleus, solvent, frequency_mhz,
+              source_sha256, curve_sha256, parser_declaration, processing_settings,
+              excluded_intervals, ppm_axis, intensity, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                spectrum_id,
+                owner,
+                request.specimen_id,
+                request.title,
+                request.nucleus,
+                request.solvent,
+                float(request.frequency_mhz),
+                source_digest,
+                curve_digest,
+                canonical(request.parser_declaration)
+                if request.parser_declaration is not None
+                else None,
+                canonical(request.processing_settings),
+                canonical(excluded),
+                canonical(request.ppm),
+                canonical(request.intensity),
+                timestamp,
+            ),
+        )
+        con.execute(
+            """
+            INSERT INTO nmr_peak_revisions (
+              id, spectrum_id, owner, revision_number, parent_revision_id,
+              inspection_id, source_kind, rationale, peaks_payload, peaks_sha256, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                revision_id,
+                spectrum_id,
+                owner,
+                1,
+                None,
+                None,
+                source_kind,
+                "Initial peak list recorded upon owned 1D spectrum registration",
+                canonical(peaks_data),
+                peaks_digest,
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": "nmr_1d_spectrum",
+        "observed_measurement": True,
+        "spectrum_id": spectrum_id,
+        "specimen_id": request.specimen_id,
+        "title": request.title,
+        "nucleus": request.nucleus,
+        "solvent": request.solvent,
+        "frequency_mhz": float(request.frequency_mhz),
+        "n_points": len(request.ppm),
+        "ppm_range": [min(request.ppm), max(request.ppm)],
+        "excluded_intervals": excluded,
+        "source_sha256": source_digest,
+        "curve_sha256": curve_digest,
+        "initial_revision": {
+            "revision_id": revision_id,
+            "revision_number": 1,
+            "source_kind": source_kind,
+            "peaks_sha256": peaks_digest,
+            "n_peaks": len(peaks_data),
+            "peaks": peaks_data,
+        },
+        "extraction_summary": {
+            "noise_sigma": extracted["noise_sigma"],
+            "n_masked_points": extracted["n_masked_points"],
+            "saturation_detected": extracted["saturation_detected"],
+            "saturated_point_count": extracted["saturated_point_count"],
+        },
+        "created_at": timestamp,
+    }
+
+
+def inspect_1d_nmr_window(owner: str, request: NMRInspectWindowRequest) -> dict[str, Any]:
+    """Slice an owned 1D NMR spectrum ppm window, run Lorentzian deconvolution, and log audit."""
+    with registry_connection(write=False) as con:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
+        ).fetchone()
+        if has_table is None:
+            raise ValueError("Owned 1D NMR spectrum was not found")
+        row = con.execute(
+            """
+            SELECT id, nucleus, solvent, frequency_mhz, source_sha256, curve_sha256,
+                   excluded_intervals, ppm_axis, intensity
+            FROM nmr_1d_spectra
+            WHERE id = ? AND owner = ?
+            """,
+            (request.spectrum_id, owner),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Owned 1D NMR spectrum was not found")
+
+    nucleus = str(row[1])
+    solvent = str(row[2])
+    freq_mhz = float(row[3])
+    source_sha = str(row[4])
+    curve_sha = str(row[5])
+    excluded = json.loads(row[6])
+    ppm_axis = json.loads(row[7])
+    intensity = json.loads(row[8])
+
+    window_res = slice_1d_ppm_window(
+        ppm_axis,
+        intensity,
+        request.ppm_lo,
+        request.ppm_hi,
+        excluded_intervals=excluded,
+        frequency_mhz=freq_mhz,
+        max_points=request.max_points,
+        saturation_threshold=request.saturation_threshold,
+        deconvolve=request.deconvolve,
+        peak_centers=request.peak_centers,
+        max_components=request.max_components,
+        integrate=request.integrate,
+    )
+
+    req_digest = sha256(request.model_dump(mode="json"))
+    res_digest = sha256(window_res)
+    timestamp = now()
+    inspection_id = f"nmr_win_{uuid.uuid4().hex[:12]}"
+
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        con.execute(
+            """
+            INSERT INTO nmr_window_inspections (
+              id, spectrum_id, owner, ppm_lo, ppm_hi,
+              request_sha256, result_sha256, result_payload, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                inspection_id,
+                request.spectrum_id,
+                owner,
+                float(request.ppm_lo),
+                float(request.ppm_hi),
+                req_digest,
+                res_digest,
+                canonical(window_res),
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": "nmr_1d_window_inspection",
+        "observed_measurement": True,
+        "inspection_id": inspection_id,
+        "spectrum_id": request.spectrum_id,
+        "nucleus": nucleus,
+        "solvent": solvent,
+        "frequency_mhz": freq_mhz,
+        "source_sha256": source_sha,
+        "curve_sha256": curve_sha,
+        "request_sha256": req_digest,
+        "result_sha256": res_digest,
+        "created_at": timestamp,
+        "result": window_res,
+    }
+
+
+def revise_1d_nmr_peaks(owner: str, request: NMRRevisePeaksRequest) -> dict[str, Any]:
+    """Append an immutable peak-list revision linked to an owned spectrum and optional window inspection."""
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        spec_row = con.execute(
+            "SELECT id, nucleus, curve_sha256 FROM nmr_1d_spectra WHERE id = ? AND owner = ?",
+            (request.spectrum_id, owner),
+        ).fetchone()
+        if spec_row is None:
+            raise ValueError("Owned 1D NMR spectrum was not found")
+        nucleus = str(spec_row[1])
+        curve_sha = str(spec_row[2])
+
+        if nucleus == "1H" and request.revised_1h_peaks is None:
+            raise ValueError("Spectrum nucleus is 1H; supply revised_1h_peaks")
+        if nucleus == "13C" and request.revised_13c_peaks is None:
+            raise ValueError("Spectrum nucleus is 13C; supply revised_13c_peaks")
+
+        parent_row = con.execute(
+            """
+            SELECT id, revision_number FROM nmr_peak_revisions
+            WHERE id = ? AND spectrum_id = ? AND owner = ?
+            """,
+            (request.parent_revision_id, request.spectrum_id, owner),
+        ).fetchone()
+        if parent_row is None:
+            raise ValueError("Parent peak revision was not found for this spectrum")
+
+        if request.inspection_id is not None:
+            insp_row = con.execute(
+                """
+                SELECT id FROM nmr_window_inspections
+                WHERE id = ? AND spectrum_id = ? AND owner = ?
+                """,
+                (request.inspection_id, request.spectrum_id, owner),
+            ).fetchone()
+            if insp_row is None:
+                raise ValueError("Referenced window inspection was not found for this spectrum")
+
+        max_rev_row = con.execute(
+            "SELECT MAX(revision_number) FROM nmr_peak_revisions WHERE spectrum_id = ? AND owner = ?",
+            (request.spectrum_id, owner),
+        ).fetchone()
+        next_rev = int(max_rev_row[0] or 0) + 1
+
+        peaks_data = (
+            [p.model_dump(mode="json") for p in request.revised_1h_peaks]
+            if request.revised_1h_peaks is not None
+            else [float(v) for v in (request.revised_13c_peaks or [])]
+        )
+        peaks_digest = sha256(peaks_data)
+        timestamp = now()
+        revision_id = f"nmr_prev_{uuid.uuid4().hex[:12]}"
+
+        con.execute(
+            """
+            INSERT INTO nmr_peak_revisions (
+              id, spectrum_id, owner, revision_number, parent_revision_id,
+              inspection_id, source_kind, rationale, peaks_payload, peaks_sha256, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                revision_id,
+                request.spectrum_id,
+                owner,
+                next_rev,
+                request.parent_revision_id,
+                request.inspection_id,
+                "analyst_revised",
+                request.rationale,
+                canonical(peaks_data),
+                peaks_digest,
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": "nmr_peak_revision",
+        "observed_measurement": False,
+        "derived_from_observed_spectrum": True,
+        "spectrum_id": request.spectrum_id,
+        "curve_sha256": curve_sha,
+        "revision_id": revision_id,
+        "revision_number": next_rev,
+        "parent_revision_id": request.parent_revision_id,
+        "inspection_id": request.inspection_id,
+        "rationale": request.rationale,
+        "peaks_sha256": peaks_digest,
+        "n_peaks": len(peaks_data),
+        "peaks": peaks_data,
+        "created_at": timestamp,
+    }
+
+
 def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict[str, Any]:
     """Run forward NMR verification via sidecar and persist immutable results in SQLite."""
     payload = request.model_dump(mode="json")
+    linked_spectra: dict[str, Any] = {}
+    excluded_1h: list[dict[str, Any]] = []
+    excluded_13c: list[dict[str, Any]] = []
+
+    if request.spectrum_1h_id is not None or request.spectrum_13c_id is not None:
+        with registry_connection(write=False) as con:
+            has_table = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
+            ).fetchone()
+            if has_table is None:
+                raise ValueError("Owned 1D NMR spectrum was not found")
+            if request.spectrum_1h_id is not None:
+                ref_1h = _load_owned_spectrum_revision(
+                    con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
+                )
+                if not payload["experimental_1h_peaks"]:
+                    payload["experimental_1h_peaks"] = ref_1h["peaks"]
+                excluded_1h = ref_1h["excluded_intervals"]
+                linked_spectra["1H"] = {
+                    "spectrum_id": ref_1h["spectrum_id"],
+                    "specimen_id": ref_1h["specimen_id"],
+                    "source_sha256": ref_1h["source_sha256"],
+                    "curve_sha256": ref_1h["curve_sha256"],
+                    "revision_id": ref_1h["revision_id"],
+                    "revision_number": ref_1h["revision_number"],
+                    "peaks_sha256": ref_1h["peaks_sha256"],
+                    "inspection_id": ref_1h["inspection_id"],
+                }
+            if request.spectrum_13c_id is not None:
+                ref_13c = _load_owned_spectrum_revision(
+                    con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
+                )
+                if not payload["experimental_13c_peaks"]:
+                    payload["experimental_13c_peaks"] = ref_13c["peaks"]
+                excluded_13c = ref_13c["excluded_intervals"]
+                linked_spectra["13C"] = {
+                    "spectrum_id": ref_13c["spectrum_id"],
+                    "specimen_id": ref_13c["specimen_id"],
+                    "source_sha256": ref_13c["source_sha256"],
+                    "curve_sha256": ref_13c["curve_sha256"],
+                    "revision_id": ref_13c["revision_id"],
+                    "revision_number": ref_13c["revision_number"],
+                    "peaks_sha256": ref_13c["peaks_sha256"],
+                    "inspection_id": ref_13c["inspection_id"],
+                }
+
+    if not payload["experimental_1h_peaks"] and not payload["experimental_13c_peaks"]:
+        raise ValueError("Resolved 1H and 13C peak lists are both empty")
+
+    payload["excluded_1h_intervals"] = excluded_1h
+    payload["excluded_13c_intervals"] = excluded_13c
+
     spec_for_session = {
         "title": payload["title"],
         "formula": payload["formula"],
         "solvent": payload["solvent"],
         "experimental_1h_peaks": payload["experimental_1h_peaks"],
         "experimental_13c_peaks": payload["experimental_13c_peaks"],
+        "linked_spectra": linked_spectra,
         "engine": payload["engine"],
         "require_complete_stereo": payload["require_complete_stereo"],
         "allow_implicit_salt_split": payload["allow_implicit_salt_split"],
     }
     sidecar = run_nmr_sidecar("verify_candidates", payload)
     result = sidecar["result"]
-    provenance = sidecar["provenance"]
+    provenance = dict(sidecar["provenance"])
+    if linked_spectra:
+        provenance["linked_spectra"] = linked_spectra
     timestamp = now()
     eval_id = f"nmr_eval_{uuid.uuid4().hex[:12]}"
 

@@ -1,0 +1,354 @@
+"""Tests for owned 1D NMR spectra, bounded ppm-window re-inspection, deconvolution, revisions, and mixture warnings (#146)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports
+from measure_methods.nmr.spectra_1d import (
+    deconvolve_lorentzian_window,
+    detect_unexplained_resonances,
+    extract_initial_1d_peaks,
+    slice_1d_ppm_window,
+)
+from measure_service import nmr_report, nmr_sessions
+from measure_service.storage import connect
+
+
+def _synthetic_lorentzian_trace() -> tuple[list[float], list[float]]:
+    n = 1501
+    ppm = [9.0 - i * (7.5 / (n - 1)) for i in range(n)]
+    comps = [
+        (8.040, 1.0, 0.012),
+        (7.530, 0.9, 0.014),
+        (7.285, 0.9, 0.014),
+        (7.260, 0.85, 0.006),
+        (7.070, 1.0, 0.012),
+        (2.294, 3.0, 0.008),
+    ]
+    ys = []
+    for x in ppm:
+        val = 0.0
+        for cen, amp, gam in comps:
+            val += amp * (gam * gam) / ((x - cen) ** 2 + gam * gam)
+        ys.append(val)
+    return ppm, ys
+
+
+def test_spectra_1d_module_keeps_blind_ast_audit_clean():
+    assert audit_no_network_or_db_imports() == []
+
+
+def test_excluded_interval_masking_refuses_silent_bridging_and_flags_saturation():
+    ppm, ys = _synthetic_lorentzian_trace()
+
+    # Slice overlapping an excluded CHCl3 interval masks points as None and refuses single-span integration
+    win = slice_1d_ppm_window(
+        ppm,
+        ys,
+        7.15,
+        7.35,
+        excluded_intervals=[{"lo_ppm": 7.24, "hi_ppm": 7.27, "label": "CDCl3_residual"}],
+        integrate=True,
+    )
+    assert win["overlaps_excluded_interval"] is True
+    assert win["n_masked_points"] > 0
+    assert win["integral_area"] is None
+    assert "no silent bridging" in (win["integral_refused_reason"] or "")
+    assert any(p["intensity"] is None for p in win["points"])
+
+    # Clean non-overlapping window integrates cleanly
+    clean = slice_1d_ppm_window(
+        ppm,
+        ys,
+        2.15,
+        2.45,
+        excluded_intervals=[{"lo_ppm": 7.24, "hi_ppm": 7.27, "label": "CDCl3_residual"}],
+        integrate=True,
+        frequency_mhz=300.13,
+    )
+    assert clean["overlaps_excluded_interval"] is False
+    assert clean["integral_area"] is not None and clean["integral_area"] > 0.0
+    assert clean["deconvolution"] is not None
+    assert clean["deconvolution"]["r_squared"] > 0.99
+    assert abs(clean["deconvolution"]["components"][0]["center_ppm"] - 2.294) < 0.003
+
+    # Clipped flat-top peak triggers saturation_detected
+    ys_clip = [min(y, 1.5) for y in ys]
+    sat_win = slice_1d_ppm_window(ppm, ys_clip, 2.20, 2.40, deconvolve=False)
+    assert sat_win["saturation_detected"] is True
+    assert any("saturation" in w.lower() for w in sat_win["warnings"])
+
+
+def test_lorentzian_deconvolution_resolves_overlapping_peaks_and_flags_missing_component():
+    ppm, ys = _synthetic_lorentzian_trace()
+    sub_x = [x for x in ppm if 7.18 <= x <= 7.36]
+    sub_y = [y for x, y in zip(ppm, ys) if 7.18 <= x <= 7.36]
+
+    # 1-component fit leaves an unexplained residual peak
+    fit1 = deconvolve_lorentzian_window(sub_x, sub_y, peak_centers=[7.285], max_components=1)
+    assert fit1["unexplained_residual_peak"] is True
+
+    # 2-component fit resolves 7.285 and 7.260 ppm with high R^2
+    fit2 = deconvolve_lorentzian_window(
+        sub_x, sub_y, peak_centers=[7.285, 7.260], frequency_mhz=300.13, max_components=2
+    )
+    assert fit2["r_squared"] > 0.98
+    centers = sorted(c["center_ppm"] for c in fit2["components"])
+    assert abs(centers[0] - 7.260) < 0.005
+    assert abs(centers[1] - 7.285) < 0.005
+
+
+def test_unexplained_resonance_mixture_warning_does_not_drop_extra_peaks():
+    align_1h = {
+        "matches": [
+            {"obs_ppm": 4.12, "pred_ppm": 4.08, "abs_error_ppm": 0.04, "unmatched": False},
+            {"obs_ppm": 3.45, "pred_ppm": None, "abs_error_ppm": 2.5, "unmatched": True},
+        ]
+    }
+    align_13c = {"matches": []}
+    out = detect_unexplained_resonances(align_1h, align_13c)
+    assert out["mixture_or_impurity_warning"] is True
+    assert out["n_flagged"] == 1
+    assert "mixture" in (out["warning"] or "").lower()
+
+    # If the peak sits inside an explicitly declared excluded solvent interval, it is not flagged
+    out_masked = detect_unexplained_resonances(
+        align_1h,
+        align_13c,
+        excluded_1h_intervals=[{"lo_ppm": 3.40, "hi_ppm": 3.50, "label": "MeOH_impurity"}],
+    )
+    assert out_masked["mixture_or_impurity_warning"] is False
+    assert out_masked["n_flagged"] == 0
+
+
+def test_owned_1d_spectrum_lifecycle_append_only_revisions_and_owner_isolation(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+
+    ppm, ys = _synthetic_lorentzian_trace()
+    extracted = extract_initial_1d_peaks(ppm, ys, nucleus="1H")
+    assert len(extracted["peaks"]) >= 5
+
+    reg = nmr_sessions.register_1d_nmr_spectrum(
+        "alice",
+        nmr_sessions.NMRRegister1DSpectrumRequest(
+            title="Alice Aspirin 1H",
+            nucleus="1H",
+            solvent="CDCl3",
+            frequency_mhz=300.13,
+            ppm=ppm,
+            intensity=ys,
+            specimen_id="spec-001",
+            excluded_intervals=[
+                nmr_sessions.NMRExcludedInterval(lo_ppm=7.24, hi_ppm=7.27, label="CDCl3")
+            ],
+        ),
+    )
+    assert reg["observed_measurement"] is True
+    spec_id = reg["spectrum_id"]
+    rev1_id = reg["initial_revision"]["revision_id"]
+
+    # Cross-owner inspection and peak revision must be rejected
+    with pytest.raises(ValueError, match="not found"):
+        nmr_sessions.inspect_1d_nmr_window(
+            "bob",
+            nmr_sessions.NMRInspectWindowRequest(spectrum_id=spec_id, ppm_lo=2.15, ppm_hi=2.45),
+        )
+    with pytest.raises(ValueError, match="not found"):
+        nmr_sessions.revise_1d_nmr_peaks(
+            "bob",
+            nmr_sessions.NMRRevisePeaksRequest(
+                spectrum_id=spec_id,
+                parent_revision_id=rev1_id,
+                rationale="unauthorized edit",
+                revised_1h_peaks=[nmr_sessions.NMR1HPeak(shift_ppm=2.29)],
+            ),
+        )
+
+    # Owner inspects window and appends immutable revision #2
+    insp = nmr_sessions.inspect_1d_nmr_window(
+        "alice",
+        nmr_sessions.NMRInspectWindowRequest(
+            spectrum_id=spec_id, ppm_lo=2.15, ppm_hi=2.45, deconvolve=True
+        ),
+    )
+    assert insp["observed_measurement"] is True
+    assert insp["result"]["deconvolution"]["r_squared"] > 0.99
+
+    rev2 = nmr_sessions.revise_1d_nmr_peaks(
+        "alice",
+        nmr_sessions.NMRRevisePeaksRequest(
+            spectrum_id=spec_id,
+            parent_revision_id=rev1_id,
+            inspection_id=insp["inspection_id"],
+            rationale="Confirmed acetyl CH3 at 2.294 ppm by Lorentzian fit",
+            revised_1h_peaks=[
+                nmr_sessions.NMR1HPeak(shift_ppm=2.294, multiplicity="s", integral_h=3.0)
+            ],
+        ),
+    )
+    assert rev2["revision_number"] == 2
+    assert rev2["parent_revision_id"] == rev1_id
+    assert rev2["inspection_id"] == insp["inspection_id"]
+    assert rev2["peaks_sha256"] != reg["initial_revision"]["peaks_sha256"]
+
+    # Offline HTML report embeds the measured 1D window SVG without external dependencies
+    fake_eval = {
+        "session_id": "nmr_sess_test",
+        "evaluation_id": "nmr_eval_test",
+        "result": {
+            "engine": "physics_fallback",
+            "blind_isolation": True,
+            "apply_calibration": False,
+            "stoichiometry": {"normalized_formula": "C9H8O4"},
+            "solvent": {"canonical_name": "CDCl3"},
+            "confidence_tier": "ambiguous",
+            "reserve_h0_probability": 0.2,
+            "abstain": False,
+            "abstention_reasons": [],
+            "leaderboard": [],
+        },
+        "provenance": {
+            "request_sha256": "a" * 64,
+            "response_sha256": "b" * 64,
+            "subprocess_elapsed_seconds": 0.1,
+            "linked_spectra": {
+                "1H": {
+                    "spectrum_id": spec_id,
+                    "revision_id": rev2["revision_id"],
+                    "revision_number": 2,
+                    "peaks_sha256": rev2["peaks_sha256"],
+                }
+            },
+        },
+    }
+    html_out = nmr_report.render_nmr_report_html(fake_eval, window_inspections=[insp])
+    assert "Inspected Measured 1D Trace Windows" in html_out
+    assert spec_id in html_out
+    assert "<polyline" in html_out
+    assert "http://" not in html_out and "https://" not in html_out
+
+
+@pytest.mark.nmr_backend
+def test_end_to_end_1d_closed_loop_challenge_and_history_preservation(tmp_path, monkeypatch):
+    try:
+        __import__("rdkit")
+        __import__("scipy")
+    except ImportError:
+        pytest.skip("optional measure_methods.nmr dependencies not installed")
+
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+    ppm, ys = _synthetic_lorentzian_trace()
+
+    # Deliberate peak-picking artifact in rev 1: extra unmatched 4.65 ppm peak + wrong 7.26 singlet
+    reg = nmr_sessions.register_1d_nmr_spectrum(
+        "alice",
+        nmr_sessions.NMRRegister1DSpectrumRequest(
+            title="Aspirin challenge",
+            nucleus="1H",
+            solvent="CDCl3",
+            frequency_mhz=300.13,
+            ppm=ppm,
+            intensity=ys,
+            initial_1h_peaks=[
+                nmr_sessions.NMR1HPeak(shift_ppm=8.04, multiplicity="d", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.53, multiplicity="t", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.26, multiplicity="s", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.07, multiplicity="d", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=4.65, multiplicity="s", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=3.60, multiplicity="s", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=2.294, multiplicity="s", integral_h=3.0),
+            ],
+        ),
+    )
+    spec_id = reg["spectrum_id"]
+    rev1_id = reg["initial_revision"]["revision_id"]
+
+    # Cross-owner linkage in verify request must fail closed
+    with pytest.raises(ValueError, match="not found"):
+        nmr_sessions.verify_and_record_nmr_session(
+            "bob",
+            nmr_sessions.NMRVerifyRequest(
+                formula="C9H8O4",
+                solvent="CDCl3",
+                spectrum_1h_id=spec_id,
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CC(=O)Oc1ccccc1C(=O)O")],
+            ),
+        )
+
+    cands = [
+        nmr_sessions.NMRCandidateInput(label="aspirin", structure="CC(=O)Oc1ccccc1C(=O)O"),
+        nmr_sessions.NMRCandidateInput(label="para_isomer", structure="CC(=O)Oc1ccc(C(=O)O)cc1"),
+    ]
+    c13 = [170.2, 169.8, 151.1, 134.8, 132.4, 126.2, 124.0, 122.2, 21.1]
+
+    ev1 = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            formula="C9H8O4",
+            solvent="CDCl3",
+            spectrum_1h_id=spec_id,
+            peak_revision_1h_id=rev1_id,
+            experimental_13c_peaks=c13,
+            candidates=cands,
+        ),
+    )
+    assert ev1["result"]["unexplained_resonances"]["has_unexplained_resonances"] is True
+    assert math.isfinite(ev1["result"]["leaderboard"][0]["score"])
+
+    insp = nmr_sessions.inspect_1d_nmr_window(
+        "alice",
+        nmr_sessions.NMRInspectWindowRequest(
+            spectrum_id=spec_id,
+            ppm_lo=7.18,
+            ppm_hi=7.36,
+            peak_centers=[7.285, 7.260],
+            max_components=2,
+        ),
+    )
+    rev2 = nmr_sessions.revise_1d_nmr_peaks(
+        "alice",
+        nmr_sessions.NMRRevisePeaksRequest(
+            spectrum_id=spec_id,
+            parent_revision_id=rev1_id,
+            inspection_id=insp["inspection_id"],
+            rationale="Separated H-5 from CHCl3 and removed extra artifact peaks",
+            revised_1h_peaks=[
+                nmr_sessions.NMR1HPeak(shift_ppm=8.04, multiplicity="d", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.53, multiplicity="t", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.285, multiplicity="t", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.07, multiplicity="d", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=2.294, multiplicity="s", integral_h=3.0),
+            ],
+        ),
+    )
+
+    ev2 = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            session_id=ev1["session_id"],
+            formula="C9H8O4",
+            solvent="CDCl3",
+            spectrum_1h_id=spec_id,
+            peak_revision_1h_id=rev2["revision_id"],
+            experimental_13c_peaks=c13,
+            candidates=cands,
+        ),
+    )
+    assert ev2["result"]["leaderboard"][0]["score"] > ev1["result"]["leaderboard"][0]["score"]
+    assert ev2["provenance"]["linked_spectra"]["1H"]["revision_number"] == 2
+
+    # Both failed/degraded attempt #1 and restored attempt #2 remain preserved in session history
+    sess = nmr_sessions.get_nmr_session("alice", ev1["session_id"])
+    assert len(sess["evaluations"]) == 2
+    assert sess["evaluations"][0]["provenance"]["linked_spectra"]["1H"]["revision_id"] == rev1_id
+    assert (
+        sess["evaluations"][1]["provenance"]["linked_spectra"]["1H"]["revision_id"]
+        == rev2["revision_id"]
+    )

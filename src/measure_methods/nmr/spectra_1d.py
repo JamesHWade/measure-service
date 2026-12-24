@@ -1,0 +1,597 @@
+"""Bounded 1D NMR ppm-window slicing, Lorentzian deconvolution, and mixture warnings.
+
+Pure-Python + optional SciPy/NumPy numerical routines belonging to
+``measure_methods.nmr``. Zero MCP, SQLite, network, or HTTP imports so the
+blind-isolation AST audit stays strictly clean.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+
+def _validate_curve(
+    ppm: list[float], intensity: list[float]
+) -> tuple[list[float], list[float], bool]:
+    if len(ppm) != len(intensity):
+        raise ValueError("ppm and intensity arrays must have identical length")
+    if len(ppm) < 5:
+        raise ValueError("1D NMR spectrum must contain at least 5 points")
+    xs = [float(v) for v in ppm]
+    ys = [float(v) for v in intensity]
+    if not all(math.isfinite(v) for v in xs):
+        raise ValueError("ppm axis must contain only finite numbers")
+    if not all(math.isfinite(v) for v in ys):
+        raise ValueError("intensity array must contain only finite numbers")
+    diffs = [xs[i + 1] - xs[i] for i in range(len(xs) - 1)]
+    strictly_inc = all(d > 0.0 for d in diffs)
+    strictly_dec = all(d < 0.0 for d in diffs)
+    if not (strictly_inc or strictly_dec):
+        raise ValueError("ppm axis must be strictly monotonic (ascending or descending)")
+    return xs, ys, strictly_dec
+
+
+def _normalize_excluded_intervals(
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    norm: list[dict[str, Any]] = []
+    for item in excluded_intervals:
+        lo = float(item["lo_ppm"])
+        hi = float(item["hi_ppm"])
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            raise ValueError("Excluded interval bounds must be finite numbers")
+        if lo > hi:
+            lo, hi = hi, lo
+        norm.append(
+            {
+                "lo_ppm": lo,
+                "hi_ppm": hi,
+                "label": str(item.get("label") or "excluded_solvent"),
+            }
+        )
+    return norm
+
+
+def _in_any_interval(x: float, intervals: list[dict[str, Any]]) -> bool:
+    return any(iv["lo_ppm"] <= x <= iv["hi_ppm"] for iv in intervals)
+
+
+def _robust_noise_sigma(values: list[float]) -> float:
+    if len(values) < 4:
+        return 0.0
+    # Use lower half of absolute first differences for a peak-resistant noise estimate
+    diffs = sorted(abs(values[i + 1] - values[i]) for i in range(len(values) - 1))
+    mid = diffs[len(diffs) // 2]
+    # For iid Gaussian noise sigma, median(|d|) = 0.6745 * sqrt(2) * sigma = 0.9539 * sigma
+    return float(mid / 0.9539) if mid > 0.0 else 0.0
+
+
+def _detect_flat_top_saturation(
+    values: list[float],
+    saturation_threshold: float | None = None,
+) -> tuple[bool, int]:
+    n_sat = 0
+    if saturation_threshold is not None:
+        thr = float(saturation_threshold)
+        n_sat = sum(1 for v in values if abs(v) >= thr)
+        if n_sat > 0:
+            return True, n_sat
+    if len(values) < 5:
+        return False, 0
+    max_v = max(values)
+    if max_v <= 0.0:
+        return False, 0
+    tol = 1e-9 * max(1.0, abs(max_v))
+    run = 0
+    max_run = 0
+    for v in values:
+        if abs(v - max_v) <= tol:
+            run += 1
+            if run > max_run:
+                max_run = run
+        else:
+            run = 0
+    return (max_run >= 3), (max_run if max_run >= 3 else 0)
+
+
+def _endpoint_baseline_integral(xs: list[float], ys: list[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    if xs[0] > xs[-1]:
+        xs = list(reversed(xs))
+        ys = list(reversed(ys))
+    span = xs[-1] - xs[0]
+    if span <= 0.0:
+        return 0.0
+    y0, y1 = ys[0], ys[-1]
+    corr = [y - (y0 + (y1 - y0) * (x - xs[0]) / span) for x, y in zip(xs, ys)]
+    area = 0.0
+    for i in range(len(xs) - 1):
+        area += 0.5 * (corr[i] + corr[i + 1]) * (xs[i + 1] - xs[i])
+    return float(area)
+
+
+def _find_local_maxima_1d(
+    xs: list[float],
+    ys: list[float | None],
+    *,
+    min_height: float,
+    min_sep_pts: int = 2,
+) -> list[dict[str, Any]]:
+    peaks: list[dict[str, Any]] = []
+    n = len(xs)
+    i = 1
+    while i < n - 1:
+        y = ys[i]
+        if y is None or y < min_height:
+            i += 1
+            continue
+        # Handle flat-top plateaus cleanly without skipping
+        j = i
+        while j + 1 < n - 1 and ys[j + 1] is not None and ys[j + 1] == y:
+            j += 1
+        left = ys[i - 1]
+        right = ys[j + 1]
+        if left is not None and right is not None and y > left and y >= right:
+            center_idx = (i + j) // 2
+            peaks.append(
+                {
+                    "index": center_idx,
+                    "shift_ppm": round(float(xs[center_idx]), 5),
+                    "intensity": float(y),
+                }
+            )
+            i = j + 1
+            continue
+        i += 1
+
+    # Greedy suppression of peaks closer than min_sep_pts (strongest wins)
+    peaks.sort(key=lambda p: -p["intensity"])
+    kept: list[dict[str, Any]] = []
+    for pk in peaks:
+        if all(abs(pk["index"] - other["index"]) >= min_sep_pts for other in kept):
+            kept.append(pk)
+    kept.sort(key=lambda p: -p["shift_ppm"])
+    return kept
+
+
+def extract_initial_1d_peaks(
+    ppm: list[float],
+    intensity: list[float],
+    *,
+    nucleus: str = "1H",
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    prominence_fraction: float = 0.02,
+    min_separation_ppm: float | None = None,
+    saturation_threshold: float | None = None,
+) -> dict[str, Any]:
+    """Deterministically extract initial 1D NMR peaks while honoring excluded intervals."""
+    xs, ys, _ = _validate_curve(ppm, intensity)
+    excl = _normalize_excluded_intervals(excluded_intervals)
+    masked_ys: list[float | None] = [
+        None if _in_any_interval(x, excl) else y for x, y in zip(xs, ys)
+    ]
+    valid_ys = [y for y in masked_ys if y is not None]
+    if not valid_ys:
+        raise ValueError("All spectral points fall inside excluded intervals")
+
+    max_y = max(valid_ys)
+    noise_sigma = _robust_noise_sigma(valid_ys)
+    min_height = max(prominence_fraction * max_y, 5.0 * noise_sigma)
+    step_ppm = abs(xs[-1] - xs[0]) / max(1, len(xs) - 1)
+    if min_separation_ppm is None:
+        min_separation_ppm = 0.015 if nucleus.upper() == "1H" else 0.15
+    min_sep_pts = max(1, int(round(min_separation_ppm / max(step_ppm, 1e-12))))
+
+    raw_peaks = _find_local_maxima_1d(xs, masked_ys, min_height=min_height, min_sep_pts=min_sep_pts)
+    sat_flag, sat_count = _detect_flat_top_saturation(valid_ys, saturation_threshold)
+
+    peaks_out: list[dict[str, Any]] = []
+    for pk in raw_peaks:
+        snr = float(pk["intensity"] / noise_sigma) if noise_sigma > 1e-12 else 999.0
+        peaks_out.append(
+            {
+                "shift_ppm": round(float(pk["shift_ppm"]), 4),
+                "intensity": round(float(pk["intensity"]), 4),
+                "rel_intensity": round(float(pk["intensity"] / max(max_y, 1e-12)), 4),
+                "snr": round(min(snr, 9999.0), 2),
+                "multiplicity": None,
+                "integral_h": None,
+            }
+        )
+
+    return {
+        "nucleus": nucleus,
+        "n_points": len(xs),
+        "n_masked_points": sum(1 for y in masked_ys if y is None),
+        "noise_sigma": round(noise_sigma, 6),
+        "max_intensity": round(float(max_y), 4),
+        "saturation_detected": sat_flag,
+        "saturated_point_count": sat_count,
+        "peaks": peaks_out,
+    }
+
+
+def deconvolve_lorentzian_window(
+    ppm: list[float],
+    intensity: list[float],
+    *,
+    peak_centers: list[float] | None = None,
+    frequency_mhz: float | None = None,
+    max_components: int = 6,
+) -> dict[str, Any]:
+    """Fit a sum of Lorentzian lineshapes plus linear baseline inside a bounded 1D window."""
+    if len(ppm) != len(intensity) or len(ppm) < 5:
+        raise ValueError("Deconvolution window requires at least 5 finite unmasked points")
+    xs = [float(v) for v in ppm]
+    ys = [float(v) for v in intensity]
+    if xs[0] > xs[-1]:
+        xs = list(reversed(xs))
+        ys = list(reversed(ys))
+
+    n = len(xs)
+    x_mid = 0.5 * (xs[0] + xs[-1])
+    span = max(xs[-1] - xs[0], 1e-6)
+    step = span / max(1, n - 1)
+    y_min = min(ys)
+    y_max = max(ys)
+    y_span = max(y_max - y_min, 1e-12)
+    noise_sigma = _robust_noise_sigma(ys)
+
+    if peak_centers:
+        init_centers = [float(c) for c in peak_centers if xs[0] <= float(c) <= xs[-1]]
+    else:
+        found = _find_local_maxima_1d(
+            xs,
+            [y for y in ys],
+            min_height=y_min + 0.08 * y_span,
+            min_sep_pts=max(1, int(round(0.008 / max(step, 1e-12)))),
+        )
+        init_centers = [float(p["shift_ppm"]) for p in found[:max_components]]
+    if not init_centers:
+        best_i = max(range(n), key=lambda idx: ys[idx])
+        init_centers = [xs[best_i]]
+    init_centers = init_centers[:max_components]
+    k_comp = len(init_centers)
+
+    # Initial baseline & component parameters: [b0, b1, (amp_k, center_k, gamma_k)...]
+    b0_init = 0.5 * (ys[0] + ys[-1])
+    b1_init = (ys[-1] - ys[0]) / span
+    default_gamma = max(step * 2.0, min(0.015, span / (8.0 * max(1, k_comp))))
+
+    init_params: list[float] = [b0_init, b1_init]
+    lb: list[float] = [y_min - y_span, -10.0 * y_span / span]
+    ub: list[float] = [y_max + y_span, 10.0 * y_span / span]
+    for c0 in init_centers:
+        nearest_i = min(range(n), key=lambda idx: abs(xs[idx] - c0))
+        amp0 = max(0.05 * y_span, ys[nearest_i] - (b0_init + b1_init * (c0 - x_mid)))
+        init_params.extend([amp0, c0, default_gamma])
+        lb.extend([0.0, max(xs[0], c0 - 0.15 * span), max(step * 0.5, 1e-4)])
+        ub.extend([3.0 * y_span, min(xs[-1], c0 + 0.15 * span), max(0.35 * span, 0.02)])
+
+    def _eval_model(params: list[float]) -> list[float]:
+        b0, b1 = params[0], params[1]
+        out = [b0 + b1 * (x - x_mid) for x in xs]
+        for c_idx in range(k_comp):
+            amp = params[2 + 3 * c_idx]
+            cen = params[3 + 3 * c_idx]
+            gam = max(params[4 + 3 * c_idx], 1e-6)
+            g2 = gam * gam
+            for i, x in enumerate(xs):
+                dx = x - cen
+                out[i] += amp * g2 / (dx * dx + g2)
+        return out
+
+    solver = "pure_python_coordinate_descent"
+    fitted_params = list(init_params)
+    try:
+        import numpy as np
+        from scipy.optimize import least_squares
+
+        x_arr = np.asarray(xs, dtype=float)
+        y_arr = np.asarray(ys, dtype=float)
+
+        def _res_vec(p: Any) -> Any:
+            pred = p[0] + p[1] * (x_arr - x_mid)
+            for c_idx in range(k_comp):
+                amp = p[2 + 3 * c_idx]
+                cen = p[3 + 3 * c_idx]
+                gam = p[4 + 3 * c_idx]
+                g2 = gam * gam
+                pred = pred + amp * g2 / ((x_arr - cen) ** 2 + g2)
+            return pred - y_arr
+
+        opt = least_squares(
+            _res_vec,
+            x0=np.asarray(init_params, dtype=float),
+            bounds=(np.asarray(lb, dtype=float), np.asarray(ub, dtype=float)),
+            max_nfev=400,
+        )
+        fitted_params = [float(v) for v in opt.x]
+        solver = "scipy_trf_least_squares"
+    except ImportError:
+        # Deterministic RDKit/SciPy-free coordinate refinement fallback
+        best_p = list(init_params)
+
+        def _sse(p: list[float]) -> float:
+            pred = _eval_model(p)
+            return sum((a - b) * (a - b) for a, b in zip(pred, ys))
+
+        best_err = _sse(best_p)
+        steps = [
+            0.05 * y_span,
+            0.05 * y_span / span,
+        ] + [v for _ in range(k_comp) for v in (0.1 * y_span, 0.01 * span, 0.25 * default_gamma)]
+        for _ in range(18):
+            improved = False
+            for j in range(len(best_p)):
+                for sign in (-1.0, 1.0):
+                    cand = list(best_p)
+                    cand[j] = max(lb[j], min(ub[j], cand[j] + sign * steps[j]))
+                    err = _sse(cand)
+                    if err < best_err:
+                        best_err = err
+                        best_p = cand
+                        improved = True
+            if not improved:
+                steps = [s * 0.5 for s in steps]
+        fitted_params = best_p
+
+    fitted_curve = _eval_model(fitted_params)
+    residuals = [y - f for y, f in zip(ys, fitted_curve)]
+    res_rms = math.sqrt(sum(r * r for r in residuals) / n)
+    y_mean = sum(ys) / n
+    ss_tot = sum((y - y_mean) ** 2 for y in ys)
+    ss_res = sum(r * r for r in residuals)
+    r_squared = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-18 else 1.0
+
+    # Check whether a coherent residual peak remains unexplained
+    max_pos_res = max(residuals)
+    max_res_idx = max(range(n), key=lambda idx: residuals[idx])
+    unexplained_residual = (
+        noise_sigma > 0.0 and max_pos_res > max(5.0 * noise_sigma, 0.06 * y_span)
+    ) or (max_pos_res > 0.12 * y_span)
+
+    components: list[dict[str, Any]] = []
+    total_area = 0.0
+    for c_idx in range(k_comp):
+        amp = float(fitted_params[2 + 3 * c_idx])
+        cen = float(fitted_params[3 + 3 * c_idx])
+        gam = float(fitted_params[4 + 3 * c_idx])
+        # Analytical Lorentzian area: pi * amplitude * gamma
+        area = math.pi * amp * gam
+        total_area += area
+        components.append(
+            {
+                "component_index": c_idx + 1,
+                "center_ppm": round(cen, 5),
+                "amplitude": round(amp, 4),
+                "hwhm_ppm": round(gam, 5),
+                "fwhm_hz": round(2.0 * gam * float(frequency_mhz), 3)
+                if frequency_mhz is not None
+                else None,
+                "lorentzian_area": round(area, 6),
+            }
+        )
+    components.sort(key=lambda c: -c["center_ppm"])
+    for c in components:
+        c["area_fraction"] = round(
+            c["lorentzian_area"] / total_area if total_area > 1e-12 else 0.0, 4
+        )
+
+    return {
+        "solver": solver,
+        "n_components": k_comp,
+        "baseline_intercept": round(float(fitted_params[0]), 4),
+        "baseline_slope": round(float(fitted_params[1]), 4),
+        "residual_rms": round(float(res_rms), 6),
+        "r_squared": round(float(r_squared), 6),
+        "max_positive_residual": round(float(max_pos_res), 4),
+        "max_residual_ppm": round(float(xs[max_res_idx]), 5),
+        "unexplained_residual_peak": bool(unexplained_residual),
+        "components": components,
+        "ppm": [round(x, 6) for x in xs],
+        "observed": [round(y, 4) for y in ys],
+        "fitted": [round(f, 4) for f in fitted_curve],
+        "residual": [round(r, 4) for r in residuals],
+    }
+
+
+def slice_1d_ppm_window(
+    ppm: list[float],
+    intensity: list[float],
+    ppm_lo: float,
+    ppm_hi: float,
+    *,
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    frequency_mhz: float | None = None,
+    max_points: int = 4000,
+    saturation_threshold: float | None = None,
+    deconvolve: bool = True,
+    peak_centers: list[float] | None = None,
+    max_components: int = 6,
+    integrate: bool = True,
+) -> dict[str, Any]:
+    """Extract a bounded 1D ppm window with masked exclusion guards and Lorentzian fit."""
+    xs, ys, _ = _validate_curve(ppm, intensity)
+    lo, hi = float(ppm_lo), float(ppm_hi)
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("ppm_lo and ppm_hi must be finite numbers")
+    if lo > hi:
+        lo, hi = hi, lo
+    if hi - lo <= 0.0:
+        raise ValueError("ppm window must have positive width (ppm_lo < ppm_hi)")
+
+    excl = _normalize_excluded_intervals(excluded_intervals)
+    indices = [i for i, x in enumerate(xs) if lo <= x <= hi]
+    if not indices:
+        raise ValueError(f"Requested ppm window [{lo}, {hi}] contains zero spectral points")
+    if len(indices) > max_points:
+        raise ValueError(
+            f"Requested ppm window contains {len(indices)} points, exceeding max_points={max_points}"
+        )
+
+    win_x = [xs[i] for i in indices]
+    win_y_raw = [ys[i] for i in indices]
+    overlapped_exclusions = [iv for iv in excl if not (iv["hi_ppm"] < lo or iv["lo_ppm"] > hi)]
+    win_y_masked: list[float | None] = [
+        None if _in_any_interval(x, excl) else y for x, y in zip(win_x, win_y_raw)
+    ]
+    masked_count = sum(1 for y in win_y_masked if y is None)
+    unmasked_x = [x for x, y in zip(win_x, win_y_masked) if y is not None]
+    unmasked_y = [y for y in win_y_masked if y is not None]
+
+    warnings: list[str] = []
+    if overlapped_exclusions:
+        labels = ", ".join(iv["label"] for iv in overlapped_exclusions)
+        warnings.append(
+            f"Window [{lo:.3f}, {hi:.3f}] ppm overlaps excluded solvent interval(s) ({labels}); "
+            f"{masked_count} point(s) masked as null and single-span integration refused to prevent silent bridging"
+        )
+
+    sat_flag, sat_count = _detect_flat_top_saturation(unmasked_y, saturation_threshold)
+    if sat_flag:
+        warnings.append(
+            f"Possible detector/ADC saturation detected ({sat_count} clipped points) inside window"
+        )
+
+    noise_sigma = _robust_noise_sigma(unmasked_y) if len(unmasked_y) >= 4 else 0.0
+    max_y = max(unmasked_y) if unmasked_y else None
+    local_peaks = (
+        _find_local_maxima_1d(
+            win_x,
+            win_y_masked,
+            min_height=max(0.05 * max_y, 5.0 * noise_sigma) if max_y is not None else 0.0,
+            min_sep_pts=2,
+        )
+        if unmasked_y and max_y is not None
+        else []
+    )
+
+    integral_area: float | None = None
+    integral_refused_reason: str | None = None
+    if integrate:
+        if overlapped_exclusions or masked_count > 0:
+            integral_refused_reason = "Refused single-span integration across an excluded solvent interval (no silent bridging)"
+        elif len(unmasked_x) >= 2:
+            integral_area = round(_endpoint_baseline_integral(unmasked_x, unmasked_y), 6)
+
+    deconv: dict[str, Any] | None = None
+    if deconvolve and len(unmasked_x) >= 5 and not overlapped_exclusions:
+        deconv = deconvolve_lorentzian_window(
+            unmasked_x,
+            unmasked_y,
+            peak_centers=peak_centers,
+            frequency_mhz=frequency_mhz,
+            max_components=max_components,
+        )
+        if deconv["unexplained_residual_peak"]:
+            warnings.append(
+                f"Deconvolution left an unexplained residual peak near {deconv['max_residual_ppm']:.4f} ppm; "
+                "consider adding a component or inspecting for an overlapping solvent/impurity resonance"
+            )
+
+    return {
+        "ppm_lo": lo,
+        "ppm_hi": hi,
+        "n_points": len(win_x),
+        "n_masked_points": masked_count,
+        "overlaps_excluded_interval": bool(overlapped_exclusions),
+        "overlapped_exclusions": overlapped_exclusions,
+        "saturation_detected": sat_flag,
+        "saturated_point_count": sat_count,
+        "noise_sigma": round(noise_sigma, 6),
+        "max_intensity": round(float(max_y), 4) if max_y is not None else None,
+        "integral_area": integral_area,
+        "integral_refused_reason": integral_refused_reason,
+        "local_peaks": local_peaks,
+        "deconvolution": deconv,
+        "warnings": warnings,
+        "points": [
+            {"ppm": round(x, 6), "intensity": None if y is None else round(y, 4)}
+            for x, y in zip(win_x, win_y_masked)
+        ],
+    }
+
+
+def detect_unexplained_resonances(
+    alignment_1h: dict[str, Any],
+    alignment_13c: dict[str, Any],
+    *,
+    excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    h1_residual_threshold_ppm: float = 0.80,
+    c13_residual_threshold_ppm: float = 12.0,
+) -> dict[str, Any]:
+    """Surface unexplained extra resonances as explicit mixture/impurity ambiguity warnings."""
+    excl_1h = _normalize_excluded_intervals(excluded_1h_intervals)
+    excl_13c = _normalize_excluded_intervals(excluded_13c_intervals)
+    flagged: list[dict[str, Any]] = []
+
+    for m in alignment_1h.get("matches", []):
+        obs = m.get("obs_ppm")
+        if obs is None or _in_any_interval(float(obs), excl_1h):
+            continue
+        unmatched = bool(m.get("unmatched", False))
+        err = float(m.get("abs_error_ppm") or 0.0)
+        if unmatched or err >= h1_residual_threshold_ppm:
+            flagged.append(
+                {
+                    "nucleus": "1H",
+                    "obs_ppm": round(float(obs), 4),
+                    "pred_ppm": m.get("pred_ppm"),
+                    "abs_error_ppm": round(err, 4),
+                    "unmatched": unmatched,
+                    "reason": (
+                        "Unmatched extra 1H resonance outside candidate proton stoichiometry"
+                        if unmatched
+                        else f"Large unexplained 1H residual ({err:.2f} ppm >= {h1_residual_threshold_ppm:.2f} ppm)"
+                    ),
+                }
+            )
+
+    for m in alignment_13c.get("matches", []):
+        obs = m.get("obs_ppm")
+        if obs is None or _in_any_interval(float(obs), excl_13c):
+            continue
+        unmatched = bool(m.get("unmatched", False))
+        err = float(m.get("abs_error_ppm") or 0.0)
+        if unmatched or err >= c13_residual_threshold_ppm:
+            flagged.append(
+                {
+                    "nucleus": "13C",
+                    "obs_ppm": round(float(obs), 3),
+                    "pred_ppm": m.get("pred_ppm"),
+                    "abs_error_ppm": round(err, 3),
+                    "unmatched": unmatched,
+                    "reason": (
+                        "Unmatched extra 13C resonance outside candidate carbon stoichiometry"
+                        if unmatched
+                        else f"Large unexplained 13C residual ({err:.2f} ppm >= {c13_residual_threshold_ppm:.1f} ppm)"
+                    ),
+                }
+            )
+
+    has_unmatched = any(item["unmatched"] for item in flagged)
+    has_large_outlier = any(not item["unmatched"] for item in flagged)
+    warning_msg: str | None = None
+    if has_unmatched:
+        warning_msg = (
+            f"Detected {sum(1 for x in flagged if x['unmatched'])} unmatched extra resonance(s) "
+            "outside excluded solvent intervals: possible mixture, impurity, or unmasked solvent peak; "
+            "re-inspect the bounded ppm window rather than silently dropping peaks"
+        )
+    elif has_large_outlier:
+        warning_msg = (
+            f"Detected {len(flagged)} large unexplained spectral residual(s); "
+            "re-inspect the corresponding bounded ppm window(s) for overlap, mis-picking, or wrong isomer"
+        )
+
+    return {
+        "mixture_or_impurity_warning": bool(has_unmatched),
+        "has_unexplained_resonances": bool(flagged),
+        "n_flagged": len(flagged),
+        "warning": warning_msg,
+        "flagged_resonances": flagged,
+    }

@@ -73,27 +73,47 @@ Key scientific guardrails:
    `CDCl3`. Absence of 13C peaks activates `1H`-only mode with confidence
    capped at `85.0`.
 
-## Example workflow
+## Owned 1D spectra and bounded ppm-window re-inspection
 
-Run the bundled local example using a temporary SQLite store and the `nmr` tool
-group:
+Verification sessions can link directly to owned 1D spectra stored in
+`nmr_1d_spectra`, `nmr_peak_revisions`, and `nmr_window_inspections` (kept
+distinct from simulated verification runs in `nmr_evaluations`):
+
+1. `measurement_nmr_register_1d_spectrum`: persists an owned 1D 1H or 13C trace
+   (`observed_measurement: true`), spectrometer frequency, solvent, processing
+   settings, optional parser declaration, excluded solvent intervals, SHA-256
+   digests, and an initial peak-list revision.
+2. `measurement_nmr_inspect_window`: slices a bounded ppm interval from the
+   owned trace, masks excluded solvent intervals as `null` without silent
+   bridging, flags flat-top saturation, and fits a multi-component Lorentzian
+   deconvolution with residuals.
+3. `measurement_nmr_revise_peaks`: records an append-only peak-list revision
+   linked to the parent revision and inspected window while preserving every
+   prior revision and failed verification attempt in SQLite history.
+4. **Mixture and unexplained-resonance warnings**: extra high-SNR resonances
+   outside declared excluded intervals surface as explicit mixture or impurity
+   warnings rather than being silently dropped.
+
+## Example workflows
+
+Run the bundled local examples using a temporary SQLite store and the `nmr`
+tool group:
 
 ```sh
 python examples/nmr_verification.py
+python examples/nmr_1d_closed_loop.py
 ```
 
-The script calls `measurement_nmr_capabilities`, `measurement_nmr_validate_candidates`,
-`measurement_nmr_verify_candidates`, `measurement_nmr_compare_isomers`,
-`measurement_nmr_predict_2d_discriminators`, and `measurement_nmr_get_session`,
-and writes a self-contained offline HTML comparison report with inline SVG
-mirror spectra and diagonal parity plots.
+`examples/nmr_verification.py` exercises candidate validation, verification,
+pairwise `rdFMCS` isomer comparison, and prospective 2D discriminators.
+`examples/nmr_1d_closed_loop.py` demonstrates registering an owned 1D 1H
+spectrum, catching a peak-picking overlap artifact via bounded ppm-window
+Lorentzian deconvolution, recording an append-only peak revision, re-verifying
+with preserved history, and writing an offline HTML report that embeds the
+measured 1D window and Lorentzian fit SVG.
 
 ## Scope limits and roadmap
 
-- This increment verifies peak lists and candidate structures only.
-- Linking verification to owned processed 1D spectra and raw FIDs with bounded
-  ppm-window re-inspection is tracked in issue #146 (following upstream 1D NMR
-  milestones in `measure`).
 - Measured 2D correlation plane verification and specimen-linked LC-MS/IR
   multimodal constraints are tracked in issue #145.
 - Public literature benchmarks such as the 20-compound set in Tavassol et al.

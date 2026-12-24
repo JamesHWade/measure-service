@@ -8,6 +8,7 @@ from typing import Any
 from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .solvents import resolve_solvent
+from .spectra_1d import detect_unexplained_resonances
 from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
@@ -637,6 +638,8 @@ def verify_candidate_pool(
     engine: str = "physics_fallback",
     require_complete_stereo: bool = False,
     allow_implicit_salt_split: bool = False,
+    excluded_1h_intervals: list[dict[str, Any]] | None = None,
+    excluded_13c_intervals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically verify and rank a candidate pool with permutation invariance (V-14)."""
     solvent, solvent_warnings = resolve_solvent(solvent_name)
@@ -710,6 +713,12 @@ def verify_candidate_pool(
             }
             score = 0.0
 
+        unexplained = detect_unexplained_resonances(
+            a1h,
+            a13c,
+            excluded_1h_intervals=excluded_1h_intervals or (),
+            excluded_13c_intervals=excluded_13c_intervals or (),
+        )
         row_entry = {
             "label": label,
             "aliases": [label],
@@ -731,6 +740,7 @@ def verify_candidate_pool(
             "mae_13c_ppm": a13c["mae_ppm"],
             "alignment_1h": a1h,
             "alignment_13c": a13c,
+            "unexplained_resonances": unexplained,
             "predicted_1h": sim["predicted_1h"] if sim else [],
             "predicted_13c": sim["predicted_13c"] if sim else [],
             "embed_path": sim["embed_path"] if sim else None,
@@ -787,6 +797,25 @@ def verify_candidate_pool(
             "Top candidate is an enantiomeric pair in an achiral solvent (relative configuration only)"
         )
 
+    top_unexplained = (
+        evaluated[0]["unexplained_resonances"]
+        if evaluated
+        else {
+            "mixture_or_impurity_warning": False,
+            "has_unexplained_resonances": False,
+            "n_flagged": 0,
+            "warning": None,
+            "flagged_resonances": [],
+        }
+    )
+    pool_warnings = list(solvent_warnings) + list(stoich.warnings)
+    if top_unexplained.get("warning"):
+        pool_warnings.append(str(top_unexplained["warning"]))
+    if top_unexplained.get("mixture_or_impurity_warning"):
+        abstention_reasons.append(
+            "Unmatched extra high-SNR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
+        )
+
     return {
         "blind_isolation": True,
         "apply_calibration": False,
@@ -795,7 +824,9 @@ def verify_candidate_pool(
         "solvent": solvent.as_dict()
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
-        "warnings": list(solvent_warnings) + list(stoich.warnings),
+        "warnings": pool_warnings,
+        "mixture_or_impurity_warning": bool(top_unexplained.get("mixture_or_impurity_warning")),
+        "unexplained_resonances": top_unexplained,
         "confidence_tier": confidence["tier"],
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,

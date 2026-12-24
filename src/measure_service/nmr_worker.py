@@ -117,6 +117,8 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 engine=str(payload.get("engine", "physics_fallback")),
                 require_complete_stereo=bool(payload.get("require_complete_stereo", False)),
                 allow_implicit_salt_split=bool(payload.get("allow_implicit_salt_split", False)),
+                excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
+                excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
             )
         elif op == "compare_isomers":
             result = compare_isomers_mcs_parity(

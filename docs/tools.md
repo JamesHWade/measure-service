@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 93 tools.
+The current catalog contains 96 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,10 @@ The current catalog contains 93 tools.
 | `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
 | `measurement_nmr_compare_isomers` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_get_session` | `nmr` | `session_id` | read | idempotent |
+| `measurement_nmr_inspect_window` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_predict_2d_discriminators` | `nmr` | `request` | read | idempotent |
+| `measurement_nmr_register_1d_spectrum` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_revise_peaks` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_validate_candidates` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_verify_candidates` | `nmr` | `request` | write | creates new record |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
@@ -327,9 +330,21 @@ Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3
 
 Retrieve an owner-scoped persisted NMR verification session, ranked evaluations, pairwise isomer comparisons and provenance digests.
 
+### `measurement_nmr_inspect_window`
+
+Inspect a bounded ppm window on an owned 1D NMR spectrum with Lorentzian deconvolution, residual audit, saturation checks and excluded-interval masking.
+
 ### `measurement_nmr_predict_2d_discriminators`
 
 Predict coordinate-locked 2D COSY, edited HSQC, HMBC and NOESY correlations and discriminating cross-peak windows separating two candidate isomers.
+
+### `measurement_nmr_register_1d_spectrum`
+
+Register an owned 1D NMR spectrum with referencing, excluded solvent intervals, SHA-256 lineage and an initial immutable peak-list revision.
+
+### `measurement_nmr_revise_peaks`
+
+Record an append-only peak-list revision linked to an owned 1D NMR spectrum and inspected ppm window while preserving prior revisions and evaluations.
 
 ### `measurement_nmr_validate_candidates`
 
