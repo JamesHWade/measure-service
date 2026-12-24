@@ -13,40 +13,40 @@ from typing import Any
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports, blind_file_isolation
 from measure_methods.nmr.multimodal import verify_multimodal_candidate_pool, wilson_interval
 
-# Frozen evaluation cases (defined prior to execution; zero post-hoc tuning).
-# Includes real 600 MHz Ibuprofen edited HSQC cross-peaks (measure#285) and
-# challenging regioisomer / functional-group transposition families.
+# Frozen synthetic evaluation cases (defined prior to execution; zero post-hoc tuning).
+# Uses synthetic textbook-shift 1D/2D NMR, HRMS, and FTIR fixtures spanning
+# challenging regioisomer and functional-group transposition families.
 FROZEN_POSITIVE_CASES: tuple[dict[str, Any], ...] = (
     {
-        "case_id": "ibuprofen_600mhz_hsqc",
+        "case_id": "ibuprofen_synthetic_hsqc",
         "true_label": "ibuprofen",
         "formula": "C13H18O2",
         "solvent": "CDCl3",
         "peaks_1h": [
-            {"shift_ppm": 7.25, "multiplicity": "d", "integral_h": 2.0},
-            {"shift_ppm": 7.13, "multiplicity": "d", "integral_h": 2.0},
-            {"shift_ppm": 3.73, "multiplicity": "q", "integral_h": 1.0},
-            {"shift_ppm": 2.47, "multiplicity": "d", "integral_h": 2.0},
-            {"shift_ppm": 1.87, "multiplicity": "m", "integral_h": 1.0},
-            {"shift_ppm": 1.52, "multiplicity": "d", "integral_h": 3.0},
-            {"shift_ppm": 0.92, "multiplicity": "d", "integral_h": 6.0},
+            {"shift_ppm": 7.22, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 7.10, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 3.71, "multiplicity": "q", "integral_h": 1.0},
+            {"shift_ppm": 2.45, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 1.85, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.50, "multiplicity": "d", "integral_h": 3.0},
+            {"shift_ppm": 0.90, "multiplicity": "d", "integral_h": 6.0},
         ],
-        "peaks_13c": [180.83, 140.89, 136.97, 129.42, 127.30, 45.04, 30.21, 22.42, 18.11],
-        # Measured 600 MHz Bruker hsqcedetgpsisp2.3 cross-peaks (edited_ch_neg_ch2_pos)
+        "peaks_13c": [180.8, 140.9, 137.0, 129.4, 127.3, 45.0, 30.2, 22.4, 18.2],
+        # Synthetic textbook-shift edited HSQC fixture (edited_ch_neg_ch2_pos)
         "planes_2d": [
             {
-                "plane_id": "ibuprofen-hsqc-600mhz",
+                "plane_id": "ibuprofen-hsqc-synth",
                 "experiment": "HSQC",
                 "sign_convention": "edited_ch_neg_ch2_pos",
                 "status": "acquired",
                 "cross_peaks": [
-                    {"f2_ppm": 0.921, "f1_ppm": 22.43, "sign": -1},
-                    {"f2_ppm": 7.238, "f1_ppm": 127.26, "sign": -1},
-                    {"f2_ppm": 1.527, "f1_ppm": 18.22, "sign": -1},
-                    {"f2_ppm": 7.121, "f1_ppm": 129.53, "sign": -1},
-                    {"f2_ppm": 2.466, "f1_ppm": 45.08, "sign": +1},
-                    {"f2_ppm": 3.737, "f1_ppm": 45.08, "sign": -1},
-                    {"f2_ppm": 1.860, "f1_ppm": 30.19, "sign": -1},
+                    {"f2_ppm": 0.90, "f1_ppm": 22.4, "sign": -1},
+                    {"f2_ppm": 7.22, "f1_ppm": 127.3, "sign": -1},
+                    {"f2_ppm": 1.50, "f1_ppm": 18.2, "sign": -1},
+                    {"f2_ppm": 7.10, "f1_ppm": 129.4, "sign": -1},
+                    {"f2_ppm": 2.45, "f1_ppm": 45.0, "sign": +1},
+                    {"f2_ppm": 3.71, "f1_ppm": 45.0, "sign": -1},
+                    {"f2_ppm": 1.85, "f1_ppm": 30.2, "sign": -1},
                 ],
             }
         ],

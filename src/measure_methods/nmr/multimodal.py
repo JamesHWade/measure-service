@@ -26,17 +26,22 @@ from .stoichiometry import summarize_stoichiometry
 MONOISOTOPIC_MASS: dict[str, float] = {
     "H": 1.00782503223,
     "D": 2.01410177812,
+    "Li": 7.016003437,
     "B": 11.00930536,
     "C": 12.0,
     "N": 14.00307400443,
     "O": 15.99491461957,
     "F": 18.99840316273,
     "Na": 22.9897692820,
+    "Mg": 23.985041697,
     "Si": 27.97692653465,
     "P": 30.97376199842,
     "S": 31.9720711744,
     "Cl": 34.968852682,
     "K": 38.9637064864,
+    "Ca": 39.962590863,
+    "As": 74.92159457,
+    "Se": 79.9165213,
     "Br": 78.9183376,
     "I": 126.9044719,
 }
@@ -149,11 +154,16 @@ def expected_isotope_ratios(counts: dict[str, int]) -> dict[str, float]:
 def score_hrms_constraints(
     counts: dict[str, int],
     ms_evidence: dict[str, Any] | None,
+    *,
+    exact_neutral_mass: float | None = None,
+    has_explicit_isotopes: bool = False,
 ) -> dict[str, Any]:
     """Evaluate exact-mass adduct match, isotope ratios, and co-eluting impurity flags.
 
     Missing or failed MS acquisitions remain strictly neutral (never treated as
-    zero score or contradictory measured evidence).
+    zero score or contradictory measured evidence). When ``exact_neutral_mass``
+    is supplied (for example via RDKit ``Descriptors.ExactMolWt``), explicit
+    isotopic labels and all periodic-table elements are preserved exactly.
     """
     if ms_evidence is None:
         return {
@@ -181,32 +191,50 @@ def score_hrms_constraints(
             f"Unsupported MS adduct {adduct!r}; choose from {sorted(ADDUCT_MASS_DELTA)}"
         )
 
-    neutral_mass = exact_monoisotopic_mass(counts)
+    if exact_neutral_mass is not None:
+        neutral_mass = float(exact_neutral_mass)
+    else:
+        try:
+            neutral_mass = exact_monoisotopic_mass(counts)
+        except ValueError as exc:
+            return {
+                "status": "unsupported_element_mass",
+                "applied": False,
+                "score_delta": 0.0,
+                "consistent": None,
+                "message": str(exc),
+            }
     delta_mass, _ = ADDUCT_MASS_DELTA[adduct]
     theo_mz = neutral_mass + delta_mass
     err_da = obs_mz - theo_mz
     err_ppm = (err_da / max(theo_mz, 1e-6)) * 1e6
     mass_ok = abs(err_ppm) <= tol_ppm
 
-    iso_expected = expected_isotope_ratios(counts)
-    iso_checks: dict[str, Any] = {"expected": iso_expected}
     iso_penalty = 0.0
-    obs_m1 = ms_evidence.get("observed_m_plus_1_ratio")
-    obs_m2 = ms_evidence.get("observed_m_plus_2_ratio")
-    if obs_m1 is not None:
-        diff_m1 = abs(float(obs_m1) - iso_expected["m_plus_1_ratio"])
-        m1_ok = diff_m1 <= max(0.05, 0.35 * iso_expected["m_plus_1_ratio"])
-        iso_checks["m_plus_1_ok"] = m1_ok
-        iso_checks["m_plus_1_diff"] = round(diff_m1, 4)
-        if not m1_ok:
-            iso_penalty += 6.0
-    if obs_m2 is not None:
-        diff_m2 = abs(float(obs_m2) - iso_expected["m_plus_2_ratio"])
-        m2_ok = diff_m2 <= max(0.08, 0.35 * max(iso_expected["m_plus_2_ratio"], 0.05))
-        iso_checks["m_plus_2_ok"] = m2_ok
-        iso_checks["m_plus_2_diff"] = round(diff_m2, 4)
-        if not m2_ok:
-            iso_penalty += 10.0
+    if has_explicit_isotopes:
+        iso_checks: dict[str, Any] = {
+            "skipped": True,
+            "reason": "Explicit isotopic labels present; natural-abundance M+1/M+2 model not applied",
+        }
+    else:
+        iso_expected = expected_isotope_ratios(counts)
+        iso_checks = {"expected": iso_expected}
+        obs_m1 = ms_evidence.get("observed_m_plus_1_ratio")
+        obs_m2 = ms_evidence.get("observed_m_plus_2_ratio")
+        if obs_m1 is not None:
+            diff_m1 = abs(float(obs_m1) - iso_expected["m_plus_1_ratio"])
+            m1_ok = diff_m1 <= max(0.05, 0.35 * iso_expected["m_plus_1_ratio"])
+            iso_checks["m_plus_1_ok"] = m1_ok
+            iso_checks["m_plus_1_diff"] = round(diff_m1, 4)
+            if not m1_ok:
+                iso_penalty += 6.0
+        if obs_m2 is not None:
+            diff_m2 = abs(float(obs_m2) - iso_expected["m_plus_2_ratio"])
+            m2_ok = diff_m2 <= max(0.08, 0.35 * max(iso_expected["m_plus_2_ratio"], 0.05))
+            iso_checks["m_plus_2_ok"] = m2_ok
+            iso_checks["m_plus_2_diff"] = round(diff_m2, 4)
+            if not m2_ok:
+                iso_penalty += 10.0
 
     # Co-eluting impurity ion detection (unexplained secondary ions > 15% base peak)
     coeluting_ions = [
@@ -249,6 +277,7 @@ def score_vibrational_constraints(
     Missing or failed vibrational acquisitions remain strictly neutral.
     """
     Chem, _, _ = _require_rdkit()
+
     if ir_evidence is None:
         return {
             "status": "missing",
@@ -606,6 +635,8 @@ def verify_multimodal_candidate_pool(
 ) -> dict[str, Any]:
     """Blind multimodal verification combining 1D NMR, measured 2D planes, and MS/IR constraints."""
     Chem, _, _ = _require_rdkit()
+    from rdkit.Chem import Descriptors
+
     solvent, solvent_warnings = resolve_solvent(solvent_name)
     has_13c = bool(experimental_13c_peaks)
     has_1h = bool(experimental_1h_peaks)
@@ -671,9 +702,13 @@ def verify_multimodal_candidate_pool(
             mol_no_h = Chem.RemoveHs(parse_structure_input(raw_struct, input_format=fmt))
             mol_h = Chem.AddHs(mol_no_h)
             counts: dict[str, int] = {}
+            has_explicit_isotopes = False
             for atom in mol_h.GetAtoms():
                 sym = atom.GetSymbol()
                 counts[sym] = counts.get(sym, 0) + 1
+                if atom.GetIsotope() != 0:
+                    has_explicit_isotopes = True
+            cand_exact_mass = float(Descriptors.ExactMolWt(mol_h))
 
             sim = simulate_nmr_1d_2d(
                 raw_struct,
@@ -691,7 +726,12 @@ def verify_multimodal_candidate_pool(
                 tol_1h_ppm=tol_2d_1h_ppm,
                 tol_13c_ppm=tol_2d_13c_ppm,
             )
-            res_ms = score_hrms_constraints(counts, ms_evidence)
+            res_ms = score_hrms_constraints(
+                counts,
+                ms_evidence,
+                exact_neutral_mass=cand_exact_mass,
+                has_explicit_isotopes=has_explicit_isotopes,
+            )
             res_ir = score_vibrational_constraints(mol_no_h, ir_evidence)
             if not has_usable_nmr:
                 # Never award a synthetic NMR baseline when only failed/missing/artifact

@@ -131,20 +131,20 @@ def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_bench
     plane = nmr_sessions.register_2d_nmr_plane(
         "alice",
         nmr_sessions.NMRRegister2DPlaneRequest(
-            title="Ibuprofen 600 MHz edited HSQC",
+            title="Synthetic Ibuprofen edited HSQC",
             specimen_id=spec_id,
             aliquot_id="aliquot-1",
             experiment="HSQC",
             sign_convention="edited_ch_neg_ch2_pos",
             solvent="CDCl3",
             cross_peaks=[
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=0.921, f1_ppm=22.43, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.238, f1_ppm=127.26, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.527, f1_ppm=18.22, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.121, f1_ppm=129.53, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.466, f1_ppm=45.08, sign=1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=3.737, f1_ppm=45.08, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.860, f1_ppm=30.19, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=0.90, f1_ppm=22.4, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.22, f1_ppm=127.3, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.50, f1_ppm=18.2, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.10, f1_ppm=129.4, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.45, f1_ppm=45.0, sign=1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=3.71, f1_ppm=45.0, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.85, f1_ppm=30.2, sign=-1),
             ],
         ),
     )
@@ -192,15 +192,15 @@ def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_bench
     )
 
     h1 = [
-        nmr_sessions.NMR1HPeak(shift_ppm=7.25, multiplicity="d", integral_h=2.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=7.13, multiplicity="d", integral_h=2.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=3.73, multiplicity="q", integral_h=1.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=2.47, multiplicity="d", integral_h=2.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=1.87, multiplicity="m", integral_h=1.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=1.52, multiplicity="d", integral_h=3.0),
-        nmr_sessions.NMR1HPeak(shift_ppm=0.92, multiplicity="d", integral_h=6.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=7.22, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=7.10, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=3.71, multiplicity="q", integral_h=1.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=2.45, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=1.85, multiplicity="m", integral_h=1.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=1.50, multiplicity="d", integral_h=3.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=0.90, multiplicity="d", integral_h=6.0),
     ]
-    c13 = [180.83, 140.89, 136.97, 129.42, 127.30, 45.04, 30.21, 22.42, 18.11]
+    c13 = [180.8, 140.9, 137.0, 129.4, 127.3, 45.0, 30.2, 22.4, 18.2]
     cands = [
         nmr_sessions.NMRCandidateInput(label="ibuprofen", structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1"),
         nmr_sessions.NMRCandidateInput(label="ester_isomer", structure="CCOC(=O)Cc1ccc(C(C)C)cc1"),
@@ -532,3 +532,52 @@ def test_2d_axis_validation_and_multimodal_solvent_mismatch(tmp_path, monkeypatc
                 ],
             ),
         )
+
+
+def test_hrms_supports_selenium_and_explicit_isotope_labels():
+    # 1. Selenium-containing candidate (permitted by constitutional gate G09) must score cleanly
+    res_se = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 2.0, "multiplicity": "s", "integral_h": 6.0}],
+        experimental_13c_peaks=[5.0],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 110.97075,
+            "adduct": "[M+H]+",
+            "mass_tolerance_ppm": 10.0,
+        },
+        candidates=[
+            {"label": "dimethyl_selenide", "structure": "C[Se]C"},
+            {"label": "dimethyl_sulfide", "structure": "CSC"},
+        ],
+    )
+    by_label = {r["label"]: r for r in res_se["leaderboard"]}
+    assert by_label["dimethyl_selenide"]["evidence_ms"]["mass_match"] is True
+    assert by_label["dimethyl_selenide"]["evidence_ms"]["score_delta"] > 0.0
+    assert by_label["dimethyl_sulfide"]["evidence_ms"]["mass_match"] is False
+
+    # 2. Explicitly isotope-labeled candidate ([13CH3]CO) preserves its +1.00335 Da mass
+    res_iso = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 18.4],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 48.0525,
+            "adduct": "[M+H]+",
+            "mass_tolerance_ppm": 10.0,
+            "observed_m_plus_1_ratio": 0.02,
+        },
+        candidates=[
+            {"label": "labeled_ethanol", "structure": "[13CH3]CO"},
+            {"label": "unlabeled_ethanol", "structure": "CCO"},
+        ],
+    )
+    iso_by_label = {r["label"]: r for r in res_iso["leaderboard"]}
+    assert iso_by_label["labeled_ethanol"]["evidence_ms"]["mass_match"] is True
+    assert iso_by_label["labeled_ethanol"]["evidence_ms"]["isotope_checks"]["skipped"] is True
+    assert iso_by_label["unlabeled_ethanol"]["evidence_ms"]["mass_match"] is False
+    assert res_iso["leaderboard"][0]["label"] == "labeled_ethanol"

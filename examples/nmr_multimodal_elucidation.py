@@ -1,10 +1,9 @@
 """Executable local multimodal NMR + 2D edited HSQC + HRMS + FTIR client workflow (#145).
 
-Reopens digest-verified 1D NMR, measured 600 MHz Ibuprofen 2D edited HSQC
-cross-peaks (from measure#285), specimen-linked HRMS ([M-H]- exact mass and
-M+1 isotope ratio), and FTIR functional-group bands behind a single candidate
-ranking, verifying strict specimen_id linkage and exporting an offline HTML
-multimodal report.
+Uses synthetic textbook-shift 1D NMR, synthetic 2D edited HSQC cross-peaks,
+specimen-linked HRMS ([M-H]- exact mass and M+1 isotope ratio), and FTIR
+functional-group bands behind a single candidate ranking, verifying strict
+specimen_id linkage and exporting an offline HTML multimodal report.
 """
 
 from __future__ import annotations
@@ -24,29 +23,29 @@ def main() -> None:
     owner = "local"
     specimen_id = "spec-ibuprofen-lot-2026"
 
-    # 1. Register measured 600 MHz Ibuprofen edited HSQC plane (CH/CH3 negative, CH2 positive)
+    # 1. Register synthetic Ibuprofen edited HSQC plane (CH/CH3 negative, CH2 positive)
     plane = nmr_sessions.register_2d_nmr_plane(
         owner,
         nmr_sessions.NMRRegister2DPlaneRequest(
-            title="Ibuprofen 600 MHz Bruker hsqcedetgpsisp2.3 (CDCl3)",
+            title="Synthetic Ibuprofen Edited HSQC (CDCl3)",
             specimen_id=specimen_id,
             aliquot_id="aliquot-nmr-01",
-            material_label="Ibuprofen Reference",
+            material_label="Ibuprofen Synthetic Example",
             experiment="HSQC",
             f2_nucleus="1H",
             f1_nucleus="13C",
             sign_convention="edited_ch_neg_ch2_pos",
             solvent="CDCl3",
-            f2_freq_mhz=600.13,
-            f1_freq_mhz=150.903,
+            f2_freq_mhz=600.0,
+            f1_freq_mhz=150.9,
             cross_peaks=[
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=0.921, f1_ppm=22.43, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.238, f1_ppm=127.26, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.527, f1_ppm=18.22, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.121, f1_ppm=129.53, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.466, f1_ppm=45.08, sign=1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=3.737, f1_ppm=45.08, sign=-1),
-                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.860, f1_ppm=30.19, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=0.90, f1_ppm=22.4, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.22, f1_ppm=127.3, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.50, f1_ppm=18.2, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.10, f1_ppm=129.4, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.45, f1_ppm=45.0, sign=1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=3.71, f1_ppm=45.0, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.85, f1_ppm=30.2, sign=-1),
             ],
         ),
     )
@@ -93,24 +92,24 @@ def main() -> None:
             formula=None,  # Let HRMS + 1D + 2D + IR resolve formula and structure jointly!
             solvent="CDCl3",
             experimental_1h_peaks=[
-                nmr_sessions.NMR1HPeak(shift_ppm=7.25, multiplicity="d", integral_h=2.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=7.13, multiplicity="d", integral_h=2.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=3.73, multiplicity="q", integral_h=1.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=2.47, multiplicity="d", integral_h=2.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=1.87, multiplicity="m", integral_h=1.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=1.52, multiplicity="d", integral_h=3.0),
-                nmr_sessions.NMR1HPeak(shift_ppm=0.92, multiplicity="d", integral_h=6.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.22, multiplicity="d", integral_h=2.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=7.10, multiplicity="d", integral_h=2.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=3.71, multiplicity="q", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=2.45, multiplicity="d", integral_h=2.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=1.85, multiplicity="m", integral_h=1.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=1.50, multiplicity="d", integral_h=3.0),
+                nmr_sessions.NMR1HPeak(shift_ppm=0.90, multiplicity="d", integral_h=6.0),
             ],
             experimental_13c_peaks=[
-                180.83,
-                140.89,
-                136.97,
-                129.42,
-                127.30,
-                45.04,
-                30.21,
-                22.42,
-                18.11,
+                180.8,
+                140.9,
+                137.0,
+                129.4,
+                127.3,
+                45.0,
+                30.2,
+                22.4,
+                18.2,
             ],
             plane_2d_ids=[plane["plane_id"]],
             ms_evidence_id=ms_ev["evidence_id"],
