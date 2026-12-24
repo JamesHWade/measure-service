@@ -1,0 +1,269 @@
+"""Tests for measured 2D NMR planes, specimen-linked MS/IR constraints, linkage controls, and frozen benchmark (#145)."""
+
+from __future__ import annotations
+
+import pytest
+
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports
+from measure_methods.nmr.multimodal import (
+    exact_monoisotopic_mass,
+    expected_isotope_ratios,
+    score_hrms_constraints,
+    wilson_interval,
+)
+from measure_service import nmr_report, nmr_sessions
+from measure_service.storage import connect
+
+
+def test_multimodal_module_is_blind_audit_clean_and_exact_mass_wilson_math():
+    assert audit_no_network_or_db_imports() == []
+
+    # Ibuprofen C13H18O2 exact neutral monoisotopic mass = 206.13068 Da
+    m_ibu = exact_monoisotopic_mass({"C": 13, "H": 18, "O": 2})
+    assert abs(m_ibu - 206.13068) < 1e-4
+    iso = expected_isotope_ratios({"C": 13, "H": 18, "O": 2})
+    assert 0.13 < iso["m_plus_1_ratio"] < 0.16
+
+    # Missing or failed MS stays strictly neutral (never penalized as zero or contradiction)
+    for status in ("missing", "failed"):
+        neutral = score_hrms_constraints({"C": 13, "H": 18, "O": 2}, {"status": status})
+        assert neutral["applied"] is False
+        assert neutral["score_delta"] == 0.0
+        assert neutral["consistent"] is None
+
+    # Exact-mass match within 10 ppm succeeds; wrong formula fails
+    ok = score_hrms_constraints(
+        {"C": 13, "H": 18, "O": 2},
+        {
+            "status": "acquired",
+            "observed_mz": 205.1234,
+            "adduct": "[M-H]-",
+            "mass_tolerance_ppm": 10.0,
+        },
+    )
+    assert ok["mass_match"] is True and ok["score_delta"] > 0.0
+    bad = score_hrms_constraints(
+        {"C": 12, "H": 16, "O": 1},
+        {
+            "status": "acquired",
+            "observed_mz": 205.1234,
+            "adduct": "[M-H]-",
+            "mass_tolerance_ppm": 10.0,
+        },
+    )
+    assert bad["mass_match"] is False and bad["score_delta"] < -15.0
+
+    lo, hi = wilson_interval(4, 4)
+    assert 0.50 < lo < 0.60 and hi == 1.0
+
+
+def test_strict_specimen_linkage_rejects_same_material_label_and_cross_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+
+    # Two distinct specimens carrying the EXACT SAME material_label must NEVER auto-pair
+    plane_a = nmr_sessions.register_2d_nmr_plane(
+        "alice",
+        nmr_sessions.NMRRegister2DPlaneRequest(
+            title="HSQC spec A",
+            specimen_id="spec-A",
+            material_label="Ibuprofen",
+            experiment="HSQC",
+            sign_convention="edited_ch_neg_ch2_pos",
+            solvent="CDCl3",
+            cross_peaks=[nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.466, f1_ppm=45.08, sign=1)],
+        ),
+    )
+    ms_b = nmr_sessions.register_modality_evidence(
+        "alice",
+        nmr_sessions.NMRRegisterModalityEvidenceRequest(
+            specimen_id="spec-B",
+            material_label="Ibuprofen",  # Identical material_label, DIFFERENT specimen_id!
+            modality="ms_hrms",
+            status="acquired",
+            observed_mz=205.1234,
+            adduct="[M-H]-",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+        nmr_sessions.verify_and_record_nmr_multimodal(
+            "alice",
+            nmr_sessions.NMRVerifyMultimodalRequest(
+                specimen_id="spec-A",
+                solvent="CDCl3",
+                plane_2d_ids=[plane_a["plane_id"]],
+                ms_evidence_id=ms_b["evidence_id"],
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1")],
+            ),
+        )
+
+    # Cross-owner plane link must be rejected as not found
+    with pytest.raises(ValueError, match="not found"):
+        nmr_sessions.verify_and_record_nmr_multimodal(
+            "bob",
+            nmr_sessions.NMRVerifyMultimodalRequest(
+                specimen_id="spec-A",
+                solvent="CDCl3",
+                plane_2d_ids=[plane_a["plane_id"]],
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1")],
+            ),
+        )
+
+
+@pytest.mark.nmr_backend
+def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_benchmark(
+    tmp_path, monkeypatch
+):
+    try:
+        __import__("rdkit")
+        __import__("scipy")
+    except ImportError:
+        pytest.skip("optional measure_methods.nmr dependencies not installed")
+
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+    spec_id = "spec-ibu-test"
+
+    plane = nmr_sessions.register_2d_nmr_plane(
+        "alice",
+        nmr_sessions.NMRRegister2DPlaneRequest(
+            title="Ibuprofen 600 MHz edited HSQC",
+            specimen_id=spec_id,
+            aliquot_id="aliquot-1",
+            experiment="HSQC",
+            sign_convention="edited_ch_neg_ch2_pos",
+            solvent="CDCl3",
+            cross_peaks=[
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=0.921, f1_ppm=22.43, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.238, f1_ppm=127.26, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.527, f1_ppm=18.22, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=7.121, f1_ppm=129.53, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.466, f1_ppm=45.08, sign=1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=3.737, f1_ppm=45.08, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.860, f1_ppm=30.19, sign=-1),
+            ],
+        ),
+    )
+    ms_ok = nmr_sessions.register_modality_evidence(
+        "alice",
+        nmr_sessions.NMRRegisterModalityEvidenceRequest(
+            specimen_id=spec_id,
+            aliquot_id="aliquot-2",
+            modality="ms_hrms",
+            status="acquired",
+            observed_mz=205.1234,
+            adduct="[M-H]-",
+            observed_m_plus_1_ratio=0.143,
+        ),
+    )
+    ir_ok = nmr_sessions.register_modality_evidence(
+        "alice",
+        nmr_sessions.NMRRegisterModalityEvidenceRequest(
+            specimen_id=spec_id,
+            aliquot_id="aliquot-3",
+            modality="ftir",
+            status="acquired",
+            bands=[
+                nmr_sessions.IRBandInput(wavenumber_cm1=1720.0, intensity="strong"),
+                nmr_sessions.IRBandInput(wavenumber_cm1=3180.0, intensity="broad"),
+            ],
+            confirmed_absent_groups=["ester_co_single", "nitrile_or_alkyne"],
+        ),
+    )
+    ms_failed = nmr_sessions.register_modality_evidence(
+        "alice",
+        nmr_sessions.NMRRegisterModalityEvidenceRequest(
+            specimen_id=spec_id,
+            modality="ms_hrms",
+            status="failed",
+        ),
+    )
+    ir_missing = nmr_sessions.register_modality_evidence(
+        "alice",
+        nmr_sessions.NMRRegisterModalityEvidenceRequest(
+            specimen_id=spec_id,
+            modality="ftir",
+            status="missing",
+        ),
+    )
+
+    h1 = [
+        nmr_sessions.NMR1HPeak(shift_ppm=7.25, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=7.13, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=3.73, multiplicity="q", integral_h=1.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=2.47, multiplicity="d", integral_h=2.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=1.87, multiplicity="m", integral_h=1.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=1.52, multiplicity="d", integral_h=3.0),
+        nmr_sessions.NMR1HPeak(shift_ppm=0.92, multiplicity="d", integral_h=6.0),
+    ]
+    c13 = [180.83, 140.89, 136.97, 129.42, 127.30, 45.04, 30.21, 22.42, 18.11]
+    cands = [
+        nmr_sessions.NMRCandidateInput(label="ibuprofen", structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1"),
+        nmr_sessions.NMRCandidateInput(label="ester_isomer", structure="CCOC(=O)Cc1ccc(C(C)C)cc1"),
+        nmr_sessions.NMRCandidateInput(label="wrong_formula", structure="CC(C)Cc1ccc(C(=O)C)cc1"),
+    ]
+
+    # Full multimodal run ranks Ibuprofen #1 and penalizes wrong formula (MS) and ester (IR)
+    res_full = nmr_sessions.verify_and_record_nmr_multimodal(
+        "alice",
+        nmr_sessions.NMRVerifyMultimodalRequest(
+            specimen_id=spec_id,
+            solvent="CDCl3",
+            experimental_1h_peaks=h1,
+            experimental_13c_peaks=c13,
+            plane_2d_ids=[plane["plane_id"]],
+            ms_evidence_id=ms_ok["evidence_id"],
+            ir_evidence_id=ir_ok["evidence_id"],
+            candidates=cands,
+        ),
+    )
+    lb = res_full["result"]["leaderboard"]
+    assert lb[0]["label"] == "ibuprofen"
+    assert lb[0]["evidence_ms"]["consistent"] is True
+    assert lb[0]["evidence_ir"]["consistent"] is True
+    assert lb[0]["evidence_2d"]["applied"] is True
+    wrong_f = [r for r in lb if r["label"] == "wrong_formula"][0]
+    assert wrong_f["evidence_ms"]["mass_match"] is False
+
+    # Failed MS + missing IR must remain strictly neutral (score_delta == 0.0)
+    res_neutral = nmr_sessions.verify_and_record_nmr_multimodal(
+        "alice",
+        nmr_sessions.NMRVerifyMultimodalRequest(
+            specimen_id=spec_id,
+            solvent="CDCl3",
+            experimental_1h_peaks=h1,
+            experimental_13c_peaks=c13,
+            ms_evidence_id=ms_failed["evidence_id"],
+            ir_evidence_id=ir_missing["evidence_id"],
+            candidates=cands,
+        ),
+    )
+    for row in res_neutral["result"]["leaderboard"]:
+        assert row["evidence_ms"]["score_delta"] == 0.0
+        assert row["evidence_ms"]["status"] == "failed"
+        assert row["evidence_ir"]["score_delta"] == 0.0
+        assert row["evidence_ir"]["status"] == "missing"
+
+    # Offline HTML report renders 2D SVG map and MS/IR evidence table
+    html_out = nmr_report.render_nmr_report_html(res_full)
+    assert "Multimodal 2D NMR, MS/HRMS, and Vibrational Evidence" in html_out
+    assert "Measured 2D HSQC Verification" in html_out
+    assert "http://" not in html_out and "https://" not in html_out
+
+    # Frozen blind multimodal benchmark reproduces cleanly with zero negative-control false assignments
+    import sys
+    from pathlib import Path
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import evaluate_nmr_multimodal
+
+    bench = evaluate_nmr_multimodal.run_frozen_benchmark()
+    assert bench["nmr_1d_2d_ms_ir"]["top1_correct"] == bench["nmr_1d_2d_ms_ir"]["n_cases"]
+    assert bench["negative_controls"]["false_assignments"] == 0
+    assert (
+        bench["nmr_1d_2d_ms_ir"]["mean_top1_posterior"]
+        >= bench["nmr_1d_only"]["mean_top1_posterior"]
+    )

@@ -1,10 +1,10 @@
-"""Versioned SQLite schema for persisted NMR structure verification and owned 1D spectra."""
+"""Versioned SQLite schema for persisted NMR verification, owned 1D/2D spectra, and multimodal constraints."""
 
 from __future__ import annotations
 
 import sqlite3
 
-NMR_SCHEMA_VERSION = 2
+NMR_SCHEMA_VERSION = 3
 
 
 _DDL_STATEMENTS: tuple[str, ...] = (
@@ -121,6 +121,68 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     """
     CREATE INDEX IF NOT EXISTS nmr_window_inspections_spectrum_order
       ON nmr_window_inspections(owner, spectrum_id, created_at, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS nmr_2d_planes (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      specimen_id TEXT NOT NULL,
+      aliquot_id TEXT,
+      material_label TEXT,
+      title TEXT NOT NULL,
+      experiment TEXT NOT NULL,
+      f2_nucleus TEXT NOT NULL,
+      f1_nucleus TEXT NOT NULL,
+      sign_convention TEXT NOT NULL,
+      solvent TEXT NOT NULL,
+      status TEXT NOT NULL,
+      source_sha256 TEXT NOT NULL,
+      plane_sha256 TEXT NOT NULL,
+      parser_declaration TEXT,
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS nmr_2d_planes_owner_specimen
+      ON nmr_2d_planes(owner, specimen_id, created_at, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS nmr_modality_evidence (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      specimen_id TEXT NOT NULL,
+      aliquot_id TEXT,
+      material_label TEXT,
+      modality TEXT NOT NULL,
+      status TEXT NOT NULL,
+      source_sha256 TEXT NOT NULL,
+      evidence_sha256 TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS nmr_modality_evidence_owner_specimen
+      ON nmr_modality_evidence(owner, specimen_id, modality, created_at, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS nmr_multimodal_evaluations (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      specimen_id TEXT,
+      request_sha256 TEXT NOT NULL,
+      response_sha256 TEXT NOT NULL,
+      confidence_tier TEXT NOT NULL,
+      abstain INTEGER NOT NULL CHECK(abstain IN (0, 1)),
+      result_payload TEXT NOT NULL,
+      provenance_payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS nmr_multimodal_evaluations_owner_order
+      ON nmr_multimodal_evaluations(owner, created_at, id)
     """,
 )
 

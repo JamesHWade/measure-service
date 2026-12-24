@@ -1,0 +1,780 @@
+"""Measured 2D NMR verification, specimen-linked HRMS/IR constraint gates, and Wilson intervals (#145).
+
+Pure-Python + optional RDKit numerical module inside ``measure_methods.nmr``.
+Zero MCP, SQLite, network, or HTTP imports so the blind-isolation AST audit
+remains strictly clean.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .forward import simulate_nmr_1d_2d
+from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
+from .scoring import (
+    _candidate_score,
+    align_1h_hungarian,
+    align_13c_hungarian,
+    compute_open_world_confidence,
+)
+from .solvents import resolve_solvent
+from .stoichiometry import summarize_stoichiometry
+
+# Exact IUPAC monoisotopic atomic masses (Da) for common organic / main-group elements
+MONOISOTOPIC_MASS: dict[str, float] = {
+    "H": 1.00782503223,
+    "D": 2.01410177812,
+    "B": 11.00930536,
+    "C": 12.0,
+    "N": 14.00307400443,
+    "O": 15.99491461957,
+    "F": 18.99840316273,
+    "Na": 22.9897692820,
+    "Si": 27.97692653465,
+    "P": 30.97376199842,
+    "S": 31.9720711744,
+    "Cl": 34.968852682,
+    "K": 38.9637064864,
+    "Br": 78.9183376,
+    "I": 126.9044719,
+}
+
+PROTON_MASS = 1.007276466621
+ELECTRON_MASS = 0.000548579909
+
+ADDUCT_MASS_DELTA: dict[str, tuple[float, int]] = {
+    "[M+H]+": (+PROTON_MASS, +1),
+    "[M-H]-": (-PROTON_MASS, -1),
+    "[M+Na]+": (MONOISOTOPIC_MASS["Na"] - ELECTRON_MASS, +1),
+    "[M+K]+": (MONOISOTOPIC_MASS["K"] - ELECTRON_MASS, +1),
+    "[M+NH4]+": (MONOISOTOPIC_MASS["N"] + 4.0 * MONOISOTOPIC_MASS["H"] - ELECTRON_MASS, +1),
+    "[M]+": (-ELECTRON_MASS, +1),
+    "[M]-": (+ELECTRON_MASS, -1),
+}
+
+# Diagnostic FTIR / Raman functional-group band definitions (wavenumber in cm^-1)
+IR_BAND_RULES: tuple[dict[str, Any], ...] = (
+    {
+        "group_id": "carbonyl_co",
+        "label": "Carbonyl C=O stretch",
+        "range_cm1": (1640.0, 1830.0),
+        "smarts": "[CX3]=[OX1]",
+        "strong_expected": True,
+    },
+    {
+        "group_id": "hydroxyl_or_nh",
+        "label": "O-H / N-H stretch",
+        "range_cm1": (3150.0, 3660.0),
+        "smarts": "[OX2H1,NX3H1,NX3H2]",
+        "strong_expected": False,
+    },
+    {
+        "group_id": "carboxylic_acid_oh",
+        "label": "Broad carboxylic acid O-H stretch",
+        "range_cm1": (2500.0, 3300.0),
+        "smarts": "[CX3](=O)[OX2H1]",
+        "strong_expected": False,
+    },
+    {
+        "group_id": "nitrile_or_alkyne",
+        "label": "Nitrile C#N / alkyne C#C triple-bond stretch",
+        "range_cm1": (2100.0, 2290.0),
+        "smarts": "[CX2]#[NX1,CX2]",
+        "strong_expected": False,
+    },
+    {
+        "group_id": "nitro_no2",
+        "label": "Nitro NO2 asymmetric stretch",
+        "range_cm1": (1500.0, 1575.0),
+        "smarts": "[$([NX3](=O)=O),$([NX3+](=O)[O-])]",
+        "strong_expected": True,
+    },
+    {
+        "group_id": "ester_co_single",
+        "label": "Ester / acyl C-O stretch",
+        "range_cm1": (1150.0, 1300.0),
+        "smarts": "[CX3](=O)[OX2][#6]",
+        "strong_expected": True,
+    },
+)
+
+
+def wilson_interval(
+    successes: int, total: int, z: float = 1.959963984540054
+) -> tuple[float, float]:
+    """Compute the Wilson 95% binomial confidence interval for k/n."""
+    if total <= 0:
+        return (0.0, 1.0)
+    p = successes / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)) / denom
+    return (round(max(0.0, center - half), 4), round(min(1.0, center + half), 4))
+
+
+def exact_monoisotopic_mass(counts: dict[str, int]) -> float:
+    """Compute exact neutral monoisotopic molecular mass (Da) from element counts."""
+    total = 0.0
+    for el, n in counts.items():
+        if el not in MONOISOTOPIC_MASS:
+            raise ValueError(f"Monoisotopic mass unavailable for element {el!r}")
+        total += float(n) * MONOISOTOPIC_MASS[el]
+    return total
+
+
+def expected_isotope_ratios(counts: dict[str, int]) -> dict[str, float]:
+    """Approximate monoisotopic M+1/M and M+2/M intensity ratios from natural abundances."""
+    n_c = counts.get("C", 0)
+    n_h = counts.get("H", 0)
+    n_n = counts.get("N", 0)
+    n_o = counts.get("O", 0)
+    n_s = counts.get("S", 0)
+    n_cl = counts.get("Cl", 0)
+    n_br = counts.get("Br", 0)
+    # Natural abundance ratios relative to monoisotopic peak M
+    m1 = 0.010816 * n_c + 0.000115 * n_h + 0.00369 * n_n + 0.00038 * n_o + 0.0079 * n_s
+    m2 = (
+        0.0000585 * n_c * max(0, n_c - 1)
+        + 0.00205 * n_o
+        + 0.0443 * n_s
+        + 0.3198 * n_cl
+        + 0.9728 * n_br
+    )
+    return {"m_plus_1_ratio": round(m1, 4), "m_plus_2_ratio": round(m2, 4)}
+
+
+def score_hrms_constraints(
+    counts: dict[str, int],
+    ms_evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Evaluate exact-mass adduct match, isotope ratios, and co-eluting impurity flags.
+
+    Missing or failed MS acquisitions remain strictly neutral (never treated as
+    zero score or contradictory measured evidence).
+    """
+    if ms_evidence is None:
+        return {
+            "status": "missing",
+            "applied": False,
+            "score_delta": 0.0,
+            "consistent": None,
+            "message": "No linked MS acquisition supplied (neutral; not treated as contradiction)",
+        }
+    status = str(ms_evidence.get("status", "acquired")).lower()
+    if status != "acquired":
+        return {
+            "status": status,
+            "applied": False,
+            "score_delta": 0.0,
+            "consistent": None,
+            "message": f"Linked MS acquisition status is {status!r} (neutral; never penalized)",
+        }
+
+    obs_mz = float(ms_evidence["observed_mz"])
+    adduct = str(ms_evidence.get("adduct", "[M+H]+"))
+    tol_ppm = float(ms_evidence.get("mass_tolerance_ppm", 10.0))
+    if adduct not in ADDUCT_MASS_DELTA:
+        raise ValueError(
+            f"Unsupported MS adduct {adduct!r}; choose from {sorted(ADDUCT_MASS_DELTA)}"
+        )
+
+    neutral_mass = exact_monoisotopic_mass(counts)
+    delta_mass, _ = ADDUCT_MASS_DELTA[adduct]
+    theo_mz = neutral_mass + delta_mass
+    err_da = obs_mz - theo_mz
+    err_ppm = (err_da / max(theo_mz, 1e-6)) * 1e6
+    mass_ok = abs(err_ppm) <= tol_ppm
+
+    iso_expected = expected_isotope_ratios(counts)
+    iso_checks: dict[str, Any] = {"expected": iso_expected}
+    iso_penalty = 0.0
+    obs_m1 = ms_evidence.get("observed_m_plus_1_ratio")
+    obs_m2 = ms_evidence.get("observed_m_plus_2_ratio")
+    if obs_m1 is not None:
+        diff_m1 = abs(float(obs_m1) - iso_expected["m_plus_1_ratio"])
+        m1_ok = diff_m1 <= max(0.05, 0.35 * iso_expected["m_plus_1_ratio"])
+        iso_checks["m_plus_1_ok"] = m1_ok
+        iso_checks["m_plus_1_diff"] = round(diff_m1, 4)
+        if not m1_ok:
+            iso_penalty += 6.0
+    if obs_m2 is not None:
+        diff_m2 = abs(float(obs_m2) - iso_expected["m_plus_2_ratio"])
+        m2_ok = diff_m2 <= max(0.08, 0.35 * max(iso_expected["m_plus_2_ratio"], 0.05))
+        iso_checks["m_plus_2_ok"] = m2_ok
+        iso_checks["m_plus_2_diff"] = round(diff_m2, 4)
+        if not m2_ok:
+            iso_penalty += 10.0
+
+    # Co-eluting impurity ion detection (unexplained secondary ions > 15% base peak)
+    coeluting_ions = [
+        ion
+        for ion in ms_evidence.get("coeluting_ions", [])
+        if float(ion.get("rel_intensity", 0.0)) >= 0.15
+    ]
+    coeluting_warning = len(coeluting_ions) > 0
+
+    if mass_ok:
+        score_delta = 5.0 - iso_penalty
+    else:
+        # Exact mass discrepancy beyond tolerance strongly disfavors candidate formula
+        score_delta = -min(35.0, 15.0 + 0.5 * abs(err_ppm)) - iso_penalty
+
+    return {
+        "status": "acquired",
+        "applied": True,
+        "adduct": adduct,
+        "observed_mz": round(obs_mz, 5),
+        "theoretical_mz": round(theo_mz, 5),
+        "mass_error_da": round(err_da, 6),
+        "mass_error_ppm": round(err_ppm, 3),
+        "tolerance_ppm": tol_ppm,
+        "mass_match": mass_ok,
+        "isotope_checks": iso_checks,
+        "coeluting_impurity_warning": coeluting_warning,
+        "coeluting_ions": coeluting_ions,
+        "consistent": bool(mass_ok and iso_penalty == 0.0),
+        "score_delta": round(score_delta, 4),
+    }
+
+
+def score_vibrational_constraints(
+    mol: Any,
+    ir_evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Evaluate FTIR/Raman functional-group consistency gates on an RDKit Mol.
+
+    Missing or failed vibrational acquisitions remain strictly neutral.
+    """
+    Chem, _, _ = _require_rdkit()
+    if ir_evidence is None:
+        return {
+            "status": "missing",
+            "applied": False,
+            "score_delta": 0.0,
+            "consistent": None,
+            "checks": [],
+            "message": "No linked FTIR/Raman acquisition supplied (neutral; not treated as absence)",
+        }
+    status = str(ir_evidence.get("status", "acquired")).lower()
+    if status != "acquired":
+        return {
+            "status": status,
+            "applied": False,
+            "score_delta": 0.0,
+            "consistent": None,
+            "checks": [],
+            "message": f"Linked vibrational acquisition status is {status!r} (neutral; never treated as measured absence)",
+        }
+
+    obs_bands = list(ir_evidence.get("bands", []))
+    band_wavenumbers = [float(b["wavenumber_cm1"]) for b in obs_bands]
+    explicit_absent = set(ir_evidence.get("confirmed_absent_groups", []))
+    spectral_min = float(ir_evidence.get("range_min_cm1", 400.0))
+    spectral_max = float(ir_evidence.get("range_max_cm1", 4000.0))
+
+    checks: list[dict[str, Any]] = []
+    score_delta = 0.0
+    all_ok = True
+
+    for rule in IR_BAND_RULES:
+        lo_cm, hi_cm = rule["range_cm1"]
+        # Skip bands outside the acquired spectrometer scan window!
+        if lo_cm < spectral_min or hi_cm > spectral_max:
+            continue
+        pat = Chem.MolFromSmarts(rule["smarts"])
+        has_group = bool(pat is not None and mol.HasSubstructMatch(pat))
+        matched_bands = [w for w in band_wavenumbers if lo_cm <= w <= hi_cm]
+        observed_present = len(matched_bands) > 0
+        confirmed_absent = rule["group_id"] in explicit_absent or (
+            not observed_present and rule["strong_expected"]
+        )
+
+        if has_group and observed_present:
+            verdict = "supported"
+            score_delta += 3.0
+        elif has_group and confirmed_absent:
+            verdict = "contradicted_missing_band"
+            score_delta -= 18.0
+            all_ok = False
+        elif (
+            (not has_group)
+            and observed_present
+            and rule["group_id"]
+            in {
+                "carbonyl_co",
+                "nitrile_or_alkyne",
+                "nitro_no2",
+                "hydroxyl_or_nh",
+            }
+        ):
+            verdict = "contradicted_unexpected_band"
+            score_delta -= 16.0
+            all_ok = False
+        else:
+            verdict = "neutral"
+
+        checks.append(
+            {
+                "group_id": rule["group_id"],
+                "label": rule["label"],
+                "candidate_has_group": has_group,
+                "observed_bands_cm1": [round(w, 1) for w in matched_bands],
+                "verdict": verdict,
+            }
+        )
+
+    return {
+        "status": "acquired",
+        "applied": True,
+        "modality": str(ir_evidence.get("modality", "ftir")),
+        "consistent": all_ok,
+        "score_delta": round(max(-35.0, min(15.0, score_delta)), 4),
+        "checks": checks,
+    }
+
+
+def _normalize_edited_hsqc_sign(raw_sign: int | None, sign_convention: str) -> int | None:
+    """Normalize observed 2D edited-HSQC peak sign to canonical (+1 = CH/CH3, -1 = CH2)."""
+    if raw_sign is None:
+        return None
+    s = 1 if int(raw_sign) > 0 else (-1 if int(raw_sign) < 0 else 0)
+    if s == 0:
+        return None
+    if sign_convention == "edited_ch_pos_ch2_neg":
+        return s
+    if sign_convention == "edited_ch_neg_ch2_pos":
+        return -s
+    return None
+
+
+def score_measured_2d_planes(
+    predicted_2d: dict[str, list[dict[str, Any]]],
+    measured_planes: list[dict[str, Any]],
+    *,
+    tol_1h_ppm: float = 0.35,
+    tol_13c_ppm: float = 4.5,
+) -> dict[str, Any]:
+    """Score measured 2D NMR cross-peaks (COSY, edited HSQC, HMBC, NOESY) against predictions."""
+    if not measured_planes:
+        return {
+            "applied": False,
+            "n_planes": 0,
+            "score_delta": 0.0,
+            "planes": [],
+        }
+
+    plane_reports: list[dict[str, Any]] = []
+    total_delta = 0.0
+    n_active = 0
+
+    for plane in measured_planes:
+        status = str(plane.get("status", "acquired")).lower()
+        exp_raw = str(plane.get("experiment", "HSQC")).upper()
+        exp_key = exp_raw.lower()
+        if status != "acquired":
+            plane_reports.append(
+                {
+                    "plane_id": plane.get("plane_id"),
+                    "experiment": exp_raw,
+                    "status": status,
+                    "applied": False,
+                    "score_delta": 0.0,
+                    "message": f"2D plane status is {status!r} (neutral; never penalized)",
+                }
+            )
+            continue
+
+        obs_peaks = [
+            pk for pk in plane.get("cross_peaks", []) if not pk.get("flag_t1_noise", False)
+        ]
+        if not obs_peaks or exp_key not in predicted_2d:
+            plane_reports.append(
+                {
+                    "plane_id": plane.get("plane_id"),
+                    "experiment": exp_raw,
+                    "status": "acquired",
+                    "applied": False,
+                    "score_delta": 0.0,
+                    "message": "No non-artifact observed 2D cross-peaks in plane",
+                }
+            )
+            continue
+
+        n_active += 1
+        preds = predicted_2d[exp_key]
+        is_homonuclear = exp_key in {"cosy", "noesy"}
+        f1_key = "f1_1h_ppm" if is_homonuclear else "f1_13c_ppm"
+        t_f1 = tol_1h_ppm if is_homonuclear else tol_13c_ppm
+        sign_conv = str(plane.get("sign_convention", "unsigned"))
+
+        matched_obs = 0
+        sign_matches = 0
+        sign_mismatches = 0
+        matched_pred_indices: set[int] = set()
+        peak_details: list[dict[str, Any]] = []
+
+        for pk in obs_peaks:
+            of2 = float(pk["f2_ppm"])
+            of1 = float(pk["f1_ppm"])
+            obs_norm_sign = (
+                _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv)
+                if exp_key == "hsqc"
+                else None
+            )
+            best_idx = None
+            best_dist = math.inf
+            best_sign_ok: bool | None = None
+
+            for p_idx, pred in enumerate(preds):
+                pf2 = float(pred["f2_1h_ppm"])
+                pf1 = float(pred[f1_key])
+                d_direct = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
+                d_swap = (
+                    math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
+                    if is_homonuclear
+                    else math.inf
+                )
+                d_norm = min(d_direct, d_swap)
+                if d_norm <= 1.45:
+                    p_sign = pred.get("phase") if exp_key == "hsqc" else None
+                    sign_ok = (
+                        (obs_norm_sign == p_sign)
+                        if (obs_norm_sign is not None and p_sign is not None)
+                        else None
+                    )
+                    # Prefer sign-consistent HSQC match when distances are close
+                    rank_dist = d_norm + (0.9 if sign_ok is False else 0.0)
+                    if rank_dist < best_dist:
+                        best_dist = rank_dist
+                        best_idx = p_idx
+                        best_sign_ok = sign_ok
+
+            if best_idx is not None:
+                matched_obs += 1
+                matched_pred_indices.add(best_idx)
+                if best_sign_ok is True:
+                    sign_matches += 1
+                elif best_sign_ok is False:
+                    sign_mismatches += 1
+                pred_hit = preds[best_idx]
+                peak_details.append(
+                    {
+                        "obs_f2_ppm": round(of2, 4),
+                        "obs_f1_ppm": round(of1, 3),
+                        "obs_sign": pk.get("sign"),
+                        "matched": True,
+                        "pred_f2_ppm": pred_hit["f2_1h_ppm"],
+                        "pred_f1_ppm": pred_hit[f1_key],
+                        "pred_phase": pred_hit.get("phase"),
+                        "sign_consistent": best_sign_ok,
+                        "normalized_distance": round(best_dist, 3),
+                    }
+                )
+            else:
+                peak_details.append(
+                    {
+                        "obs_f2_ppm": round(of2, 4),
+                        "obs_f1_ppm": round(of1, 3),
+                        "obs_sign": pk.get("sign"),
+                        "matched": False,
+                        "pred_f2_ppm": None,
+                        "pred_f1_ppm": None,
+                        "pred_phase": None,
+                        "sign_consistent": None,
+                        "normalized_distance": None,
+                    }
+                )
+
+        obs_recall = matched_obs / len(obs_peaks)
+        pred_coverage = len(matched_pred_indices) / max(1, len(preds))
+
+        # Edited-HSQC CH2 versus CH/CH3 count reconciliation: penalize candidates
+        # whose multiplicity-edited CH2 / CH+CH3 group counts conflict with the
+        # measured edited-HSQC plane (e.g., n-butyl 3 CH2s vs isobutyl 1 CH2).
+        mult_count_penalty = 0.0
+        if exp_key == "hsqc" and sign_conv in {"edited_ch_pos_ch2_neg", "edited_ch_neg_ch2_pos"}:
+            obs_ch2 = sum(
+                1
+                for pk in obs_peaks
+                if _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv) == -1
+            )
+            obs_ch_ch3 = sum(
+                1 for pk in obs_peaks if _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv) == 1
+            )
+            pred_ch2 = sum(1 for pr in preds if pr.get("phase") == -1)
+            pred_ch_ch3 = sum(1 for pr in preds if pr.get("phase") == 1)
+            mult_count_penalty = 5.0 * abs(obs_ch2 - pred_ch2) + 2.5 * abs(obs_ch_ch3 - pred_ch_ch3)
+
+        # Reward matched cross-peaks & consistent edited-HSQC phase; penalize unmatched peaks,
+        # unsubstantiated extra predicted lines, and phase-sign / CH2-count discrepancies.
+        plane_delta = (
+            12.0 * obs_recall
+            + 6.0 * pred_coverage
+            - 10.0 * (1.0 - obs_recall)
+            - 6.0 * (1.0 - pred_coverage)
+            + 2.0 * sign_matches
+            - 9.0 * sign_mismatches
+            - mult_count_penalty
+        )
+        plane_delta = max(-28.0, min(20.0, plane_delta))
+        total_delta += plane_delta
+
+        plane_reports.append(
+            {
+                "plane_id": plane.get("plane_id"),
+                "experiment": exp_raw,
+                "sign_convention": sign_conv,
+                "status": "acquired",
+                "applied": True,
+                "n_observed_peaks": len(obs_peaks),
+                "n_predicted_peaks": len(preds),
+                "n_matched_obs": matched_obs,
+                "obs_recall": round(obs_recall, 4),
+                "pred_coverage": round(pred_coverage, 4),
+                "sign_matches": sign_matches,
+                "sign_mismatches": sign_mismatches,
+                "score_delta": round(plane_delta, 4),
+                "peak_matches": peak_details,
+            }
+        )
+
+    return {
+        "applied": n_active > 0,
+        "n_planes": len(measured_planes),
+        "n_active_planes": n_active,
+        "score_delta": round(max(-35.0, min(28.0, total_delta)), 4),
+        "planes": plane_reports,
+    }
+
+
+def verify_multimodal_candidate_pool(
+    *,
+    solvent_name: str,
+    experimental_1h_peaks: list[dict[str, Any]],
+    experimental_13c_peaks: list[float],
+    candidates: list[dict[str, Any]],
+    formula: str | None = None,
+    measured_2d_planes: list[dict[str, Any]] | None = None,
+    ms_evidence: dict[str, Any] | None = None,
+    ir_evidence: dict[str, Any] | None = None,
+    engine: str = "physics_fallback",
+    require_complete_stereo: bool = False,
+    allow_implicit_salt_split: bool = False,
+    tol_2d_1h_ppm: float = 0.35,
+    tol_2d_13c_ppm: float = 4.5,
+) -> dict[str, Any]:
+    """Blind multimodal verification combining 1D NMR, measured 2D planes, and MS/IR constraints."""
+    Chem, _, _ = _require_rdkit()
+    solvent, solvent_warnings = resolve_solvent(solvent_name)
+    has_13c = bool(experimental_13c_peaks)
+    has_1h = bool(experimental_1h_peaks)
+    has_2d = bool(measured_2d_planes)
+    has_ms = (
+        ms_evidence is not None and str(ms_evidence.get("status", "acquired")).lower() == "acquired"
+    )
+    has_ir = (
+        ir_evidence is not None and str(ir_evidence.get("status", "acquired")).lower() == "acquired"
+    )
+
+    if not (has_1h or has_13c or has_2d):
+        raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
+
+    stoich = (
+        summarize_stoichiometry(
+            formula,
+            has_13c_peaks=has_13c,
+            allow_implicit_salt_split=allow_implicit_salt_split,
+        )
+        if formula
+        else None
+    )
+    confidence_cap = (
+        stoich.confidence_cap if stoich is not None else (85.0 if not has_13c else 100.0)
+    )
+
+    dedup_by_key: dict[str, dict[str, Any]] = {}
+    evaluated: list[dict[str, Any]] = []
+
+    for idx, item in enumerate(candidates):
+        raw_struct = str(item["structure"])
+        fmt = str(item.get("input_format", "auto"))
+        label = str(item.get("label") or f"cand-{idx + 1}")
+
+        gate_eval = evaluate_25_gates(
+            raw_struct,
+            stoichiometry=stoich,
+            solvent=solvent,
+            experimental_1h_peaks=experimental_1h_peaks,
+            experimental_13c_peaks=experimental_13c_peaks,
+            require_complete_stereo=require_complete_stereo,
+            input_format=fmt,
+        )
+        std = gate_eval["standard"] or {}
+        dedup_key = (
+            f"valid:{std['inchikey_27']}:{std['level2_smiles']}"
+            if std.get("inchikey_27") and std.get("level2_smiles")
+            else f"invalid:{raw_struct.strip()}"
+        )
+        if dedup_key in dedup_by_key:
+            if label not in dedup_by_key[dedup_key]["aliases"]:
+                dedup_by_key[dedup_key]["aliases"].append(label)
+            continue
+
+        if gate_eval["passed_constitutional"]:
+            mol_no_h = Chem.RemoveHs(parse_structure_input(raw_struct, input_format=fmt))
+            mol_h = Chem.AddHs(mol_no_h)
+            counts: dict[str, int] = {}
+            for atom in mol_h.GetAtoms():
+                sym = atom.GetSymbol()
+                counts[sym] = counts.get(sym, 0) + 1
+
+            sim = simulate_nmr_1d_2d(
+                raw_struct,
+                solvent=solvent,
+                engine=engine,
+                apply_calibration=False,
+                include_2d=has_2d,
+                input_format=fmt,
+            )
+            a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
+            a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            base_1d_score = (
+                _candidate_score(gate_eval, a1h, a13c, confidence_cap=confidence_cap)
+                if (has_1h or has_13c)
+                else 65.0
+            )
+            res_2d = score_measured_2d_planes(
+                sim["correlations_2d"] or {},
+                measured_2d_planes or [],
+                tol_1h_ppm=tol_2d_1h_ppm,
+                tol_13c_ppm=tol_2d_13c_ppm,
+            )
+            res_ms = score_hrms_constraints(counts, ms_evidence)
+            res_ir = score_vibrational_constraints(mol_no_h, ir_evidence)
+            total_delta = (
+                float(res_2d["score_delta"])
+                + float(res_ms["score_delta"])
+                + float(res_ir["score_delta"])
+            )
+            if total_delta >= 0.0:
+                # Smooth headroom compression keeps positive multimodal support strictly
+                # monotone inside [0, confidence_cap] without artificial 100.0 ceiling ties.
+                headroom = max(0.0, confidence_cap - base_1d_score)
+                combined = base_1d_score + headroom * (1.0 - math.exp(-total_delta / 25.0))
+            else:
+                combined = max(0.0, min(confidence_cap, base_1d_score + total_delta))
+        else:
+            sim = None
+            a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
+            a13c = {"mae_ppm": None, "n_observed": len(experimental_13c_peaks), "matches": []}
+            base_1d_score = 0.0
+            res_2d = {
+                "applied": False,
+                "n_planes": len(measured_2d_planes or []),
+                "score_delta": 0.0,
+                "planes": [],
+            }
+            res_ms = {
+                "status": "skipped_gate_fail",
+                "applied": False,
+                "score_delta": 0.0,
+                "consistent": None,
+            }
+            res_ir = {
+                "status": "skipped_gate_fail",
+                "applied": False,
+                "score_delta": 0.0,
+                "consistent": None,
+                "checks": [],
+            }
+            combined = 0.0
+
+        row = {
+            "label": label,
+            "aliases": [label],
+            "input_structure": raw_struct,
+            "level1_smiles": std.get("level1_smiles"),
+            "level2_smiles": std.get("level2_smiles"),
+            "inchikey_14": std.get("inchikey_14"),
+            "inchikey_27": std.get("inchikey_27"),
+            "formula": std.get("formula"),
+            "score_1d": round(base_1d_score, 4),
+            "score": round(combined, 4),
+            "passed_constitutional": gate_eval["passed_constitutional"],
+            "passed_stereochemical": gate_eval["passed_stereochemical"],
+            "passed_all_gates": gate_eval["passed_all"],
+            "n_gates_passed": gate_eval["n_passed"],
+            "n_gates_total": gate_eval["n_total"],
+            "stereo_regime": gate_eval["stereo_regime"],
+            "stereo_disclosure": gate_eval["stereo_disclosure"],
+            "mae_1h_ppm": a1h["mae_ppm"],
+            "mae_13c_ppm": a13c["mae_ppm"],
+            "alignment_1h": a1h,
+            "alignment_13c": a13c,
+            "evidence_2d": res_2d,
+            "evidence_ms": res_ms,
+            "evidence_ir": res_ir,
+        }
+        dedup_by_key[dedup_key] = row
+        evaluated.append(row)
+
+    for row in evaluated:
+        row["aliases"] = sorted(row["aliases"])
+        row["label"] = row["aliases"][0]
+
+    evaluated.sort(
+        key=lambda r: (
+            -float(r["score"]),
+            -float(r["score_1d"]),
+            r["inchikey_14"] or "~",
+            r["level2_smiles"] or r["input_structure"],
+        )
+    )
+
+    confidence = compute_open_world_confidence(
+        [float(r["score"]) for r in evaluated],
+        confidence_cap=confidence_cap,
+    )
+    for rank, (row, prob) in enumerate(zip(evaluated, confidence["probabilities"]), start=1):
+        row["rank"] = rank
+        row["posterior_probability"] = prob
+
+    abstain = confidence["tier"] == "underdetermined" or not any(
+        r["passed_constitutional"] for r in evaluated
+    )
+    reasons: list[str] = []
+    if not any(r["passed_constitutional"] for r in evaluated):
+        reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
+    if confidence["tier"] == "underdetermined":
+        reasons.append("Open-world Student-t confidence tier is underdetermined")
+    if evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning"):
+        reasons.append(
+            "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
+        )
+
+    return {
+        "blind_isolation": True,
+        "apply_calibration": False,
+        "engine": engine,
+        "modalities_applied": {
+            "nmr_1h": has_1h,
+            "nmr_13c": has_13c,
+            "nmr_2d": has_2d,
+            "ms_hrms": has_ms,
+            "vibrational_ir": has_ir,
+        },
+        "stoichiometry": stoich.as_dict() if stoich else None,
+        "solvent": solvent.as_dict()
+        if solvent
+        else {"canonical_name": None, "raw_name": solvent_name},
+        "warnings": list(solvent_warnings) + (list(stoich.warnings) if stoich else []),
+        "confidence_tier": confidence["tier"],
+        "reserve_h0_probability": confidence["reserve_h0_probability"],
+        "abstain": abstain,
+        "abstention_reasons": reasons,
+        "n_input_candidates": len(candidates),
+        "n_candidates": len(evaluated),
+        "leaderboard": evaluated,
+    }

@@ -370,9 +370,8 @@ def _predict_c13_atom_physics(
     elif hyb == Chem.HybridizationType.SP:
         shift = 76.0 + (8.0 if n_h == 0 else -5.0)
     else:
-        # sp3 aliphatic carbon (Grant-Paul style increments)
-        base_by_h = {3: 14.0, 2: 26.0, 1: 37.0, 0: 41.0}
-        shift = base_by_h.get(n_h, 30.0)
+        # sp3 aliphatic carbon: textbook Grant-Paul (1964) methane-origin alpha/beta/gamma increments
+        shift = -2.3
         for nb in heavy_nbs:
             z = nb.GetAtomicNum()
             if z == 8:
@@ -385,30 +384,50 @@ def _predict_c13_atom_physics(
                     for x in nb.GetNeighbors()
                     if x.GetIdx() != atom_idx and x.GetAtomicNum() == 6
                 )
-                shift += 38.0 if (is_acyl_o and n_h == 3) else (44.0 if is_acyl_o else 40.0)
+                shift += 52.0 if is_acyl_o else 48.0
             elif z == 7:
-                shift += 32.0
-            elif z == 9:
-                shift += 62.0
-            elif z == 17:
                 shift += 31.0
+            elif z == 9:
+                shift += 68.0
+            elif z == 17:
+                shift += 32.0
             elif z == 35:
-                shift += 19.0
+                shift += 20.0
             elif z == 16:
-                shift += 21.0
+                shift += 22.0
             elif z == 6:
                 if nb.GetIsAromatic():
-                    shift += 12.5
+                    shift += 18.5
                 elif any(
                     b.GetBondType() == Chem.BondType.DOUBLE
                     and b.GetOtherAtom(nb).GetAtomicNum() in {7, 8}
                     for b in nb.GetBonds()
                 ):
-                    shift += 17.5
+                    shift += 20.0
                 elif nb.GetHybridization() == Chem.HybridizationType.SP2:
-                    shift += 9.5
+                    shift += 14.0
                 else:
-                    shift += 4.5
+                    shift += 9.1
+            # Beta-substituent increments (heavy atoms 2 bonds away, excluding carbonyl O)
+            for nb2 in nb.GetNeighbors():
+                if nb2.GetIdx() == atom_idx or nb2.GetAtomicNum() == 1:
+                    continue
+                if nb.GetAtomicNum() == 6 and any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtomIdx(nb.GetIdx()) == nb2.GetIdx()
+                    for b in nb.GetBonds()
+                ):
+                    continue
+                z2 = nb2.GetAtomicNum()
+                if z2 == 6:
+                    shift += 6.5 if nb2.GetIsAromatic() else 7.5
+                elif z2 in {7, 8, 9, 16, 17}:
+                    shift += 7.5
+                # Gamma-gauche shielding (heavy atoms 3 bonds away)
+                for nb3 in nb2.GetNeighbors():
+                    if nb3.GetIdx() in {atom_idx, nb.GetIdx()} or nb3.GetAtomicNum() == 1:
+                        continue
+                    shift -= 1.5
         if atom.IsInRingSize(3):
             shift -= 18.0
         elif atom.IsInRingSize(4):
@@ -545,8 +564,8 @@ def _predict_h1_atom_physics(
         shift = 2.45
     else:
         # sp3 C-H (Shoolery-style increments)
-        base_by_h = {3: 0.90, 2: 1.30, 1: 1.65}
-        shift = base_by_h.get(n_h, 1.35)
+        base_by_h = {3: 0.90, 2: 1.25, 1: 1.50}
+        shift = base_by_h.get(n_h, 1.30)
         for nb in heavy_nbs:
             z = nb.GetAtomicNum()
             if z == 8:
@@ -559,28 +578,28 @@ def _predict_h1_atom_physics(
                     for x in nb.GetNeighbors()
                     if x.GetIdx() != parent.GetIdx() and x.GetAtomicNum() == 6
                 )
-                shift += 3.15 if is_ester_o else 2.55
+                shift += 2.85 if is_ester_o else 2.35
             elif z == 7:
-                shift += 1.95
+                shift += 1.85
             elif z == 9:
-                shift += 3.30
+                shift += 3.20
             elif z == 17:
-                shift += 2.45
+                shift += 2.35
             elif z == 35:
-                shift += 2.25
+                shift += 2.15
             elif z == 16:
-                shift += 1.55
+                shift += 1.50
             elif z == 6:
                 if nb.GetIsAromatic():
-                    shift += 1.40
+                    shift += 1.25
                 elif any(
                     b.GetBondType() == Chem.BondType.DOUBLE
                     and b.GetOtherAtom(nb).GetAtomicNum() in {7, 8}
                     for b in nb.GetBonds()
                 ):
-                    shift += 1.25
+                    shift += 1.05
                 elif nb.GetHybridization() == Chem.HybridizationType.SP2:
-                    shift += 0.85
+                    shift += 0.80
         if parent.IsInRingSize(3):
             shift -= 0.75
 

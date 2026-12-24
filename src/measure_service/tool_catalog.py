@@ -137,6 +137,9 @@ _CATALOG_ROWS = (
     ("measurement_nmr_register_1d_spectrum", "nmr"),
     ("measurement_nmr_inspect_window", "nmr"),
     ("measurement_nmr_revise_peaks", "nmr"),
+    ("measurement_nmr_register_2d_plane", "nmr"),
+    ("measurement_nmr_register_modality_evidence", "nmr"),
+    ("measurement_nmr_verify_multimodal", "nmr"),
 )
 
 
@@ -655,6 +658,21 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "1D NMR peak-list revision",
         "register",
         declaration="Appends an immutable analyst peak-list revision linked to an owned 1D NMR spectrum and inspected ppm window without overwriting history.",
+    ),
+    "measurement_nmr_register_2d_plane": _registry_tool(
+        "owned 2D NMR correlation plane",
+        "register",
+        declaration="Registers an owned measured 2D NMR plane (COSY, edited HSQC, HMBC, NOESY) with explicit specimen linkage, sign convention and SHA-256 digests.",
+    ),
+    "measurement_nmr_register_modality_evidence": _registry_tool(
+        "specimen-linked MS/IR evidence",
+        "register",
+        declaration="Registers specimen-linked HRMS or FTIR/Raman evidence (retaining explicit missing/failed acquisition states) for multimodal NMR verification.",
+    ),
+    "measurement_nmr_verify_multimodal": _registry_tool(
+        "multimodal NMR verification",
+        "analyze",
+        declaration="Verifies candidate structures combining 1D NMR, measured 2D correlation planes and specimen-linked MS/IR constraints with strict specimen linkage.",
     ),
 }
 

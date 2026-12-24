@@ -12,6 +12,7 @@ from typing import Any
 from measure_methods.nmr.forward import SUPPORTED_FORWARD_ENGINES, _check_sota_5fold_available
 from measure_methods.nmr.gates import evaluate_25_gates, standardize_structure
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports, blind_file_isolation
+from measure_methods.nmr.multimodal import verify_multimodal_candidate_pool
 from measure_methods.nmr.scoring import (
     compare_isomers_mcs_parity,
     predict_2d_discriminators,
@@ -140,6 +141,22 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 tol_1h_ppm=float(payload.get("tol_1h_ppm", 0.20)),
                 tol_13c_ppm=float(payload.get("tol_13c_ppm", 2.5)),
                 include_4j_w=bool(payload.get("include_4j_w", False)),
+            )
+        elif op == "verify_multimodal":
+            result = verify_multimodal_candidate_pool(
+                solvent_name=str(payload["solvent"]),
+                experimental_1h_peaks=list(payload.get("experimental_1h_peaks", [])),
+                experimental_13c_peaks=list(payload.get("experimental_13c_peaks", [])),
+                candidates=list(payload["candidates"]),
+                formula=payload.get("formula"),
+                measured_2d_planes=list(payload.get("measured_2d_planes", [])),
+                ms_evidence=payload.get("ms_evidence"),
+                ir_evidence=payload.get("ir_evidence"),
+                engine=str(payload.get("engine", "physics_fallback")),
+                require_complete_stereo=bool(payload.get("require_complete_stereo", False)),
+                allow_implicit_salt_split=bool(payload.get("allow_implicit_salt_split", False)),
+                tol_2d_1h_ppm=float(payload.get("tol_2d_1h_ppm", 0.35)),
+                tol_2d_13c_ppm=float(payload.get("tol_2d_13c_ppm", 4.5)),
             )
         else:
             raise ValueError(f"Unknown NMR sidecar operation: {op!r}")

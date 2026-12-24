@@ -205,16 +205,22 @@ def align_1h_hungarian(
     for i, pk in enumerate(obs):
         o_ppm = float(pk["shift_ppm"])
         o_mult = pk.get("multiplicity")
+        o_int = pk.get("integral_h")
         for j, slot in enumerate(slots):
             p_ppm = float(slot["shift_ppm"])
             m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
-            # Small multiplicity mismatch cost (up to 0.35 ppm) breaks shift ties without overriding large shift errors
-            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score)
+            int_cost = 0.0
+            if o_int is not None and float(o_int) > 0.0:
+                p_h = float(slot.get("n_protons", 1))
+                int_cost = 0.30 * abs(float(o_int) - p_h) / max(1.0, float(o_int))
+            # Multiplicity and proton-stoichiometry costs break shift ties without overriding large shift errors
+            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + int_cost
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
     mult_scores: list[float] = []
+    int_rel_errs: list[float] = []
     n_unmatched = 0
     for i, j in zip(row_ind, col_ind):
         pk = obs[int(i)]
@@ -223,6 +229,8 @@ def align_1h_hungarian(
             n_unmatched += 1
             abs_errs.append(UNMATCHED_1H_PENALTY_PPM)
             mult_scores.append(0.0)
+            if pk.get("integral_h") is not None and float(pk["integral_h"]) > 0.0:
+                int_rel_errs.append(1.0)
             matches.append(
                 {
                     "obs_ppm": round(o_ppm, 4),
@@ -230,6 +238,7 @@ def align_1h_hungarian(
                     "obs_integral_h": pk.get("integral_h"),
                     "pred_ppm": None,
                     "pred_multiplicity": None,
+                    "pred_n_protons": None,
                     "residual_ppm": None,
                     "abs_error_ppm": UNMATCHED_1H_PENALTY_PPM,
                     "multiplicity_score": 0.0,
@@ -245,6 +254,11 @@ def align_1h_hungarian(
             res = p_ppm - o_ppm
             err = abs(res)
             m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
+            p_h = int(slot.get("n_protons", 1))
+            if pk.get("integral_h") is not None and float(pk["integral_h"]) > 0.0:
+                int_rel_errs.append(
+                    min(1.0, abs(float(pk["integral_h"]) - p_h) / float(pk["integral_h"]))
+                )
             abs_errs.append(err)
             mult_scores.append(m_score)
             matches.append(
@@ -254,6 +268,7 @@ def align_1h_hungarian(
                     "obs_integral_h": pk.get("integral_h"),
                     "pred_ppm": round(p_ppm, 4),
                     "pred_multiplicity": slot.get("multiplicity"),
+                    "pred_n_protons": p_h,
                     "residual_ppm": round(res, 4),
                     "abs_error_ppm": round(err, 4),
                     "multiplicity_score": round(m_score, 3),
@@ -266,11 +281,13 @@ def align_1h_hungarian(
 
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
+    mean_int_err = float(sum(int_rel_errs) / len(int_rel_errs)) if int_rel_errs else None
     return {
         "mae_ppm": round(mae, 4),
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
         "mean_multiplicity_score": round(float(sum(mult_scores) / len(mult_scores)), 4),
+        "mean_integral_rel_error": round(mean_int_err, 4) if mean_int_err is not None else None,
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
         "n_unmatched_obs": n_unmatched,
@@ -303,6 +320,9 @@ def _candidate_score(
         m_score = align_1h.get("mean_multiplicity_score")
         if m_score is not None:
             score -= 8.0 * (1.0 - m_score)
+        int_err = align_1h.get("mean_integral_rel_error")
+        if int_err is not None:
+            score -= min(12.0, 10.0 * int_err)
     if not gate_eval["passed_stereochemical"]:
         score -= 10.0
     return round(float(max(0.0, min(confidence_cap, score))), 4)

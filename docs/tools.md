@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 96 tools.
+The current catalog contains 99 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -72,9 +72,12 @@ The current catalog contains 96 tools.
 | `measurement_nmr_inspect_window` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_predict_2d_discriminators` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_register_1d_spectrum` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_register_2d_plane` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_register_modality_evidence` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_revise_peaks` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_validate_candidates` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_verify_candidates` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_verify_multimodal` | `nmr` | `request` | write | creates new record |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
 | `measurement_preview_result_table` | `experiments` | `spec` | read | idempotent |
 | `measurement_quantify_chromatogram_batch` | `batches` | `batch_id`, `method` | read | idempotent |
@@ -342,6 +345,14 @@ Predict coordinate-locked 2D COSY, edited HSQC, HMBC and NOESY correlations and 
 
 Register an owned 1D NMR spectrum with referencing, excluded solvent intervals, SHA-256 lineage and an initial immutable peak-list revision.
 
+### `measurement_nmr_register_2d_plane`
+
+Register an owned measured 2D NMR correlation plane (COSY, edited HSQC, HMBC, NOESY) with explicit specimen_id linkage, sign convention and SHA-256 digests.
+
+### `measurement_nmr_register_modality_evidence`
+
+Register specimen-linked MS/HRMS or FTIR/Raman evidence (including explicit missing or failed acquisition status) for multimodal NMR structure verification.
+
 ### `measurement_nmr_revise_peaks`
 
 Record an append-only peak-list revision linked to an owned 1D NMR spectrum and inspected ppm window while preserving prior revisions and evaluations.
@@ -353,6 +364,10 @@ Run deterministic 25-gate RDKit constitutional/stereochemical checks, topicity p
 ### `measurement_nmr_verify_candidates`
 
 Run zero-offset forward NMR simulation, Hungarian peak alignment and open-world Student-t ranking via the isolated sidecar and persist simulated evidence in SQLite.
+
+### `measurement_nmr_verify_multimodal`
+
+Verify candidate molecular structures combining 1D NMR, owned measured 2D correlation planes and specimen-linked MS/IR constraints with strict specimen_id checks.
 
 ### `measurement_predict_retention`
 
