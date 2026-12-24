@@ -453,3 +453,41 @@ def test_nonuniform_ppm_separation_and_small_scale_area_fractions():
     fit_tiny = deconvolve_lorentzian_window(xs2, ys_tiny, peak_centers=[0.12], max_components=1)
     assert fit_tiny["r_squared"] < 0.7
     assert fit_tiny["r_squared"] == pytest.approx(fit_unit["r_squared"], abs=1e-3)
+
+
+def test_mixture_warning_forces_abstain_even_with_high_candidate_score():
+    # Well-matched larger-molecule peaks dilute 1 extra unmatched 13C resonance so
+    # confidence_tier stays non-underdetermined; mixture evidence MUST still flip
+    # abstain=True consistently with abstention_reasons.
+    from measure_methods.nmr.forward import simulate_nmr_1d_2d
+    from measure_methods.nmr.scoring import verify_candidate_pool
+    from measure_methods.nmr.solvents import resolve_solvent
+
+    solv, _ = resolve_solvent("CDCl3")
+    smi = "CC(C)Cc1ccc(C(C)C(=O)O)cc1"  # C13H18O2 (13 carbons)
+    sim = simulate_nmr_1d_2d(smi, solvent=solv, include_2d=False)
+    h1_obs = [
+        {
+            "shift_ppm": float(g["shift_ppm"]) + 0.002 * k,
+            "multiplicity": g["multiplicity"],
+            "integral_h": 1.0,
+        }
+        for g in sim["predicted_1h"]
+        for k in range(g["n_protons"])
+    ] + [{"shift_ppm": 5.30, "multiplicity": "s", "integral_h": 1.0}]
+    c13_obs = [float(g["shift_ppm"]) for g in sim["predicted_13c"]]
+
+    res = verify_candidate_pool(
+        formula="C13H18O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h1_obs,
+        experimental_13c_peaks=c13_obs,
+        candidates=[
+            {"label": "ibuprofen", "structure": smi},
+            {"label": "isomer", "structure": "CCOC(=O)Cc1ccc(C(C)C)cc1"},
+        ],
+    )
+    assert res["confidence_tier"] != "underdetermined"
+    assert res["mixture_or_impurity_warning"] is True
+    assert res["abstain"] is True
+    assert any("mixture or impurity" in msg for msg in res["abstention_reasons"])

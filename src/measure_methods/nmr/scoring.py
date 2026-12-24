@@ -812,6 +812,7 @@ def verify_candidate_pool(
     if top_unexplained.get("warning"):
         pool_warnings.append(str(top_unexplained["warning"]))
     if top_unexplained.get("mixture_or_impurity_warning"):
+        abstain = True
         abstention_reasons.append(
             "Unmatched extra high-SNR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
         )
