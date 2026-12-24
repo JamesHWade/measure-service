@@ -739,23 +739,31 @@ def verify_multimodal_candidate_pool(
                 base_1d_score = 0.0
                 combined = 0.0
             else:
-                base_1d_score = (
-                    _candidate_score(gate_eval, a1h, a13c, confidence_cap=confidence_cap)
+                # Compute uncapped 1D score before fusing 2D/MS/IR evidence so candidates
+                # whose 1H-only score hits the 85-pt cap retain strictly monotone
+                # multimodal discrimination inside [0, confidence_cap).
+                base_1d_uncapped = (
+                    _candidate_score(gate_eval, a1h, a13c, confidence_cap=100.0)
                     if (has_1h or has_13c)
                     else 65.0
                 )
+                base_1d_score = min(confidence_cap, base_1d_uncapped)
                 total_delta = (
                     float(res_2d["score_delta"])
                     + float(res_ms["score_delta"])
                     + float(res_ir["score_delta"])
                 )
-                if total_delta >= 0.0:
-                    # Smooth headroom compression keeps positive multimodal support strictly
-                    # monotone inside [0, confidence_cap] without artificial 100.0 ceiling ties.
-                    headroom = max(0.0, confidence_cap - base_1d_score)
-                    combined = base_1d_score + headroom * (1.0 - math.exp(-total_delta / 25.0))
+                raw_combined = base_1d_uncapped + total_delta
+                knee = 0.80 * confidence_cap
+                if raw_combined <= knee:
+                    combined = max(0.0, raw_combined)
                 else:
-                    combined = max(0.0, min(confidence_cap, base_1d_score + total_delta))
+                    # Smooth C^1 headroom compression inside [knee, confidence_cap):
+                    # strictly monotone in (base_1d_uncapped + total_delta) with zero
+                    # flat ceiling ties at 85 (1H-only) or 100 (1H+13C).
+                    combined = knee + (confidence_cap - knee) * (
+                        1.0 - math.exp(-(raw_combined - knee) / 25.0)
+                    )
         else:
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
@@ -846,6 +854,7 @@ def verify_multimodal_candidate_pool(
     if confidence_tier == "underdetermined":
         reasons.append("Open-world Student-t confidence tier is underdetermined")
     if evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning"):
+        abstain = True
         reasons.append(
             "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
         )

@@ -198,6 +198,11 @@ def align_1h_hungarian(
             if needed <= 0:
                 break
 
+    slot_counts: dict[str, int] = {}
+    for slot in slots:
+        gid = str(slot["group_id"])
+        slot_counts[gid] = slot_counts.get(gid, 0) + 1
+
     n_obs = len(obs)
     n_slots = len(slots)
     n_cols = max(n_slots, n_obs)
@@ -211,8 +216,9 @@ def align_1h_hungarian(
             m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
             int_cost = 0.0
             if o_int is not None and float(o_int) > 0.0:
-                p_h = float(slot.get("n_protons", 1))
-                int_cost = 0.30 * abs(float(o_int) - p_h) / max(1.0, float(o_int))
+                gid = str(slot["group_id"])
+                per_slot_h = float(slot.get("n_protons", 1)) / max(1, slot_counts[gid])
+                int_cost = 0.30 * abs(float(o_int) - per_slot_h) / max(1.0, float(o_int))
             # Multiplicity and proton-stoichiometry costs break shift ties without overriding large shift errors
             cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + int_cost
 
@@ -255,10 +261,6 @@ def align_1h_hungarian(
             err = abs(res)
             m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
             p_h = int(slot.get("n_protons", 1))
-            if pk.get("integral_h") is not None and float(pk["integral_h"]) > 0.0:
-                int_rel_errs.append(
-                    min(1.0, abs(float(pk["integral_h"]) - p_h) / float(pk["integral_h"]))
-                )
             abs_errs.append(err)
             mult_scores.append(m_score)
             matches.append(
@@ -278,6 +280,22 @@ def align_1h_hungarian(
                     "unmatched": False,
                 }
             )
+
+    # Reconcile proton integrals at the predicted-group level so a 2H group expanded
+    # across two 1H observations sums to 2H (0.0 error) instead of incurring a 100% penalty.
+    grouped_obs_ints: dict[str, tuple[int, list[float]]] = {}
+    for m in matches:
+        if m["unmatched"]:
+            continue
+        obs_h = m.get("obs_integral_h")
+        if obs_h is not None and float(obs_h) > 0.0:
+            gid = str(m["group_id"])
+            if gid not in grouped_obs_ints:
+                grouped_obs_ints[gid] = (int(m["pred_n_protons"]), [])
+            grouped_obs_ints[gid][1].append(float(obs_h))
+    for pred_h, obs_list in grouped_obs_ints.values():
+        obs_total = sum(obs_list)
+        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / obs_total))
 
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))

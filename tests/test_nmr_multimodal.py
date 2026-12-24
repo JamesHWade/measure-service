@@ -581,3 +581,82 @@ def test_hrms_supports_selenium_and_explicit_isotope_labels():
     assert iso_by_label["labeled_ethanol"]["evidence_ms"]["isotope_checks"]["skipped"] is True
     assert iso_by_label["unlabeled_ethanol"]["evidence_ms"]["mass_match"] is False
     assert res_iso["leaderboard"][0]["label"] == "labeled_ethanol"
+
+
+def test_1h_only_cap_preserves_multimodal_discrimination_and_group_integral_reconciliation():
+    from measure_methods.nmr.scoring import align_1h_hungarian
+
+    # 1. Group-level integral reconciliation: a 2H group split across two 1H observations
+    #    has 0.0 mean_integral_rel_error (no false 100% penalty).
+    aligned = align_1h_hungarian(
+        observed_1h=[
+            {"shift_ppm": 2.48, "multiplicity": "dd", "integral_h": 1.0},
+            {"shift_ppm": 2.42, "multiplicity": "dd", "integral_h": 1.0},
+        ],
+        predicted_1h=[
+            {
+                "group_id": "H_CH2",
+                "shift_ppm": 2.45,
+                "multiplicity": "d",
+                "n_protons": 2,
+                "exchanged_in_solvent": False,
+            }
+        ],
+    )
+    assert aligned["n_matched"] == 2
+    assert aligned["mean_integral_rel_error"] == pytest.approx(0.0, abs=1e-6)
+
+    # 2. Without 13C peaks (85-pt cap), positive 2D/IR support MUST still discriminate
+    #    candidates whose 1H-only scores would otherwise both hit the 85-pt ceiling.
+    res_1h_2d = verify_multimodal_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[],
+        measured_2d_planes=[
+            {
+                "plane_id": "etac-1h-only-hsqc",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "status": "acquired",
+                "cross_peaks": [
+                    {"f2_ppm": 4.12, "f1_ppm": 60.4, "sign": -1},
+                    {"f2_ppm": 2.05, "f1_ppm": 21.0, "sign": +1},
+                    {"f2_ppm": 1.26, "f1_ppm": 14.2, "sign": +1},
+                ],
+            }
+        ],
+        candidates=[
+            {"label": "ethyl_acetate", "structure": "CCOC(=O)C"},
+            {"label": "methyl_propionate", "structure": "CCC(=O)OC"},
+        ],
+    )
+    scores = [row["score"] for row in res_1h_2d["leaderboard"]]
+    assert res_1h_2d["leaderboard"][0]["label"] == "ethyl_acetate"
+    assert scores[0] <= 85.0
+    assert scores[0] > scores[1]
+
+    # 3. Co-eluting MS impurity >= 15% base peak forces abstain=True consistently
+    res_imp = verify_multimodal_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 89.0597,
+            "adduct": "[M+H]+",
+            "coeluting_ions": [{"mz": 115.075, "rel_intensity": 0.25, "label": "imp"}],
+        },
+        candidates=[{"label": "ethyl_acetate", "structure": "CCOC(=O)C"}],
+    )
+    assert res_imp["abstain"] is True
+    assert any("co-eluting impurity" in msg for msg in res_imp["abstention_reasons"])
