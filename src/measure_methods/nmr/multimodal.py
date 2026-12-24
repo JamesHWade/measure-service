@@ -158,13 +158,15 @@ def score_hrms_constraints(
     *,
     exact_neutral_mass: float | None = None,
     has_explicit_isotopes: bool = False,
+    formal_charge: int = 0,
 ) -> dict[str, Any]:
     """Evaluate exact-mass adduct match, isotope ratios, and co-eluting impurity flags.
 
     Missing or failed MS acquisitions remain strictly neutral (never treated as
     zero score or contradictory measured evidence). When ``exact_neutral_mass``
     is supplied (for example via RDKit ``Descriptors.ExactMolWt``), explicit
-    isotopic labels and all periodic-table elements are preserved exactly.
+    isotopic labels, formal-charge electron corrections, and all periodic-table
+    elements are preserved exactly.
     """
     if ms_evidence is None:
         return {
@@ -193,10 +195,10 @@ def score_hrms_constraints(
         )
 
     if exact_neutral_mass is not None:
-        neutral_mass = float(exact_neutral_mass)
+        base_mass = float(exact_neutral_mass)
     else:
         try:
-            neutral_mass = exact_monoisotopic_mass(counts)
+            base_mass = exact_monoisotopic_mass(counts)
         except ValueError as exc:
             return {
                 "status": "unsupported_element_mass",
@@ -205,8 +207,28 @@ def score_hrms_constraints(
                 "consistent": None,
                 "message": str(exc),
             }
-    delta_mass, _ = ADDUCT_MASS_DELTA[adduct]
-    theo_mz = neutral_mass + delta_mass
+    delta_mass, adduct_charge = ADDUCT_MASS_DELTA[adduct]
+    if formal_charge == 0:
+        theo_mz = base_mass + delta_mass
+    elif (adduct == "[M]+" and formal_charge == 1) or (adduct == "[M]-" and formal_charge == -1):
+        # RDKit ExactMolWt already includes -formal_charge * ELECTRON_MASS; raw atom
+        # sums do not. Avoid double-counting the electron mass correction.
+        theo_mz = (
+            base_mass
+            if exact_neutral_mass is not None
+            else base_mass - formal_charge * ELECTRON_MASS
+        )
+    else:
+        return {
+            "status": "incompatible_charge_adduct",
+            "applied": False,
+            "score_delta": 0.0,
+            "consistent": None,
+            "message": (
+                f"Candidate formal charge {formal_charge:+d} is incompatible with "
+                f"adduct {adduct!r} (expected charge {adduct_charge:+d} from a neutral molecule)"
+            ),
+        }
     err_da = obs_mz - theo_mz
     err_ppm = (err_da / max(theo_mz, 1e-6)) * 1e6
     mass_ok = abs(err_ppm) <= tol_ppm
@@ -465,7 +487,7 @@ def score_measured_2d_planes(
             if is_homonuclear and abs(float(pred["f2_1h_ppm"]) - float(pred[f1_key])) > 1e-6:
                 slots.append((p_idx, 1))
 
-        assigned_obs: dict[int, tuple[int, float, bool | None]] = {}
+        assigned_obs: dict[int, tuple[int, int, float, bool | None]] = {}
         if slots:
             np, linear_sum_assignment = _require_scipy()
             n_obs = len(obs_peaks)
@@ -507,8 +529,8 @@ def score_measured_2d_planes(
                 s_idx = int(c_i)
                 c_val = float(cost_mat[o_idx, s_idx])
                 if c_val < unmatched_cost * 0.5:
-                    p_idx = slots[s_idx][0]
-                    assigned_obs[o_idx] = (p_idx, c_val, sign_ok_mat[o_idx][s_idx])
+                    p_idx, direction = slots[s_idx]
+                    assigned_obs[o_idx] = (p_idx, direction, c_val, sign_ok_mat[o_idx][s_idx])
 
         matched_obs = len(assigned_obs)
         sign_matches = 0
@@ -521,21 +543,23 @@ def score_measured_2d_planes(
             of1 = float(pk["f1_ppm"])
             hit = assigned_obs.get(o_idx)
             if hit is not None:
-                best_idx, best_dist, best_sign_ok = hit
+                best_idx, best_dir, best_dist, best_sign_ok = hit
                 matched_pred_indices.add(best_idx)
                 if best_sign_ok is True:
                     sign_matches += 1
                 elif best_sign_ok is False:
                     sign_mismatches += 1
                 pred_hit = preds[best_idx]
+                rep_f2 = pred_hit[f1_key] if best_dir == 1 else pred_hit["f2_1h_ppm"]
+                rep_f1 = pred_hit["f2_1h_ppm"] if best_dir == 1 else pred_hit[f1_key]
                 peak_details.append(
                     {
                         "obs_f2_ppm": round(of2, 4),
                         "obs_f1_ppm": round(of1, 3),
                         "obs_sign": pk.get("sign"),
                         "matched": True,
-                        "pred_f2_ppm": pred_hit["f2_1h_ppm"],
-                        "pred_f1_ppm": pred_hit[f1_key],
+                        "pred_f2_ppm": rep_f2,
+                        "pred_f1_ppm": rep_f1,
                         "pred_phase": pred_hit.get("phase"),
                         "sign_consistent": best_sign_ok,
                         "normalized_distance": round(best_dist, 3),
@@ -721,6 +745,7 @@ def verify_multimodal_candidate_pool(
                 if atom.GetIsotope() != 0:
                     has_explicit_isotopes = True
             cand_exact_mass = float(Descriptors.ExactMolWt(mol_h))
+            cand_formal_charge = int(Chem.GetFormalCharge(mol_h))
 
             sim = simulate_nmr_1d_2d(
                 raw_struct,
@@ -749,6 +774,7 @@ def verify_multimodal_candidate_pool(
                 ms_evidence,
                 exact_neutral_mass=cand_exact_mass,
                 has_explicit_isotopes=has_explicit_isotopes,
+                formal_charge=cand_formal_charge,
             )
             res_ir = score_vibrational_constraints(mol_no_h, ir_evidence)
             if not has_usable_nmr:

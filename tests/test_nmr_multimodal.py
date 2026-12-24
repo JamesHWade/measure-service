@@ -272,7 +272,10 @@ def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_bench
     )
 
 
+@pytest.mark.nmr_backend
 def test_multimodal_abstains_without_usable_nmr_and_bounds_2d_prediction_reuse():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
     # 1. Failed-only 2D plane + no 1D peaks + strong HRMS match MUST abstain with 0.0 scores
     res_no_nmr = verify_multimodal_candidate_pool(
         solvent_name="CDCl3",
@@ -363,6 +366,13 @@ def test_multimodal_abstains_without_usable_nmr_and_bounds_2d_prediction_reuse()
     assert cosy_mirror["planes"][0]["n_matched_obs"] == 2
     assert cosy_mirror["planes"][0]["obs_recall"] == pytest.approx(1.0)
     assert cosy_mirror["planes"][0]["pred_coverage"] == pytest.approx(1.0)
+    # Mirrored COSY match preserves the mirrored orientation in reported pred coordinates
+    pm_list = cosy_mirror["planes"][0]["peak_matches"]
+    assert pm_list[0]["pred_f2_ppm"] == pytest.approx(7.20)
+    assert pm_list[0]["pred_f1_ppm"] == pytest.approx(1.50)
+    assert pm_list[1]["pred_f2_ppm"] == pytest.approx(1.50)
+    assert pm_list[1]["pred_f1_ppm"] == pytest.approx(7.20)
+    assert pm_list[1]["normalized_distance"] == pytest.approx(0.0)
 
     cosy_same_side = score_measured_2d_planes(
         cosy_pred,
@@ -534,7 +544,10 @@ def test_2d_axis_validation_and_multimodal_solvent_mismatch(tmp_path, monkeypatc
         )
 
 
+@pytest.mark.nmr_backend
 def test_hrms_supports_selenium_and_explicit_isotope_labels():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
     # 1. Selenium-containing candidate (permitted by constitutional gate G09) must score cleanly
     res_se = verify_multimodal_candidate_pool(
         solvent_name="CDCl3",
@@ -582,8 +595,47 @@ def test_hrms_supports_selenium_and_explicit_isotope_labels():
     assert iso_by_label["unlabeled_ethanol"]["evidence_ms"]["mass_match"] is False
     assert res_iso["leaderboard"][0]["label"] == "labeled_ethanol"
 
+    # 3. Pre-charged candidate (C[NH3+], q=+1) with [M]+ does NOT double-subtract electron mass
+    res_cation = verify_multimodal_candidate_pool(
+        solvent_name="D2O",
+        experimental_1h_peaks=[{"shift_ppm": 2.60, "multiplicity": "s", "integral_h": 3.0}],
+        experimental_13c_peaks=[26.0],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 32.04948,
+            "adduct": "[M]+",
+            "mass_tolerance_ppm": 10.0,
+        },
+        candidates=[{"label": "methylammonium", "structure": "C[NH3+]"}],
+    )
+    ms_cat = res_cation["leaderboard"][0]["evidence_ms"]
+    assert ms_cat["mass_match"] is True
+    assert abs(ms_cat["mass_error_ppm"]) < 1.0
+    assert ms_cat["score_delta"] > 0.0
 
+    # Incompatible formal charge + adduct ([M+H]+ on already +1 ion) stays safely unapplied
+    res_incompat = verify_multimodal_candidate_pool(
+        solvent_name="D2O",
+        experimental_1h_peaks=[{"shift_ppm": 2.60, "multiplicity": "s", "integral_h": 3.0}],
+        experimental_13c_peaks=[26.0],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 32.04948,
+            "adduct": "[M+H]+",
+            "mass_tolerance_ppm": 10.0,
+        },
+        candidates=[{"label": "methylammonium", "structure": "C[NH3+]"}],
+    )
+    ms_inc = res_incompat["leaderboard"][0]["evidence_ms"]
+    assert ms_inc["status"] == "incompatible_charge_adduct"
+    assert ms_inc["applied"] is False
+    assert ms_inc["score_delta"] == 0.0
+
+
+@pytest.mark.nmr_backend
 def test_1h_only_cap_preserves_multimodal_discrimination_and_group_integral_reconciliation():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
     from measure_methods.nmr.scoring import align_1h_hungarian
 
     # 1. Group-level integral reconciliation: a 2H group split across two 1H observations
@@ -662,7 +714,10 @@ def test_1h_only_cap_preserves_multimodal_discrimination_and_group_integral_reco
     assert any("co-eluting impurity" in msg for msg in res_imp["abstention_reasons"])
 
 
+@pytest.mark.nmr_backend
 def test_edited_hsqc_omitted_signs_and_multimodal_nmr_impurity_abstain():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
     # 1. Four perfectly matched CH2 cross-peaks with sign=None on an edited-HSQC plane
     #    must NOT incur multiplicity-count penalties -> exact +18 coordinate-only score.
     ch2_preds = {
