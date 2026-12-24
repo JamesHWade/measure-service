@@ -16,7 +16,7 @@ def _require_rdkit() -> tuple[Any, Any, Any]:
         from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors, rdMolTransforms
     except ImportError as exc:
         raise RuntimeError(
-            "RDKit is required for measure_nmr structure verification; "
+            "RDKit is required for measure_methods.nmr structure verification; "
             "install the optional 'nmr' extra"
         ) from exc
     RDLogger.DisableLog("rdApp.*")
@@ -639,7 +639,13 @@ def evaluate_25_gates(
         if max_c >= 195.0:
             has_high_c = any(
                 mol_no_h.HasSubstructMatch(Chem.MolFromSmarts(p))
-                for p in ("[#6][CX3](=[OX1])[#6,#1]", "[CX3]=[SX1]", "[#6]=[CX2]=[#6]")
+                for p in (
+                    "[#6][CX3](=[OX1])[#6]",
+                    "[#6][CX3H1](=[OX1])",
+                    "[CX3H2](=[OX1])",
+                    "[CX3]=[SX1]",
+                    "[#6]=[CX2]=[#6]",
+                )
             )
             if not has_high_c:
                 g18_ok = False
@@ -676,8 +682,12 @@ def evaluate_25_gates(
         mol_no_h, includeUnassigned=True, useLegacyImplementation=False
     )
     unassigned_chiral = [idx for idx, label in chiral_info if label == "?"]
+    potential_stereo = list(Chem.FindPotentialStereo(mol_no_h))
     unassigned_db = [
-        b.GetIdx() for b in mol_no_h.GetBonds() if b.GetStereo() == Chem.BondStereo.STEREOANY
+        si.centeredOn
+        for si in potential_stereo
+        if si.type == Chem.StereoType.Bond_Double
+        and si.specified == Chem.StereoSpecified.Unspecified
     ]
     stereo_complete = not unassigned_chiral and not unassigned_db
     s01_pass = stereo_complete if require_complete_stereo else True
@@ -751,12 +761,7 @@ def evaluate_25_gates(
 
     # S06: Achiral enantiomer disclosure (V-17)
     n_chiral = len(chiral_info)
-    n_ez = sum(
-        1
-        for b in mol_no_h.GetBonds()
-        if b.GetStereo()
-        in {Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ, Chem.BondStereo.STEREOANY}
-    )
+    n_ez = sum(1 for si in potential_stereo if si.type == Chem.StereoType.Bond_Double)
     if n_chiral == 1 and n_ez == 0:
         stereo_regime = "ENANTIOMERIC_PAIR"
         stereo_disclosure = (

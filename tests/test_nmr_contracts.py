@@ -1,4 +1,4 @@
-"""RDKit-free contracts for measure_nmr pure-Python core, sidecar failure handling, SQLite isolation, and offline reports."""
+"""RDKit-free contracts for measure_methods.nmr core, sidecar failure handling, SQLite isolation, and offline reports."""
 
 from __future__ import annotations
 
@@ -6,20 +6,22 @@ import os
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
-from measure_nmr.isolation import (
+from measure_methods.nmr.isolation import (
     audit_no_network_or_db_imports,
     blind_file_isolation,
 )
-from measure_nmr.scoring import compute_open_world_confidence
-from measure_nmr.solvents import list_solvents, resolve_solvent
-from measure_nmr.stoichiometry import compute_ihd, parse_formula, summarize_stoichiometry
+from measure_methods.nmr.scoring import compute_open_world_confidence
+from measure_methods.nmr.solvents import list_solvents, resolve_solvent
+from measure_methods.nmr.stoichiometry import compute_ihd, parse_formula, summarize_stoichiometry
 from measure_service import nmr_backend, nmr_report, nmr_sessions
 from measure_service.storage import connect
 
 
 def test_v01_ast_audit_and_blind_file_isolation_guard(tmp_path):
     assert audit_no_network_or_db_imports() == []
+    assert audit_no_network_or_db_imports(nmr_backend._NMR_WORKER_PATH) == []
 
     secret_dir = tmp_path / "si_data"
     secret_dir.mkdir()
@@ -107,6 +109,22 @@ def test_v14_open_world_student_t_confidence_monotonicity_and_normalization():
         assert abs(p_total - 1.0) < 1e-5
         assert out["probabilities"][0] >= prev_p - 1e-9
         prev_p = out["probabilities"][0]
+
+
+def test_empty_peak_lists_rejected_by_request_models():
+    with pytest.raises(ValidationError, match="At least one experimental 1H or 13C peak"):
+        nmr_sessions.NMRVerifyRequest(
+            formula="C4H8O2",
+            solvent="CDCl3",
+            candidates=[nmr_sessions.NMRCandidateInput(structure="CCOC(=O)C")],
+        )
+    with pytest.raises(ValidationError, match="At least one experimental 1H or 13C peak"):
+        nmr_sessions.NMRCompareRequest(
+            structure_a="CCOC(=O)C",
+            structure_b="CCC(=O)OC",
+            formula="C4H8O2",
+            solvent="CDCl3",
+        )
 
 
 def test_sidecar_fails_closed_when_runtime_missing(monkeypatch):

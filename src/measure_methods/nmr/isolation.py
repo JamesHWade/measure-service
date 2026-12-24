@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-# Production modules in measure_nmr must never import network, web, or external
+# Production modules in measure_methods.nmr must never import network, web, or external
 # database clients (V-01 blind no-lookup invariant).
 FORBIDDEN_MODULES: frozenset[str] = frozenset(
     {
@@ -34,7 +34,7 @@ FORBIDDEN_MODULES: frozenset[str] = frozenset(
 )
 
 _BLOCKED_DIRS: contextvars.ContextVar[tuple[Path, ...]] = contextvars.ContextVar(
-    "measure_nmr_blocked_dirs", default=()
+    "measure_methods_nmr_blocked_dirs", default=()
 )
 _AUDIT_HOOK_INSTALLED = False
 
@@ -104,10 +104,11 @@ def blind_file_isolation(
 
 
 def audit_no_network_or_db_imports(package_dir: Path | None = None) -> list[str]:
-    """Return a list of forbidden network/database imports found in ``measure_nmr``."""
+    """Return a list of forbidden network/database imports found in ``measure_methods.nmr``."""
     root = Path(__file__).resolve().parent if package_dir is None else Path(package_dir)
+    py_files = [root] if root.is_file() else sorted(root.rglob("*.py"))
     violations: list[str] = []
-    for py_file in sorted(root.rglob("*.py")):
+    for py_file in py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

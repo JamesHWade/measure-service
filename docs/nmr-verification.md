@@ -1,32 +1,33 @@
 # Chemically grounded NMR structure verification
 
 `measure-service` exposes an optional, opt-in `nmr` MCP tool group backed by
-the isolated `measure_nmr` Python sidecar. Any MCP client or multi-agent
-workflow can submit candidate molecular structures alongside a molecular
-formula, solvent, and 1D 1H/13C peak lists to run deterministic chemistry
-gates, zero-offset forward NMR simulation, localized isomer parity audits, and
-prospective 2D correlation predictions while persisting immutable provenance in
-SQLite.
+the isolated `measure_methods.nmr` engine and `measure_service.nmr_worker`
+sidecar. Any MCP client or multi-agent workflow can submit candidate molecular
+structures alongside a molecular formula, solvent, and 1D 1H/13C peak lists to
+run deterministic chemistry gates, zero-offset forward NMR simulation,
+localized isomer parity audits, and prospective 2D correlation predictions
+while persisting immutable provenance in SQLite.
 
 ## Architecture and package boundary
 
 The NMR verifier follows the same isolation boundary as the optional BO-MCP
 adapter (`optimizer_backend.py`) and the bundled `measure_methods` package:
 
-- **`measure_nmr`** (`src/measure_nmr/`): independent of MCP, SQLite, HTTP, and
-  R. Owns stoichiometry and exact boron-aware IHD, the 17-solvent parameter
-  table and five-regime H/D exchange policy, 25 deterministic RDKit gates (19
-  constitutional and 6 stereochemical), guarded explicit-H topicity perception,
-  boltzmann-weighted 3D conformers with 90-degree aromatic rotor resets,
-  forward 1D shift simulation, coordinate-locked 2D correlation synthesis
-  (`COSY`, edited `HSQC`, `HMBC`, `NOESY`), stoichiometry-bounded Hungarian
-  peak alignment, `rdFMCS` localized divergence parity, and open-world
-  Student-t confidence tiers.
+- **`measure_methods.nmr`** (`src/measure_methods/nmr/`): independent of MCP,
+  SQLite, HTTP, and R. Owns stoichiometry and exact boron-aware IHD, the
+  17-solvent parameter table and five-regime H/D exchange policy, 25
+  deterministic RDKit gates (19 constitutional and 6 stereochemical), guarded
+  explicit-H topicity perception, boltzmann-weighted 3D conformers with
+  90-degree aromatic rotor resets, forward 1D shift simulation,
+  coordinate-locked 2D correlation synthesis (`COSY`, edited `HSQC`, `HMBC`,
+  `NOESY`), stoichiometry-bounded Hungarian peak alignment, `rdFMCS` localized
+  divergence parity, and open-world Student-t confidence tiers.
 - **`measure-service`**: installs cleanly with only `mcp` and `httpx`. Calls
-  `python -m measure_nmr.cli` in an isolated subprocess (`MEASURE_NMR_PYTHON`,
-  or the active interpreter when optional dependencies are installed) with
-  single-threaded BLAS/OpenMP flags, strict byte and timeout bounds, SHA-256
-  request/response/source digests, and structured failure diagnostics.
+  `python -m measure_service.nmr_worker` in an isolated subprocess
+  (`MEASURE_NMR_PYTHON`, or the active interpreter when optional dependencies
+  are installed) with single-threaded BLAS/OpenMP flags, strict byte and
+  timeout bounds, SHA-256 request/response/source digests, and structured
+  failure diagnostics.
 - **MCP clients**: own candidate generation and multi-agent critique.
   `measure-service` runs no internal LLM orchestrator and performs no web or
   spectral-database lookup.
@@ -45,7 +46,7 @@ Two forward engine routes are declared explicitly with zero silent fallback:
 | Engine | Dependencies | Scope and qualification limits |
 | --- | --- | --- |
 | `physics_fallback` (default) | `rdkit`, `numpy`, `scipy`, `nmrsim` | Zero-weight rule- and 3D-physics-grounded shift estimator for smoke testing, gate certification, and structural checks. Does not claim neural-grade isomer accuracy; open-world confidence tiers abstain honestly when residuals are wide. |
-| `sota_5fold` (optional) | Public Zenodo NMRNet checkpoints (`doi:10.5281/zenodo.19142375`), `torch`, `ai2-kit`, `ase`, `lmdb`, `unicore` | Requires `MEASURE_NMR_CHECKPOINT_DIR`. Fails closed if checkpoints or runtime dependencies are missing. |
+| `sota_5fold` (reserved) | Planned neural adapter for public Zenodo NMRNet checkpoints (`doi:10.5281/zenodo.19142375`) | Reserved engine name, not yet implemented in this release. `measurement_nmr_capabilities` reports `sota_5fold_available: false` and calls requesting `sota_5fold` fail closed without silent fallback. |
 
 ## Observed evidence versus simulated predictions
 

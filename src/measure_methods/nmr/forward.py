@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-from pathlib import Path
 from typing import Any
 
 from .gates import (
@@ -758,12 +757,17 @@ def _synthesize_2d_correlations(
             if pair in cosy_seen:
                 continue
             cosy_seen.add(pair)
+            s1, s2 = h_shift_by_atom[h1], h_shift_by_atom[h2]
+            if (s1, g1) >= (s2, g2):
+                f2_g, f1_g, f2_ppm, f1_ppm = g1, g2, s1, s2
+            else:
+                f2_g, f1_g, f2_ppm, f1_ppm = g2, g1, s2, s1
             cosy.append(
                 {
-                    "h1_group": pair[0],
-                    "h2_group": pair[1],
-                    "f2_1h_ppm": h_shift_by_atom[h1],
-                    "f1_1h_ppm": h_shift_by_atom[h2],
+                    "h1_group": f2_g,
+                    "h2_group": f1_g,
+                    "f2_1h_ppm": f2_ppm,
+                    "f1_1h_ppm": f1_ppm,
                     "n_bonds": d_bonds,
                 }
             )
@@ -810,9 +814,8 @@ def _synthesize_2d_correlations(
                 }
             )
 
-    # 4. NOESY (3D through-space H...H <= 4.0 A)
-    noesy_seen: set[tuple[str, str]] = set()
-    noesy: list[dict[str, Any]] = []
+    # 4. NOESY (3D through-space H...H <= 4.0 A; keep shortest atom-pair distance per group pair)
+    noesy_best: dict[tuple[str, str], dict[str, Any]] = {}
     for i, h1 in enumerate(active_h):
         g1 = h_group_by_atom[h1]
         pos1 = conf.GetAtomPosition(h1)
@@ -820,21 +823,25 @@ def _synthesize_2d_correlations(
             g2 = h_group_by_atom[h2]
             if g1 == g2:
                 continue
-            dist_a = pos1.Distance(conf.GetAtomPosition(h2))
+            dist_a = float(pos1.Distance(conf.GetAtomPosition(h2)))
             if dist_a <= noesy_cutoff_angstrom:
                 pair = (min(g1, g2), max(g1, g2))
-                if pair in noesy_seen:
-                    continue
-                noesy_seen.add(pair)
-                noesy.append(
-                    {
-                        "h1_group": pair[0],
-                        "h2_group": pair[1],
-                        "f2_1h_ppm": h_shift_by_atom[h1],
-                        "f1_1h_ppm": h_shift_by_atom[h2],
-                        "distance_angstrom": round(float(dist_a), 3),
+                s1, s2 = h_shift_by_atom[h1], h_shift_by_atom[h2]
+                if (s1, g1) >= (s2, g2):
+                    f2_g, f1_g, f2_ppm, f1_ppm = g1, g2, s1, s2
+                else:
+                    f2_g, f1_g, f2_ppm, f1_ppm = g2, g1, s2, s1
+                dist_r = round(dist_a, 3)
+                prev = noesy_best.get(pair)
+                if prev is None or dist_r < prev["distance_angstrom"]:
+                    noesy_best[pair] = {
+                        "h1_group": f2_g,
+                        "h2_group": f1_g,
+                        "f2_1h_ppm": f2_ppm,
+                        "f1_1h_ppm": f1_ppm,
+                        "distance_angstrom": dist_r,
                     }
-                )
+    noesy = list(noesy_best.values())
 
     return {
         "cosy": sorted(cosy, key=lambda r: (r["f2_1h_ppm"], r["f1_1h_ppm"])),
@@ -847,16 +854,16 @@ def _synthesize_2d_correlations(
 def _check_sota_5fold_available() -> tuple[bool, str]:
     ckpt_dir = os.environ.get("MEASURE_NMR_CHECKPOINT_DIR", "").strip()
     if not ckpt_dir:
-        return False, "MEASURE_NMR_CHECKPOINT_DIR is not configured"
-    root = Path(ckpt_dir)
-    if not root.is_dir():
-        return False, f"Checkpoint directory does not exist: {ckpt_dir}"
-    try:
-        __import__("torch")
-        __import__("ai2_kit")
-    except ImportError as exc:
-        return False, f"Optional neural dependency missing ({exc.name})"
-    return True, "sota_5fold checkpoints and runtime detected"
+        return (
+            False,
+            "sota_5fold neural inference adapter is not yet implemented "
+            "(and MEASURE_NMR_CHECKPOINT_DIR is not configured); use physics_fallback",
+        )
+    return (
+        False,
+        "sota_5fold neural inference adapter is not yet implemented in this release; "
+        "use physics_fallback",
+    )
 
 
 def simulate_nmr_1d_2d(
@@ -877,15 +884,10 @@ def simulate_nmr_1d_2d(
             f"Unsupported forward engine {engine!r}; choose from {SUPPORTED_FORWARD_ENGINES}"
         )
     if engine == "sota_5fold":
-        ok, reason = _check_sota_5fold_available()
-        if not ok:
-            raise RuntimeError(
-                f"Forward engine 'sota_5fold' is unavailable ({reason}); "
-                "refusing silent fallback to physics_fallback"
-            )
+        _, reason = _check_sota_5fold_available()
         raise RuntimeError(
-            "Forward engine 'sota_5fold' adapter requires Zenodo 19142375 checkpoint weights "
-            "and Uni-Core runtime; use engine='physics_fallback' when checkpoints are absent"
+            f"Forward engine 'sota_5fold' is unavailable ({reason}); "
+            "refusing silent fallback to physics_fallback"
         )
 
     Chem, AllChem, _ = _require_rdkit()

@@ -19,19 +19,23 @@ def _has_nmr_deps() -> bool:
 
 if not _has_nmr_deps():
     pytest.skip(
-        "optional measure_nmr dependencies (rdkit, numpy, scipy) are not installed",
+        "optional measure_methods.nmr dependencies (rdkit, numpy, scipy) are not installed",
         allow_module_level=True,
     )
 
-from measure_nmr.forward import generate_boltzmann_conformers, simulate_nmr_1d_2d  # noqa: E402
-from measure_nmr.gates import (  # noqa: E402
+from measure_methods.nmr.forward import (  # noqa: E402
+    _check_sota_5fold_available,
+    generate_boltzmann_conformers,
+    simulate_nmr_1d_2d,
+)
+from measure_methods.nmr.gates import (  # noqa: E402
     detect_intramolecular_chelate_hydrogens,
     evaluate_25_gates,
     parse_structure_input,
     perceive_topicity,
     standardize_structure,
 )
-from measure_nmr.scoring import (  # noqa: E402
+from measure_methods.nmr.scoring import (  # noqa: E402
     UNMATCHED_1H_PENALTY_PPM,
     UNMATCHED_13C_PENALTY_PPM,
     align_1h_hungarian,
@@ -40,8 +44,8 @@ from measure_nmr.scoring import (  # noqa: E402
     predict_2d_discriminators,
     verify_candidate_pool,
 )
-from measure_nmr.solvents import resolve_solvent  # noqa: E402
-from measure_nmr.stoichiometry import summarize_stoichiometry  # noqa: E402
+from measure_methods.nmr.solvents import resolve_solvent  # noqa: E402
+from measure_methods.nmr.stoichiometry import summarize_stoichiometry  # noqa: E402
 from measure_service import nmr_backend, nmr_sessions  # noqa: E402
 
 
@@ -92,6 +96,25 @@ def test_v05_25_hard_rdkit_gates_bredt_trans_cycloalkene_and_stereo():
     flat_chiral = evaluate_25_gates("CC(O)CC", require_complete_stereo=True)
     failed_ids = {g["gate_id"] for g in flat_chiral["gates"] if not g["passed"]}
     assert "STEREO_GATE_1" in failed_ids
+
+    # Unspecified stereogenic double bond (CC=CC) fails STEREO_GATE_1; specified E-but-2-ene
+    # and terminal propene pass STEREO_GATE_1
+    flat_alkene = evaluate_25_gates("CC=CC", require_complete_stereo=True)
+    assert "STEREO_GATE_1" in {g["gate_id"] for g in flat_alkene["gates"] if not g["passed"]}
+    assert evaluate_25_gates("C/C=C/C", require_complete_stereo=True)["passed_all"] is True
+    assert evaluate_25_gates("C=CC", require_complete_stereo=True)["passed_all"] is True
+
+    # Aldehydes with implicit H (acetaldehyde CC=O, benzaldehyde) pass RDKIT_GATE_18 >= 195 ppm
+    acetald = evaluate_25_gates(
+        "CC=O",
+        stoichiometry=summarize_stoichiometry("C2H4O"),
+        solvent=cdcl3,
+        experimental_13c_peaks=[200.5, 31.2],
+    )
+    assert acetald["passed_constitutional"] is True
+    # Formate ester lacks ketone/aldehyde/allene carbonyl and fails RDKIT_GATE_18 >= 195 ppm
+    formate = evaluate_25_gates("O=COC", experimental_13c_peaks=[200.5, 51.0])
+    assert "RDKIT_GATE_18" in {g["gate_id"] for g in formate["gates"] if not g["passed"]}
 
     # Bredt bridgehead alkene (bicyclo[2.2.1]hept-1-ene) fails RDKIT_GATE_12 & STEREO_GATE_3
     bredt = evaluate_25_gates("C1=C2CCC(C1)C2")
@@ -279,6 +302,27 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     pred_2d = predict_2d_discriminators("CCOC(=O)C", "CCC(=O)OC", solvent_name="CDCl3")
     assert len(pred_2d["discriminators"]["hmbc"]["unique_to_candidate_a"]) >= 1
 
+    # Atom-order-equivalent SMILES must yield zero spurious COSY/NOESY/HSQC/HMBC discriminators
+    same_2d = predict_2d_discriminators("CCOC(=O)C", "CC(=O)OCC", solvent_name="CDCl3")
+    for kind in ("cosy", "hsqc", "hmbc", "noesy"):
+        assert same_2d["discriminators"][kind]["unique_to_candidate_a"] == []
+        assert same_2d["discriminators"][kind]["unique_to_candidate_b"] == []
+    for kind in ("cosy", "noesy"):
+        for pk in same_2d["candidate_a_2d"][kind]:
+            assert pk["f2_1h_ppm"] >= pk["f1_1h_ppm"]
+
+    # Direct verify_candidate_pool with empty peak lists must score 0.0 and abstain honestly
+    empty_res = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[],
+        candidates=[{"label": "ethyl_acetate", "structure": "CCOC(=O)C"}],
+    )
+    assert empty_res["abstain"] is True
+    assert empty_res["confidence_tier"] == "underdetermined"
+    assert empty_res["leaderboard"][0]["score"] == 0.0
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
@@ -288,6 +332,13 @@ def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypat
     assert caps["capabilities"]["blind_isolation_audit_clean"] is True
     assert caps["capabilities"]["packages"]["rdkit"] is not None
     assert caps["capabilities"]["sota_5fold_available"] is False
+
+    # Even if MEASURE_NMR_CHECKPOINT_DIR points to an existing directory, sota_5fold
+    # must not falsely advertise availability while the neural adapter is unimplemented
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(tmp_path))
+    sota_ok, sota_note = _check_sota_5fold_available()
+    assert sota_ok is False
+    assert "not yet implemented" in sota_note
 
     # Requesting sota_5fold without checkpoints must fail closed (no silent fallback)
     with pytest.raises(nmr_backend.NMRBackendError, match="sota_5fold"):

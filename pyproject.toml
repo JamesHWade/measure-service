@@ -63,7 +63,7 @@ testpaths = ["tests"]
 markers = [
   "r_backend: requires R, measure, and the corrected measure.sec backend",
   "bo_backend: requires MEASURE_BO_PYTHON with the optional public BO-MCP backend",
-  "nmr_backend: requires optional measure_nmr RDKit/NumPy/SciPy dependencies",
+  "nmr_backend: requires optional measure_methods.nmr RDKit/NumPy/SciPy dependencies",
 ]
 
 [tool.ruff]

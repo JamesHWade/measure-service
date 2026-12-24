@@ -1,9 +1,8 @@
 """Pure-Python + optional RDKit/SciPy chemically grounded 1D/2D NMR verifier.
 
-This package is intentionally independent of MCP, SQLite, HTTP, and R.
-It follows the same boundary as ``measure_methods`` so it can be audited,
-tested, and reused standalone or invoked through ``measure-service``'s bounded
-subprocess sidecar.
+Lives under ``measure_methods.nmr`` so numerical NMR calculations stay
+independent of MCP, SQLite, HTTP, and R while being audited, tested, and
+reused standalone or invoked through ``measure_service.nmr_worker``.
 """
 
 from __future__ import annotations

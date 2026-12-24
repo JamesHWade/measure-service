@@ -21,7 +21,7 @@ def _require_scipy() -> tuple[Any, Any]:
         from scipy.optimize import linear_sum_assignment
     except ImportError as exc:
         raise RuntimeError(
-            "NumPy and SciPy are required for measure_nmr Hungarian alignment; "
+            "NumPy and SciPy are required for measure_methods.nmr Hungarian alignment; "
             "install the optional 'nmr' extra"
         ) from exc
     return np, linear_sum_assignment
@@ -287,9 +287,11 @@ def _candidate_score(
     """Deterministic zero-offset composite verification score (0..confidence_cap)."""
     if not gate_eval["passed_constitutional"]:
         return 0.0
-    score = 100.0
     mae_1h = align_1h["mae_ppm"]
     mae_13c = align_13c["mae_ppm"]
+    if mae_1h is None and mae_13c is None:
+        return 0.0
+    score = 100.0
     if mae_13c is not None:
         # 13C MAE: 1.5 ppm -> ~6 pt penalty; 5 ppm -> ~20 pt penalty
         score -= min(55.0, 4.0 * mae_13c)
@@ -574,12 +576,19 @@ def predict_2d_discriminators(
         f1_key: str,
         tol_f2: float,
         tol_f1: float,
+        *,
+        symmetric: bool = False,
     ) -> list[dict[str, Any]]:
         unique = []
         for pk in peaks_src:
             x, y = float(pk[f2_key]), float(pk[f1_key])
             matched = any(
-                abs(x - float(r[f2_key])) <= tol_f2 and abs(y - float(r[f1_key])) <= tol_f1
+                (abs(x - float(r[f2_key])) <= tol_f2 and abs(y - float(r[f1_key])) <= tol_f1)
+                or (
+                    symmetric
+                    and abs(x - float(r[f1_key])) <= tol_f2
+                    and abs(y - float(r[f2_key])) <= tol_f1
+                )
                 for r in peaks_ref
             )
             if not matched:
@@ -592,15 +601,19 @@ def predict_2d_discriminators(
 
     discriminators: dict[str, dict[str, list[dict[str, Any]]]] = {}
     specs = (
-        ("cosy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm),
-        ("hsqc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm),
-        ("hmbc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm),
-        ("noesy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm),
+        ("cosy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm, True),
+        ("hsqc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm, False),
+        ("hmbc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm, False),
+        ("noesy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm, True),
     )
-    for exp_kind, k2, k1, t2, t1 in specs:
+    for exp_kind, k2, k1, t2, t1, sym in specs:
         discriminators[exp_kind] = {
-            "unique_to_candidate_a": _find_unique(c_a[exp_kind], c_b[exp_kind], k2, k1, t2, t1),
-            "unique_to_candidate_b": _find_unique(c_b[exp_kind], c_a[exp_kind], k2, k1, t2, t1),
+            "unique_to_candidate_a": _find_unique(
+                c_a[exp_kind], c_b[exp_kind], k2, k1, t2, t1, symmetric=sym
+            ),
+            "unique_to_candidate_b": _find_unique(
+                c_b[exp_kind], c_a[exp_kind], k2, k1, t2, t1, symmetric=sym
+            ),
         }
 
     return {
@@ -734,10 +747,17 @@ def verify_candidate_pool(
         row["rank"] = rank
         row["posterior_probability"] = prob
 
-    abstain = confidence["tier"] == "underdetermined" or not any(
-        r["passed_constitutional"] for r in evaluated
+    has_spectral_evidence = bool(experimental_1h_peaks) or bool(experimental_13c_peaks)
+    abstain = (
+        (not has_spectral_evidence)
+        or confidence["tier"] == "underdetermined"
+        or not any(r["passed_constitutional"] for r in evaluated)
     )
     abstention_reasons: list[str] = []
+    if not has_spectral_evidence:
+        abstention_reasons.append(
+            "No experimental 1H or 13C peaks were supplied (zero spectral evidence)"
+        )
     if not any(r["passed_constitutional"] for r in evaluated):
         abstention_reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
     if confidence["tier"] == "underdetermined":

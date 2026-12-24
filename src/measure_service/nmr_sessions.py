@@ -7,7 +7,7 @@ import math
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .nmr_backend import run_nmr_sidecar
 from .nmr_schema import ensure_nmr_schema
@@ -100,6 +100,14 @@ class NMRVerifyRequest(BaseModel):
             out.append(num)
         return out
 
+    @model_validator(mode="after")
+    def _require_non_empty_peaks(self) -> NMRVerifyRequest:
+        if not self.experimental_1h_peaks and not self.experimental_13c_peaks:
+            raise ValueError(
+                "At least one experimental 1H or 13C peak is required for verification"
+            )
+        return self
+
 
 class NMRValidateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -143,6 +151,14 @@ class NMRCompareRequest(BaseModel):
         if not isinstance(v, list):
             raise ValueError("experimental_13c_peaks must be a list of finite numbers")
         return [_finite_number(x, "experimental_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _require_non_empty_peaks(self) -> NMRCompareRequest:
+        if not self.experimental_1h_peaks and not self.experimental_13c_peaks:
+            raise ValueError(
+                "At least one experimental 1H or 13C peak is required for isomer comparison"
+            )
+        return self
 
 
 class NMRPredict2DRequest(BaseModel):

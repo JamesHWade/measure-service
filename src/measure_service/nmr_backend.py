@@ -1,10 +1,10 @@
-"""Optional isolated subprocess adapter for the measure_nmr verification engine.
+"""Optional isolated subprocess adapter for the measure_methods.nmr verification engine.
 
 Mirrors ``optimizer_backend.py``: the service process validates and hashes bounded
 JSON inputs, then invokes an isolated CPU-only Python sidecar running
-``python -m measure_nmr.cli`` with single-threaded math libraries and blind
-file-access isolation. No cheminformatics or ML dependencies are imported into
-the core ``measure-service`` process, and no fallback is substituted if the
+``python -m measure_service.nmr_worker`` with single-threaded math libraries and
+blind file-access isolation. No cheminformatics or ML dependencies are imported
+into the core ``measure-service`` process, and no fallback is substituted if the
 configured backend or requested forward engine is unavailable.
 """
 
@@ -29,7 +29,8 @@ MAX_REQUEST_BYTES = 1_048_576
 MAX_RESPONSE_BYTES = 2_097_152
 SIDECAR_TIMEOUT_SECONDS = 90
 
-_NMR_PACKAGE_DIR = Path(__file__).resolve().parent.parent / "measure_nmr"
+_NMR_PACKAGE_DIR = Path(__file__).resolve().parent.parent / "measure_methods" / "nmr"
+_NMR_WORKER_PATH = Path(__file__).resolve().parent / "nmr_worker.py"
 
 
 class NMRBackendError(RuntimeError):
@@ -44,7 +45,13 @@ def _source_sha256_manifest() -> dict[str, str]:
     manifest: dict[str, str] = {}
     if _NMR_PACKAGE_DIR.is_dir():
         for py_file in sorted(_NMR_PACKAGE_DIR.glob("*.py")):
-            manifest[py_file.name] = hashlib.sha256(py_file.read_bytes()).hexdigest()
+            manifest[f"measure_methods/nmr/{py_file.name}"] = hashlib.sha256(
+                py_file.read_bytes()
+            ).hexdigest()
+    if _NMR_WORKER_PATH.is_file():
+        manifest["measure_service/nmr_worker.py"] = hashlib.sha256(
+            _NMR_WORKER_PATH.read_bytes()
+        ).hexdigest()
     return manifest
 
 
@@ -74,7 +81,7 @@ def _sidecar_env() -> dict[str, str]:
         if val:
             env[passthrough] = val
     # Ensure src/ is importable when running from an editable or separate interpreter
-    src_root = str(_NMR_PACKAGE_DIR.parent)
+    src_root = str(_NMR_PACKAGE_DIR.parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
     if src_root not in existing_pp.split(os.pathsep):
         env["PYTHONPATH"] = f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root
@@ -120,7 +127,7 @@ def run_nmr_sidecar(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
-            [python_exe, "-m", "measure_nmr.cli"],
+            [python_exe, "-m", "measure_service.nmr_worker"],
             input=raw_request,
             capture_output=True,
             timeout=SIDECAR_TIMEOUT_SECONDS,

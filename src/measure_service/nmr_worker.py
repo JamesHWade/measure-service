@@ -1,4 +1,4 @@
-"""Bounded stdin/stdout JSON sidecar entrypoint for measure_nmr (blind isolation active)."""
+"""Bounded stdin/stdout JSON sidecar entrypoint for measure_methods.nmr (blind isolation active)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,19 @@ import importlib.metadata
 import json
 import platform
 import sys
+from pathlib import Path
 from typing import Any
 
-from .forward import SUPPORTED_FORWARD_ENGINES, _check_sota_5fold_available
-from .gates import evaluate_25_gates, standardize_structure
-from .isolation import audit_no_network_or_db_imports, blind_file_isolation
-from .scoring import compare_isomers_mcs_parity, predict_2d_discriminators, verify_candidate_pool
-from .solvents import list_solvents, resolve_solvent
-from .stoichiometry import summarize_stoichiometry
+from measure_methods.nmr.forward import SUPPORTED_FORWARD_ENGINES, _check_sota_5fold_available
+from measure_methods.nmr.gates import evaluate_25_gates, standardize_structure
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports, blind_file_isolation
+from measure_methods.nmr.scoring import (
+    compare_isomers_mcs_parity,
+    predict_2d_discriminators,
+    verify_candidate_pool,
+)
+from measure_methods.nmr.solvents import list_solvents, resolve_solvent
+from measure_methods.nmr.stoichiometry import summarize_stoichiometry
 
 REQUEST_SCHEMA = "measure-service-nmr-request/1"
 RESPONSE_SCHEMA = "measure-service-nmr-response/1"
@@ -28,7 +33,9 @@ def _package_version(name: str) -> str | None:
 
 def _capabilities() -> dict[str, Any]:
     sota_ok, sota_note = _check_sota_5fold_available()
-    violations = audit_no_network_or_db_imports()
+    violations = audit_no_network_or_db_imports() + audit_no_network_or_db_imports(
+        Path(__file__).resolve()
+    )
     return {
         "python_version": platform.python_version(),
         "platform": platform.platform(),
