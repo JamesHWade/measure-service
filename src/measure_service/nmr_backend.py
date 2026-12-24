@@ -76,7 +76,12 @@ def _sidecar_env() -> dict[str, str]:
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
     }
-    for passthrough in ("MEASURE_NMR_CHECKPOINT_DIR", "NMR_BENCHMARK_DATA_DIR", "PYTHONPATH"):
+    for passthrough in (
+        "MEASURE_NMR_CHECKPOINT_DIR",
+        "MEASURE_NMR_DEVICE",
+        "NMR_BENCHMARK_DATA_DIR",
+        "PYTHONPATH",
+    ):
         val = os.environ.get(passthrough)
         if val:
             env[passthrough] = val

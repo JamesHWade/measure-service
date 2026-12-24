@@ -39,14 +39,18 @@ environment:
 
 ```sh
 pip install 'measure-service[nmr]'
+# Optional pure-PyTorch 3D SE(3)-equivariant NMRNet forward engine (MPS/CUDA/CPU)
+pip install 'measure-service[nmr,nmr-neural]'
+python scripts/download_nmrnet_weights.py --nuclei H C
+export MEASURE_NMR_CHECKPOINT_DIR="$HOME/.cache/measure-nmr/nmrnet"
 ```
 
 Two forward engine routes are declared explicitly with zero silent fallback:
 
 | Engine | Dependencies | Scope and qualification limits |
 | --- | --- | --- |
-| `physics_fallback` (default) | `rdkit`, `numpy`, `scipy`, `nmrsim` | Zero-weight rule- and 3D-physics-grounded shift estimator for smoke testing, gate certification, and structural checks. Does not claim neural-grade isomer accuracy; open-world confidence tiers abstain honestly when residuals are wide. |
-| `sota_5fold` (reserved) | Planned neural adapter for public Zenodo NMRNet checkpoints (`doi:10.5281/zenodo.19142375`) | Reserved engine name, not yet implemented in this release. `measurement_nmr_capabilities` reports `sota_5fold_available: false` and calls requesting `sota_5fold` fail closed without silent fallback. |
+| `physics_fallback` (default) | `rdkit`, `numpy`, `scipy`, `nmrsim` | Zero-weight rule- and 3D-physics-grounded shift estimator for smoke testing, gate certification, and structural checks. Does not claim neural-grade isomer accuracy. Open-world confidence tiers abstain honestly when residuals are wide. |
+| `sota_5fold` | `torch` (`[nmr-neural]`) plus local stripped `weights_only=True` liquid-state NMRNet checkpoints (`doi:10.5281/zenodo.19142375`) | Pure-PyTorch 15-layer 3D SE(3)-equivariant pair-bias transformer (`UniMat` architecture, MIT code, CC-BY-4.0 weights) with zero `unicore`, `sklearn`, or CUDA dependencies. Runs on Apple Silicon MPS, CUDA, and CPU, exposing Boltzmann-averaged shifts and per-resonance 5-fold epistemic uncertainty (`epistemic_std_ppm`). Fails closed without silent fallback when `torch` or checkpoints are absent. |
 
 ## Observed evidence versus simulated predictions
 
@@ -137,9 +141,10 @@ spectrum, catching a peak-picking overlap artifact via bounded ppm-window
 Lorentzian deconvolution, recording an append-only peak revision, re-verifying
 with preserved history, and writing an offline HTML report that embeds the
 measured 1D window and Lorentzian fit SVG.
-`examples/nmr_multimodal_elucidation.py` links measured 600 MHz Ibuprofen
-edited-HSQC cross-peaks, HRMS `[M-H]-` exact mass, and FTIR functional-group
-bands to resolve formula and isomer structure without assuming a prior formula.
+`examples/nmr_multimodal_elucidation.py` links synthetic textbook-shift
+Ibuprofen edited-HSQC cross-peaks, HRMS `[M-H]-` exact mass, and FTIR
+functional-group bands to resolve formula and isomer structure without assuming
+a prior formula.
 `scripts/evaluate_nmr_multimodal.py` runs the frozen blind comparison of
 1D-only versus 1D plus measured 2D versus specimen-linked NMR plus MS/IR with
 paired Wilson 95% confidence intervals and negative controls.

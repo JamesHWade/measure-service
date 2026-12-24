@@ -1,0 +1,596 @@
+"""Pure-PyTorch 3D SE(3)-equivariant NMRNet (Uni-Mol / UniMat) inference engine (#150).
+
+Zero ``unicore``, ``sklearn``, ``ase``, CUDA, network, or SQLite dependencies:
+loads stripped ``weights_only=True`` liquid-state 5-fold NMRNet checkpoints
+(Zenodo 19142375, CC-BY-4.0 weights / MIT architecture) from
+``MEASURE_NMR_CHECKPOINT_DIR`` and runs natively on Apple Silicon MPS, CUDA, or CPU.
+
+Kept strictly inside ``measure_methods.nmr`` so ``audit_no_network_or_db_imports()``
+verifies complete offline blind isolation.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+# Default manifest schema written by scripts/download_nmrnet_weights.py
+NMRNET_MANIFEST_SCHEMA = "measure-nmrnet-manifest/1"
+
+
+@dataclass(frozen=True)
+class CheckpointStatus:
+    available: bool
+    reason: str
+    checkpoint_dir: str | None
+    device: str | None
+    manifest_schema: str | None
+    zenodo_doi: str | None
+    ensembles: dict[str, dict[str, Any]]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "available": self.available,
+            "reason": self.reason,
+            "checkpoint_dir": self.checkpoint_dir,
+            "device": self.device,
+            "manifest_schema": self.manifest_schema,
+            "zenodo_doi": self.zenodo_doi,
+            "ensembles": self.ensembles,
+        }
+
+
+def _select_device(torch_mod: Any) -> str:
+    override = os.environ.get("MEASURE_NMR_DEVICE", "").strip().lower()
+    if override in {"cpu", "mps", "cuda"}:
+        return override
+    if (
+        getattr(torch_mod.backends, "mps", None) is not None
+        and torch_mod.backends.mps.is_available()
+    ):
+        return "mps"
+    if torch_mod.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
+def inspect_sota_5fold_checkpoints(checkpoint_dir: str | Path | None = None) -> CheckpointStatus:
+    """Inspect whether PyTorch and local weights_only NMRNet checkpoints are ready."""
+    raw_dir = (
+        str(checkpoint_dir)
+        if checkpoint_dir is not None
+        else os.environ.get("MEASURE_NMR_CHECKPOINT_DIR", "").strip()
+    )
+    if not raw_dir:
+        return CheckpointStatus(
+            available=False,
+            reason=(
+                "MEASURE_NMR_CHECKPOINT_DIR is not configured; download stripped liquid-state "
+                "NMRNet weights with scripts/download_nmrnet_weights.py or use engine='physics_fallback'"
+            ),
+            checkpoint_dir=None,
+            device=None,
+            manifest_schema=None,
+            zenodo_doi=None,
+            ensembles={},
+        )
+
+    root = Path(raw_dir).expanduser().resolve()
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        return CheckpointStatus(
+            available=False,
+            reason=(
+                f"NMRNet manifest.json not found under {root}; run "
+                "scripts/download_nmrnet_weights.py to populate safe weights_only checkpoints"
+            ),
+            checkpoint_dir=str(root),
+            device=None,
+            manifest_schema=None,
+            zenodo_doi=None,
+            ensembles={},
+        )
+
+    try:
+        import torch
+    except ImportError:
+        return CheckpointStatus(
+            available=False,
+            reason=(
+                "PyTorch is not installed; install the optional 'nmr-neural' extra "
+                "(pip install 'measure-service[nmr,nmr-neural]') or use engine='physics_fallback'"
+            ),
+            checkpoint_dir=str(root),
+            device=None,
+            manifest_schema=None,
+            zenodo_doi=None,
+            ensembles={},
+        )
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return CheckpointStatus(
+            available=False,
+            reason=f"Invalid NMRNet manifest.json at {manifest_path}: {exc}",
+            checkpoint_dir=str(root),
+            device=None,
+            manifest_schema=None,
+            zenodo_doi=None,
+            ensembles={},
+        )
+
+    dict_rel = manifest.get("dict_file", "mol_dict.txt")
+    if not (root / dict_rel).is_file():
+        return CheckpointStatus(
+            available=False,
+            reason=f"Dictionary file {dict_rel!r} missing under {root}",
+            checkpoint_dir=str(root),
+            device=None,
+            manifest_schema=manifest.get("schema"),
+            zenodo_doi=manifest.get("zenodo_doi"),
+            ensembles={},
+        )
+
+    ensembles_raw = manifest.get("ensembles", {})
+    summary: dict[str, dict[str, Any]] = {}
+    for nuc in ("H", "C", "All"):
+        ens = ensembles_raw.get(nuc)
+        if not isinstance(ens, dict):
+            continue
+        folds_map = ens.get("folds", {})
+        present_folds: list[int] = []
+        fold_digests: dict[str, str] = {}
+        for fold_key, fmeta in sorted(folds_map.items(), key=lambda kv: int(kv[0])):
+            rel = fmeta.get("file")
+            if rel and (root / rel).is_file():
+                present_folds.append(int(fold_key))
+                fold_digests[str(fold_key)] = str(fmeta.get("sha256", ""))[:16]
+        if present_folds:
+            summary[nuc] = {
+                "n_folds": len(present_folds),
+                "folds": present_folds,
+                "mean": ens.get("mean"),
+                "scale": ens.get("scale"),
+                "fold_sha256_prefixes": fold_digests,
+            }
+
+    has_h = "H" in summary or "All" in summary
+    has_c = "C" in summary or "All" in summary
+    if not (has_h and has_c):
+        return CheckpointStatus(
+            available=False,
+            reason=(
+                f"Incomplete NMRNet checkpoints in {root}: need both H and C (or All) folds; "
+                f"found ensembles {sorted(summary)}"
+            ),
+            checkpoint_dir=str(root),
+            device=_select_device(torch),
+            manifest_schema=manifest.get("schema"),
+            zenodo_doi=manifest.get("zenodo_doi"),
+            ensembles=summary,
+        )
+
+    dev = _select_device(torch)
+    h_n = summary.get("H", summary.get("All", {})).get("n_folds", 0)
+    c_n = summary.get("C", summary.get("All", {})).get("n_folds", 0)
+    return CheckpointStatus(
+        available=True,
+        reason=(
+            f"NMRNet 3D SE(3)-equivariant neural engine ready on {dev} "
+            f"(1H folds={h_n}, 13C folds={c_n})"
+        ),
+        checkpoint_dir=str(root),
+        device=dev,
+        manifest_schema=manifest.get("schema"),
+        zenodo_doi=manifest.get("zenodo_doi"),
+        ensembles=summary,
+    )
+
+
+def _build_unimat_module(
+    torch_mod: Any,
+    *,
+    vocab_size: int,
+    embed_dim: int = 512,
+    ffn_embed_dim: int = 2048,
+    attention_heads: int = 64,
+    encoder_layers: int = 15,
+    gaussian_k: int = 128,
+    node_head_name: str = "nmr_head",
+    num_classes: int = 1,
+    padding_idx: int = 0,
+) -> Any:
+    """Construct pure-PyTorch UniMat 3D pair-bias transformer matching NMRNet state_dicts."""
+    nn = torch_mod.nn
+    F = torch_mod.nn.functional
+
+    class _GaussianLayer(nn.Module):
+        def __init__(self, k_dim: int, edge_types: int) -> None:
+            super().__init__()
+            self.K = k_dim
+            self.means = nn.Embedding(1, k_dim)
+            self.stds = nn.Embedding(1, k_dim)
+            self.mul = nn.Embedding(edge_types, 1)
+            self.bias = nn.Embedding(edge_types, 1)
+
+        def forward(self, x: Any, edge_type: Any) -> Any:
+            mul = self.mul(edge_type).type_as(x)
+            bias = self.bias(edge_type).type_as(x)
+            x_aff = (mul * x.unsqueeze(-1) + bias).expand(-1, -1, -1, self.K)
+            mean = self.means.weight.float().view(-1)
+            std = self.stds.weight.float().view(-1).abs() + 1e-5
+            # Match upstream unimat.py constant (pi = 3.14159)
+            norm = (2.0 * 3.14159) ** 0.5
+            return torch_mod.exp(-0.5 * (((x_aff.float() - mean) / std) ** 2)) / (norm * std)
+
+    class _NonLinearHead(nn.Module):
+        def __init__(self, in_dim: int, out_dim: int) -> None:
+            super().__init__()
+            self.linear1 = nn.Linear(in_dim, in_dim)
+            self.linear2 = nn.Linear(in_dim, out_dim)
+
+        def forward(self, x: Any) -> Any:
+            return self.linear2(F.gelu(self.linear1(x)))
+
+    class _NodeRegressionHead(nn.Module):
+        def __init__(self, in_dim: int, inner_dim: int, out_dim: int) -> None:
+            super().__init__()
+            self.dense = nn.Linear(in_dim, inner_dim)
+            self.out_proj = nn.Linear(inner_dim, out_dim)
+
+        def forward(self, x: Any) -> Any:
+            return self.out_proj(torch_mod.tanh(self.dense(x)))
+
+    class _SelfMultiheadAttention(nn.Module):
+        def __init__(self, d_model: int, n_heads: int) -> None:
+            super().__init__()
+            self.embed_dim = d_model
+            self.num_heads = n_heads
+            self.head_dim = d_model // n_heads
+            self.scaling = self.head_dim**-0.5
+            self.in_proj = nn.Linear(d_model, d_model * 3)
+            self.out_proj = nn.Linear(d_model, d_model)
+
+        def forward(self, query: Any, attn_bias: Any) -> tuple[Any, Any]:
+            bsz, seq_len, d_model = query.size()
+            q, k, v = self.in_proj(query).chunk(3, dim=-1)
+            q = (
+                q.view(bsz, seq_len, self.num_heads, self.head_dim)
+                .transpose(1, 2)
+                .contiguous()
+                .view(bsz * self.num_heads, seq_len, self.head_dim)
+                * self.scaling
+            )
+            k = (
+                k.view(bsz, seq_len, self.num_heads, self.head_dim)
+                .transpose(1, 2)
+                .contiguous()
+                .view(bsz * self.num_heads, seq_len, self.head_dim)
+            )
+            v = (
+                v.view(bsz, seq_len, self.num_heads, self.head_dim)
+                .transpose(1, 2)
+                .contiguous()
+                .view(bsz * self.num_heads, seq_len, self.head_dim)
+            )
+            attn_weights = torch_mod.bmm(q, k.transpose(1, 2)) + attn_bias
+            attn_probs = F.softmax(attn_weights, dim=-1)
+            o = torch_mod.bmm(attn_probs, v)
+            o = (
+                o.view(bsz, self.num_heads, seq_len, self.head_dim)
+                .transpose(1, 2)
+                .contiguous()
+                .view(bsz, seq_len, d_model)
+            )
+            return self.out_proj(o), attn_weights
+
+    class _TransformerEncoderLayer(nn.Module):
+        def __init__(self, d_model: int, d_ffn: int, n_heads: int) -> None:
+            super().__init__()
+            self.self_attn = _SelfMultiheadAttention(d_model, n_heads)
+            self.self_attn_layer_norm = nn.LayerNorm(d_model)
+            self.fc1 = nn.Linear(d_model, d_ffn)
+            self.fc2 = nn.Linear(d_ffn, d_model)
+            self.final_layer_norm = nn.LayerNorm(d_model)
+
+        def forward(self, x: Any, attn_bias: Any) -> tuple[Any, Any]:
+            res = x
+            x_norm = self.self_attn_layer_norm(x)
+            attn_out, attn_weights = self.self_attn(x_norm, attn_bias)
+            x = res + attn_out
+
+            res = x
+            x_norm = self.final_layer_norm(x)
+            x = res + self.fc2(F.gelu(self.fc1(x_norm)))
+            return x, attn_weights
+
+    class _TransformerEncoderWithPair(nn.Module):
+        def __init__(self, n_layers: int, d_model: int, d_ffn: int, n_heads: int) -> None:
+            super().__init__()
+            self.emb_layer_norm = nn.LayerNorm(d_model)
+            self.final_layer_norm = nn.LayerNorm(d_model)
+            self.layers = nn.ModuleList(
+                [_TransformerEncoderLayer(d_model, d_ffn, n_heads) for _ in range(n_layers)]
+            )
+
+        def forward(self, emb: Any, attn_mask: Any, padding_mask: Any = None) -> Any:
+            x = self.emb_layer_norm(emb)
+            seq_len = x.size(1)
+            if padding_mask is not None:
+                x = x * (1.0 - padding_mask.unsqueeze(-1).type_as(x))
+                attn_mask = attn_mask.view(x.size(0), -1, seq_len, seq_len)
+                attn_mask = attn_mask.masked_fill(
+                    padding_mask.unsqueeze(1).unsqueeze(2).to(torch_mod.bool),
+                    float("-inf"),
+                )
+                attn_mask = attn_mask.view(-1, seq_len, seq_len)
+            for layer in self.layers:
+                x, attn_mask = layer(x, attn_mask)
+            return self.final_layer_norm(x)
+
+    class _UniMatNMRNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.padding_idx = padding_idx
+            self.embed_tokens = nn.Embedding(vocab_size, embed_dim, padding_idx=padding_idx)
+            self.gbf = _GaussianLayer(gaussian_k, vocab_size * vocab_size)
+            self.gbf_proj = _NonLinearHead(gaussian_k, attention_heads)
+            self.encoder = _TransformerEncoderWithPair(
+                encoder_layers, embed_dim, ffn_embed_dim, attention_heads
+            )
+            self.node_classification_heads = nn.ModuleDict(
+                {node_head_name: _NodeRegressionHead(embed_dim, embed_dim, num_classes)}
+            )
+            self._head_name = node_head_name
+
+        def forward(
+            self,
+            src_tokens: Any,
+            src_distance: Any,
+            src_edge_type: Any,
+        ) -> Any:
+            padding_mask = src_tokens.eq(self.padding_idx)
+            if not bool(padding_mask.any()):
+                padding_mask = None
+            x = self.embed_tokens(src_tokens)
+            n_node = src_edge_type.size(-1)
+            gbf_feat = self.gbf(src_distance, src_edge_type)
+            attn_bias = self.gbf_proj(gbf_feat).permute(0, 3, 1, 2).contiguous()
+            attn_bias = attn_bias.view(-1, n_node, n_node)
+            enc_rep = self.encoder(x, attn_bias, padding_mask=padding_mask)
+            return self.node_classification_heads[self._head_name](enc_rep).squeeze(-1)
+
+    return _UniMatNMRNet()
+
+
+class _LoadedEnsemble:
+    """In-memory cache of loaded pure-PyTorch NMRNet folds for one checkpoint directory."""
+
+    def __init__(self, root: Path, manifest: dict[str, Any], device: str) -> None:
+        import torch
+
+        self.root = root
+        self.manifest = manifest
+        self.device = device
+        self.torch = torch
+
+        dict_lines = [
+            line.strip().split()[0]
+            for line in (root / manifest.get("dict_file", "mol_dict.txt"))
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        if "[MASK]" not in dict_lines:
+            dict_lines.append("[MASK]")
+        self.token_to_id: dict[str, int] = {tok: idx for idx, tok in enumerate(dict_lines)}
+        self.pad_id = self.token_to_id.get("[PAD]", 0)
+        self.bos_id = self.token_to_id.get("[CLS]", 1)
+        self.eos_id = self.token_to_id.get("[SEP]", 2)
+        self.unk_id = self.token_to_id.get("[UNK]", 3)
+        self.vocab_size = len(dict_lines)
+
+        self.models: dict[str, list[Any]] = {}
+        self.scalers: dict[str, tuple[float, float]] = {}
+
+        for nuc, ens in manifest.get("ensembles", {}).items():
+            mean_val = float(ens["mean"][0])
+            scale_val = float(ens["scale"][0])
+            fold_models: list[Any] = []
+            for fold_key, fmeta in sorted(ens.get("folds", {}).items(), key=lambda kv: int(kv[0])):
+                pt_path = root / fmeta["file"]
+                if not pt_path.is_file():
+                    continue
+                sd = torch.load(pt_path, map_location="cpu", weights_only=True)
+                # Promote float16 storage weights to float32 for numerically exact MPS/CPU inference
+                sd_f32 = {k: (v.float() if v.is_floating_point() else v) for k, v in sd.items()}
+                v_sz, emb_d = sd_f32["embed_tokens.weight"].shape
+                ffn_d = sd_f32["encoder.layers.0.fc1.weight"].shape[0]
+                n_heads = sd_f32["gbf_proj.linear2.weight"].shape[0]
+                n_layers = sum(
+                    1
+                    for k in sd_f32
+                    if k.startswith("encoder.layers.") and k.endswith(".fc1.weight")
+                )
+                head_name = str(fmeta.get("node_head_name", "nmr_head"))
+                model = _build_unimat_module(
+                    torch,
+                    vocab_size=int(v_sz),
+                    embed_dim=int(emb_d),
+                    ffn_embed_dim=int(ffn_d),
+                    attention_heads=int(n_heads),
+                    encoder_layers=int(n_layers),
+                    node_head_name=head_name,
+                    padding_idx=self.pad_id,
+                )
+                missing, _unexpected = model.load_state_dict(sd_f32, strict=False)
+                if missing:
+                    raise RuntimeError(
+                        f"NMRNet checkpoint {pt_path.name} is missing required inference keys: {missing[:8]}"
+                    )
+                model.eval()
+                model.to(device)
+                fold_models.append(model)
+            if fold_models:
+                self.models[nuc] = fold_models
+                self.scalers[nuc] = (mean_val, scale_val)
+
+    def predict_conformers(
+        self,
+        atom_symbols: list[str],
+        conformer_coords: list[list[tuple[float, float, float]]],
+        conformer_weights: list[float],
+        *,
+        nucleus_key: str,
+    ) -> tuple[list[float], list[float], int]:
+        """Run batched Boltzmann + multi-fold 3D inference; return (mean_ppm, std_ppm, n_folds)."""
+        import numpy as np
+
+        torch = self.torch
+        if nucleus_key not in self.models:
+            if "All" in self.models:
+                nucleus_key = "All"
+            else:
+                raise RuntimeError(
+                    f"No loaded NMRNet ensemble available for nucleus {nucleus_key!r}"
+                )
+
+        fold_models = self.models[nucleus_key]
+        mean_val, scale_val = self.scalers[nucleus_key]
+
+        n_atoms = len(atom_symbols)
+        seq_len = n_atoms + 2
+        tok_ids = (
+            [self.bos_id]
+            + [self.token_to_id.get(sym, self.unk_id) for sym in atom_symbols]
+            + [self.eos_id]
+        )
+        tok_arr = np.asarray(tok_ids, dtype=np.int64)
+        edge_arr = tok_arr[:, None] * self.vocab_size + tok_arr[None, :]
+
+        n_confs = len(conformer_coords)
+        dist_batch = np.zeros((n_confs, seq_len, seq_len), dtype=np.float32)
+        for c_idx, coords in enumerate(conformer_coords):
+            xyz = np.asarray(coords, dtype=np.float32)
+            xyz = xyz - xyz.mean(axis=0, keepdims=True)
+            diff = xyz[:, None, :] - xyz[None, :, :]
+            dmat = np.sqrt(np.maximum(0.0, np.sum(diff * diff, axis=-1)))
+            dist_batch[c_idx, 1:-1, 1:-1] = dmat
+
+        tok_t = torch.from_numpy(np.broadcast_to(tok_arr[None, :], (n_confs, seq_len)).copy()).to(
+            self.device
+        )
+        edge_t = torch.from_numpy(
+            np.broadcast_to(edge_arr[None, :, :], (n_confs, seq_len, seq_len)).copy()
+        ).to(self.device)
+        dist_t = torch.from_numpy(dist_batch).to(self.device)
+        w_arr = np.asarray(conformer_weights, dtype=np.float64)
+        w_arr = w_arr / max(float(w_arr.sum()), 1e-12)
+
+        fold_atom_preds: list[np.ndarray] = []
+        with torch.no_grad():
+            for model in fold_models:
+                raw = (
+                    model(tok_t, dist_t, edge_t)[:, 1:-1].detach().cpu().numpy().astype(np.float64)
+                )
+                ppm = raw * scale_val + mean_val
+                boltz_ppm = np.sum(ppm * w_arr[:, None], axis=0)
+                fold_atom_preds.append(boltz_ppm)
+
+        stacked = np.stack(fold_atom_preds, axis=0)  # (n_folds, n_atoms)
+        mean_ppm = stacked.mean(axis=0)
+        std_ppm = stacked.std(axis=0, ddof=0) if len(fold_models) > 1 else np.zeros(n_atoms)
+        return (
+            [float(v) for v in mean_ppm],
+            [float(v) for v in std_ppm],
+            len(fold_models),
+        )
+
+
+_ENSEMBLE_CACHE: dict[tuple[str, str, str], _LoadedEnsemble] = {}
+
+
+def _get_loaded_ensemble(checkpoint_dir: str | Path | None = None) -> _LoadedEnsemble:
+    status = inspect_sota_5fold_checkpoints(checkpoint_dir)
+    if not status.available or status.checkpoint_dir is None or status.device is None:
+        raise RuntimeError(
+            f"Forward engine 'sota_5fold' is unavailable ({status.reason}); "
+            "refusing silent fallback to physics_fallback"
+        )
+    root = Path(status.checkpoint_dir)
+    manifest_text = (root / "manifest.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
+    cache_key = (str(root), status.device, str(hash(manifest_text)))
+    cached = _ENSEMBLE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    loaded = _LoadedEnsemble(root, manifest, status.device)
+    _ENSEMBLE_CACHE[cache_key] = loaded
+    return loaded
+
+
+def predict_mol_shifts_sota_5fold(
+    mol_h: Any,
+    weighted_confs: list[tuple[int, float]],
+    *,
+    checkpoint_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Predict Boltzmann-averaged per-atom 1H and 13C shifts + 5-fold epistemic std."""
+    ensemble = _get_loaded_ensemble(checkpoint_dir)
+    atom_symbols = [atom.GetSymbol() for atom in mol_h.GetAtoms()]
+    conformer_coords: list[list[tuple[float, float, float]]] = []
+    conformer_weights: list[float] = []
+    n_atoms = mol_h.GetNumAtoms()
+
+    for cid, weight in weighted_confs:
+        conf = mol_h.GetConformer(cid)
+        coords = []
+        for idx in range(n_atoms):
+            pos = conf.GetAtomPosition(idx)
+            coords.append((float(pos.x), float(pos.y), float(pos.z)))
+        conformer_coords.append(coords)
+        conformer_weights.append(float(weight))
+
+    h_indices = [i for i, sym in enumerate(atom_symbols) if sym == "H"]
+    c_indices = [i for i, sym in enumerate(atom_symbols) if sym == "C"]
+
+    atom_h_shifts: dict[int, float] = {}
+    atom_h_stds: dict[int, float] = {}
+    atom_c_shifts: dict[int, float] = {}
+    atom_c_stds: dict[int, float] = {}
+    n_folds_h = 0
+    n_folds_c = 0
+
+    if h_indices:
+        h_mean, h_std, n_folds_h = ensemble.predict_conformers(
+            atom_symbols, conformer_coords, conformer_weights, nucleus_key="H"
+        )
+        for i in h_indices:
+            if math.isfinite(h_mean[i]):
+                atom_h_shifts[i] = float(max(-5.0, min(25.0, h_mean[i])))
+                atom_h_stds[i] = float(max(0.0, h_std[i]))
+
+    if c_indices:
+        c_mean, c_std, n_folds_c = ensemble.predict_conformers(
+            atom_symbols, conformer_coords, conformer_weights, nucleus_key="C"
+        )
+        for i in c_indices:
+            if math.isfinite(c_mean[i]):
+                atom_c_shifts[i] = float(max(-20.0, min(250.0, c_mean[i])))
+                atom_c_stds[i] = float(max(0.0, c_std[i]))
+
+    return {
+        "atom_h_shifts": atom_h_shifts,
+        "atom_h_stds": atom_h_stds,
+        "atom_c_shifts": atom_c_shifts,
+        "atom_c_stds": atom_c_stds,
+        "n_folds_1h": n_folds_h,
+        "n_folds_13c": n_folds_c,
+        "device": ensemble.device,
+        "zenodo_doi": ensemble.manifest.get("zenodo_doi"),
+    }

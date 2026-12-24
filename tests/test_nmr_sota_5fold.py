@@ -1,0 +1,151 @@
+"""Tests for the pure-PyTorch 3D SE(3)-equivariant sota_5fold NMRNet adapter (#150)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from measure_methods.nmr.forward import simulate_nmr_1d_2d
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports
+from measure_methods.nmr.nmrnet import (
+    NMRNET_MANIFEST_SCHEMA,
+    _build_unimat_module,
+    inspect_sota_5fold_checkpoints,
+)
+from measure_methods.nmr.scoring import verify_candidate_pool
+from measure_methods.nmr.solvents import resolve_solvent
+from measure_service import nmr_worker
+
+
+def _write_synthetic_nmrnet_dir(root: Path) -> Path:
+    """Create a tiny valid 2-fold weights_only=True UniMat checkpoint bundle in tmp_path."""
+    import torch
+
+    root.mkdir(parents=True, exist_ok=True)
+    vocab = ["[PAD]", "[CLS]", "[SEP]", "[UNK]", "C", "N", "O", "S", "H", "Cl", "F"]
+    (root / "mol_dict.txt").write_text("\n".join(vocab) + "\n", encoding="utf-8")
+    vocab_size = len(vocab) + 1  # includes [MASK]
+
+    ensembles: dict[str, dict] = {}
+    for nuc, mean_val, scale_val in (("H", 4.5, 2.0), ("C", 65.0, 40.0)):
+        nuc_dir = root / nuc
+        nuc_dir.mkdir(parents=True, exist_ok=True)
+        folds_meta = {}
+        for fold_idx, seed in enumerate((11, 29)):
+            torch.manual_seed(seed)
+            model = _build_unimat_module(
+                torch,
+                vocab_size=vocab_size,
+                embed_dim=16,
+                ffn_embed_dim=32,
+                attention_heads=4,
+                encoder_layers=2,
+                gaussian_k=128,
+                node_head_name="nmr_head",
+                padding_idx=0,
+            )
+            sd = {k: v.detach().half() for k, v in model.state_dict().items()}
+            pt_file = nuc_dir / f"fold_{fold_idx}.pt"
+            torch.save(sd, pt_file)
+            folds_meta[str(fold_idx)] = {
+                "file": f"{nuc}/fold_{fold_idx}.pt",
+                "n_tensors": len(sd),
+                "dtype": "float16",
+                "encoder_layers": 2,
+                "node_head_name": "nmr_head",
+                "sha256": f"{fold_idx:064x}",
+            }
+        ensembles[nuc] = {
+            "scaler_file": f"{nuc}/scaler.json",
+            "mean": [mean_val],
+            "scale": [scale_val],
+            "folds": folds_meta,
+        }
+
+    manifest = {
+        "schema": NMRNET_MANIFEST_SCHEMA,
+        "zenodo_record_id": "synthetic-unit-test",
+        "zenodo_doi": "10.5281/zenodo.synthetic",
+        "dict_file": "mol_dict.txt",
+        "ensembles": ensembles,
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return root
+
+
+def test_nmrnet_module_preserves_blind_ast_isolation_and_fails_closed_when_unconfigured(
+    tmp_path, monkeypatch
+):
+    assert audit_no_network_or_db_imports() == []
+
+    monkeypatch.delenv("MEASURE_NMR_CHECKPOINT_DIR", raising=False)
+    st = inspect_sota_5fold_checkpoints()
+    assert st.available is False
+    assert "MEASURE_NMR_CHECKPOINT_DIR" in st.reason
+
+    # Non-existent or empty checkpoint directory fails closed (no silent fallback)
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(tmp_path / "empty"))
+    st2 = inspect_sota_5fold_checkpoints()
+    assert st2.available is False
+    with pytest.raises(RuntimeError, match="refusing silent fallback"):
+        simulate_nmr_1d_2d("CCO", engine="sota_5fold")
+
+
+@pytest.mark.nmr_backend
+def test_pure_pytorch_sota_5fold_forward_and_epistemic_uncertainty(tmp_path, monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    pytest.importorskip("torch")
+
+    ckpt_dir = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet")
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_dir))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+
+    st = inspect_sota_5fold_checkpoints()
+    assert st.available is True
+    assert st.device == "cpu"
+    assert st.ensembles["H"]["n_folds"] == 2
+    assert st.ensembles["C"]["n_folds"] == 2
+
+    caps = nmr_worker._capabilities()
+    assert caps["sota_5fold_available"] is True
+    assert caps["sota_5fold_checkpoints"]["device"] == "cpu"
+    assert caps["blind_isolation_audit_clean"] is True
+
+    solv, _ = resolve_solvent("CDCl3")
+    sim = simulate_nmr_1d_2d("CCO", solvent=solv, engine="sota_5fold", include_2d=True)
+    assert sim["engine"] == "sota_5fold"
+    assert sim["neural_metadata"]["n_folds_1h"] == 2
+    assert sim["neural_metadata"]["n_folds_13c"] == 2
+    assert sim["neural_metadata"]["device"] == "cpu"
+    assert len(sim["predicted_1h"]) >= 2
+    assert len(sim["predicted_13c"]) == 2
+    # 2-fold ensemble produces finite non-negative epistemic uncertainty per resonance
+    assert all(
+        "epistemic_std_ppm" in g and g["epistemic_std_ppm"] >= 0.0 for g in sim["predicted_1h"]
+    )
+    assert all(
+        "epistemic_std_ppm" in g and g["epistemic_std_ppm"] >= 0.0 for g in sim["predicted_13c"]
+    )
+    assert sim["correlations_2d"] is not None
+    assert len(sim["correlations_2d"]["hsqc"]) >= 2
+
+    # End-to-end blind candidate verification runs cleanly under engine="sota_5fold"
+    verdict = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[
+            {"label": "ethanol", "structure": "CCO"},
+            {"label": "dme", "structure": "COC"},
+        ],
+        engine="sota_5fold",
+    )
+    assert verdict["engine"] == "sota_5fold"
+    assert len(verdict["leaderboard"]) == 2
