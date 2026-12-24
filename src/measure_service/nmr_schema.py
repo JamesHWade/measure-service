@@ -7,9 +7,8 @@ import sqlite3
 NMR_SCHEMA_VERSION = 2
 
 
-def ensure_nmr_schema(con: sqlite3.Connection) -> None:
-    """Create owner-scoped NMR verification and owned 1D spectrum/revision tables."""
-    con.executescript("""
+_DDL_STATEMENTS: tuple[str, ...] = (
+    """
     CREATE TABLE IF NOT EXISTS nmr_sessions (
       id TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
@@ -22,10 +21,13 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       spec_payload TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
-    );
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_sessions_owner_order
-      ON nmr_sessions(owner, created_at, id);
-
+      ON nmr_sessions(owner, created_at, id)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS nmr_evaluations (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES nmr_sessions(id),
@@ -38,10 +40,13 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       result_payload TEXT NOT NULL,
       provenance_payload TEXT NOT NULL,
       created_at TEXT NOT NULL
-    );
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_evaluations_session_order
-      ON nmr_evaluations(owner, session_id, created_at, id);
-
+      ON nmr_evaluations(owner, session_id, created_at, id)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS nmr_comparisons (
       id TEXT PRIMARY KEY,
       session_id TEXT REFERENCES nmr_sessions(id),
@@ -51,11 +56,13 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       result_payload TEXT NOT NULL,
       provenance_payload TEXT NOT NULL,
       created_at TEXT NOT NULL
-    );
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_comparisons_owner_order
-      ON nmr_comparisons(owner, session_id, created_at, id);
-
-    -- Owned measured 1D NMR spectra (distinct from simulated nmr_evaluations)
+      ON nmr_comparisons(owner, session_id, created_at, id)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS nmr_1d_spectra (
       id TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
@@ -72,11 +79,13 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       ppm_axis TEXT NOT NULL,
       intensity TEXT NOT NULL,
       created_at TEXT NOT NULL
-    );
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_1d_spectra_owner_order
-      ON nmr_1d_spectra(owner, created_at, id);
-
-    -- Append-only peak-list revisions linked to an owned 1D spectrum
+      ON nmr_1d_spectra(owner, created_at, id)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS nmr_peak_revisions (
       id TEXT PRIMARY KEY,
       spectrum_id TEXT NOT NULL REFERENCES nmr_1d_spectra(id),
@@ -88,12 +97,15 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       rationale TEXT NOT NULL,
       peaks_payload TEXT NOT NULL,
       peaks_sha256 TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
+      created_at TEXT NOT NULL,
+      UNIQUE(spectrum_id, revision_number)
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_peak_revisions_spectrum_order
-      ON nmr_peak_revisions(owner, spectrum_id, revision_number, id);
-
-    -- Persisted bounded ppm-window inspection and deconvolution audit log
+      ON nmr_peak_revisions(owner, spectrum_id, revision_number, id)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS nmr_window_inspections (
       id TEXT PRIMARY KEY,
       spectrum_id TEXT NOT NULL REFERENCES nmr_1d_spectra(id),
@@ -104,7 +116,16 @@ def ensure_nmr_schema(con: sqlite3.Connection) -> None:
       result_sha256 TEXT NOT NULL,
       result_payload TEXT NOT NULL,
       created_at TEXT NOT NULL
-    );
+    )
+    """,
+    """
     CREATE INDEX IF NOT EXISTS nmr_window_inspections_spectrum_order
-      ON nmr_window_inspections(owner, spectrum_id, created_at, id);
-    """)
+      ON nmr_window_inspections(owner, spectrum_id, created_at, id)
+    """,
+)
+
+
+def ensure_nmr_schema(con: sqlite3.Connection) -> None:
+    """Create owner-scoped NMR tables using execute() so BEGIN IMMEDIATE stays active."""
+    for stmt in _DDL_STATEMENTS:
+        con.execute(stmt)

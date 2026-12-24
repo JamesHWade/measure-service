@@ -222,6 +222,27 @@ def test_owned_1d_spectrum_lifecycle_append_only_revisions_and_owner_isolation(
     assert rev2["inspection_id"] == insp["inspection_id"]
     assert rev2["peaks_sha256"] != reg["initial_revision"]["peaks_sha256"]
 
+    # Schema initialization must preserve active BEGIN IMMEDIATE write transactions
+    from measure_service.nmr_schema import ensure_nmr_schema
+    from measure_service.storage import registry_connection
+
+    with registry_connection(write=True) as con:
+        assert con.in_transaction is True
+        ensure_nmr_schema(con)
+        assert con.in_transaction is True
+
+    # Solvent mismatch between linked owned spectrum (CDCl3) and verify request (D2O) must fail closed
+    with pytest.raises(ValueError, match="Solvent mismatch"):
+        nmr_sessions.verify_and_record_nmr_session(
+            "alice",
+            nmr_sessions.NMRVerifyRequest(
+                formula="C9H8O4",
+                solvent="D2O",
+                spectrum_1h_id=spec_id,
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CC(=O)Oc1ccccc1C(=O)O")],
+            ),
+        )
+
     # Offline HTML report embeds the measured 1D window SVG without external dependencies
     fake_eval = {
         "session_id": "nmr_sess_test",

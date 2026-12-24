@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from measure_methods.nmr.solvents import resolve_solvent
 from measure_methods.nmr.spectra_1d import extract_initial_1d_peaks, slice_1d_ppm_window
 
 from .nmr_backend import run_nmr_sidecar
@@ -725,6 +726,23 @@ def revise_1d_nmr_peaks(owner: str, request: NMRRevisePeaksRequest) -> dict[str,
     }
 
 
+def _canonical_solvent_key(name: str) -> str:
+    spec, _ = resolve_solvent(name)
+    if spec is not None:
+        return spec.canonical_name.lower()
+    return name.strip().lower()
+
+
+def _assert_matching_solvent(
+    artifact_kind: str, artifact_id: str, recorded_solvent: str, requested_solvent: str
+) -> None:
+    if _canonical_solvent_key(recorded_solvent) != _canonical_solvent_key(requested_solvent):
+        raise ValueError(
+            f"Solvent mismatch for {artifact_kind} {artifact_id!r}: "
+            f"recorded in {recorded_solvent!r}, cannot verify as {requested_solvent!r}"
+        )
+
+
 def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict[str, Any]:
     """Run forward NMR verification via sidecar and persist immutable results in SQLite."""
     payload = request.model_dump(mode="json")
@@ -743,8 +761,10 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
                 ref_1h = _load_owned_spectrum_revision(
                     con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
                 )
-                if not payload["experimental_1h_peaks"]:
-                    payload["experimental_1h_peaks"] = ref_1h["peaks"]
+                _assert_matching_solvent(
+                    "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
+                )
+                payload["experimental_1h_peaks"] = ref_1h["peaks"]
                 excluded_1h = ref_1h["excluded_intervals"]
                 linked_spectra["1H"] = {
                     "spectrum_id": ref_1h["spectrum_id"],
@@ -760,8 +780,10 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
                 ref_13c = _load_owned_spectrum_revision(
                     con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
                 )
-                if not payload["experimental_13c_peaks"]:
-                    payload["experimental_13c_peaks"] = ref_13c["peaks"]
+                _assert_matching_solvent(
+                    "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
+                )
+                payload["experimental_13c_peaks"] = ref_13c["peaks"]
                 excluded_13c = ref_13c["excluded_intervals"]
                 linked_spectra["13C"] = {
                     "spectrum_id": ref_13c["spectrum_id"],
