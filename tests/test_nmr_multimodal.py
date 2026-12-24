@@ -660,3 +660,92 @@ def test_1h_only_cap_preserves_multimodal_discrimination_and_group_integral_reco
     )
     assert res_imp["abstain"] is True
     assert any("co-eluting impurity" in msg for msg in res_imp["abstention_reasons"])
+
+
+def test_edited_hsqc_omitted_signs_and_multimodal_nmr_impurity_abstain():
+    # 1. Four perfectly matched CH2 cross-peaks with sign=None on an edited-HSQC plane
+    #    must NOT incur multiplicity-count penalties -> exact +18 coordinate-only score.
+    ch2_preds = {
+        "hsqc": [
+            {"f2_1h_ppm": 1.5, "f1_13c_ppm": 25.0, "phase": -1},
+            {"f2_1h_ppm": 2.0, "f1_13c_ppm": 30.0, "phase": -1},
+            {"f2_1h_ppm": 2.5, "f1_13c_ppm": 35.0, "phase": -1},
+            {"f2_1h_ppm": 3.0, "f1_13c_ppm": 40.0, "phase": -1},
+        ]
+    }
+    scored_omitted = score_measured_2d_planes(
+        ch2_preds,
+        [
+            {
+                "plane_id": "p_omitted_signs",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "status": "acquired",
+                "cross_peaks": [
+                    {"f2_ppm": 1.5, "f1_ppm": 25.0, "sign": None},
+                    {"f2_ppm": 2.0, "f1_ppm": 30.0, "sign": None},
+                    {"f2_ppm": 2.5, "f1_ppm": 35.0, "sign": None},
+                    {"f2_ppm": 3.0, "f1_ppm": 40.0, "sign": None},
+                ],
+            }
+        ],
+    )
+    assert scored_omitted["score_delta"] == pytest.approx(18.0)
+
+    # 2. Multimodal path preserves the 1D NMR unmatched-resonance mixture abstention check
+    #    even when orthogonal HRMS confirms the candidate formula.
+    from measure_methods.nmr.forward import simulate_nmr_1d_2d
+    from measure_methods.nmr.solvents import resolve_solvent
+
+    solv, _ = resolve_solvent("CDCl3")
+    smi = "CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+    sim = simulate_nmr_1d_2d(smi, solvent=solv, include_2d=False)
+    h1_obs = [
+        {
+            "shift_ppm": float(g["shift_ppm"]) + 0.002 * k,
+            "multiplicity": g["multiplicity"],
+            "integral_h": 1.0,
+        }
+        for g in sim["predicted_1h"]
+        for k in range(g["n_protons"])
+    ] + [{"shift_ppm": 5.30, "multiplicity": "s", "integral_h": 1.0}]
+    c13_obs = [float(g["shift_ppm"]) for g in sim["predicted_13c"]]
+
+    res_mix = verify_multimodal_candidate_pool(
+        formula="C13H18O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h1_obs,
+        experimental_13c_peaks=c13_obs,
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 205.1234,
+            "adduct": "[M-H]-",
+        },
+        candidates=[
+            {"label": "ibuprofen", "structure": smi},
+            {"label": "isomer", "structure": "CCOC(=O)Cc1ccc(C(C)C)cc1"},
+        ],
+    )
+    assert res_mix["mixture_or_impurity_warning"] is True
+    assert res_mix["abstain"] is True
+    assert any("1D NMR resonance" in msg for msg in res_mix["abstention_reasons"])
+
+    # When the extra peak lies inside an excluded solvent interval, it must NOT trigger mixture abstain
+    res_excl = verify_multimodal_candidate_pool(
+        formula="C13H18O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h1_obs,
+        experimental_13c_peaks=c13_obs,
+        excluded_1h_intervals=[{"lo_ppm": 5.20, "hi_ppm": 5.40, "label": "DCM"}],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 205.1234,
+            "adduct": "[M-H]-",
+        },
+        candidates=[
+            {"label": "ibuprofen", "structure": smi},
+            {"label": "isomer", "structure": "CCOC(=O)Cc1ccc(C(C)C)cc1"},
+        ],
+    )
+    assert res_excl["mixture_or_impurity_warning"] is False
+    assert res_excl["abstain"] is False

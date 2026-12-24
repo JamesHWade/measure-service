@@ -1381,6 +1381,8 @@ def verify_and_record_nmr_multimodal(
     payload = request.model_dump(mode="json")
     linked_provenance: dict[str, Any] = {"specimen_id": request.specimen_id}
     measured_2d_planes: list[dict[str, Any]] = []
+    excluded_1h: list[dict[str, Any]] = []
+    excluded_13c: list[dict[str, Any]] = []
     ms_evidence: dict[str, Any] | None = None
     ir_evidence: dict[str, Any] | None = None
 
@@ -1402,6 +1404,7 @@ def verify_and_record_nmr_multimodal(
                 "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
             )
             payload["experimental_1h_peaks"] = ref_1h["peaks"]
+            excluded_1h = ref_1h["excluded_intervals"]
             linked_provenance["spectrum_1h"] = {
                 "spectrum_id": ref_1h["spectrum_id"],
                 "curve_sha256": ref_1h["curve_sha256"],
@@ -1422,6 +1425,7 @@ def verify_and_record_nmr_multimodal(
                 "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
             )
             payload["experimental_13c_peaks"] = ref_13c["peaks"]
+            excluded_13c = ref_13c["excluded_intervals"]
             linked_provenance["spectrum_13c"] = {
                 "spectrum_id": ref_13c["spectrum_id"],
                 "curve_sha256": ref_13c["curve_sha256"],
@@ -1540,6 +1544,8 @@ def verify_and_record_nmr_multimodal(
         "allow_implicit_salt_split": request.allow_implicit_salt_split,
         "tol_2d_1h_ppm": float(request.tol_2d_1h_ppm),
         "tol_2d_13c_ppm": float(request.tol_2d_13c_ppm),
+        "excluded_1h_intervals": excluded_1h,
+        "excluded_13c_intervals": excluded_13c,
     }
     sidecar = run_nmr_sidecar("verify_multimodal", sidecar_payload)
     result = sidecar["result"]

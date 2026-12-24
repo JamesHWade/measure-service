@@ -20,6 +20,7 @@ from .scoring import (
     compute_open_world_confidence,
 )
 from .solvents import resolve_solvent
+from .spectra_1d import detect_unexplained_resonances
 from .stoichiometry import summarize_stoichiometry
 
 # Exact IUPAC monoisotopic atomic masses (Da) for common organic / main-group elements
@@ -561,19 +562,28 @@ def score_measured_2d_planes(
         # Edited-HSQC CH2 versus CH/CH3 count reconciliation: penalize candidates
         # whose multiplicity-edited CH2 / CH+CH3 group counts conflict with the
         # measured edited-HSQC plane (e.g., n-butyl 3 CH2s vs isobutyl 1 CH2).
+        # Skip absent-count penalties when optional peak signs are omitted: only
+        # apply full two-sided counts when every observed peak is phase-annotated,
+        # and otherwise penalize only provable excess over predicted counts.
         mult_count_penalty = 0.0
         if exp_key == "hsqc" and sign_conv in {"edited_ch_pos_ch2_neg", "edited_ch_neg_ch2_pos"}:
-            obs_ch2 = sum(
-                1
-                for pk in obs_peaks
-                if _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv) == -1
-            )
-            obs_ch_ch3 = sum(
-                1 for pk in obs_peaks if _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv) == 1
-            )
-            pred_ch2 = sum(1 for pr in preds if pr.get("phase") == -1)
-            pred_ch_ch3 = sum(1 for pr in preds if pr.get("phase") == 1)
-            mult_count_penalty = 5.0 * abs(obs_ch2 - pred_ch2) + 2.5 * abs(obs_ch_ch3 - pred_ch_ch3)
+            norm_signs = [
+                _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv) for pk in obs_peaks
+            ]
+            n_signed = sum(1 for s in norm_signs if s is not None)
+            if n_signed > 0:
+                obs_ch2 = sum(1 for s in norm_signs if s == -1)
+                obs_ch_ch3 = sum(1 for s in norm_signs if s == 1)
+                pred_ch2 = sum(1 for pr in preds if pr.get("phase") == -1)
+                pred_ch_ch3 = sum(1 for pr in preds if pr.get("phase") == 1)
+                if n_signed == len(obs_peaks):
+                    mult_count_penalty = 5.0 * abs(obs_ch2 - pred_ch2) + 2.5 * abs(
+                        obs_ch_ch3 - pred_ch_ch3
+                    )
+                else:
+                    mult_count_penalty = 5.0 * max(0, obs_ch2 - pred_ch2) + 2.5 * max(
+                        0, obs_ch_ch3 - pred_ch_ch3
+                    )
 
         # Reward matched cross-peaks & consistent edited-HSQC phase; penalize unmatched peaks,
         # unsubstantiated extra predicted lines, and phase-sign / CH2-count discrepancies.
@@ -632,6 +642,8 @@ def verify_multimodal_candidate_pool(
     allow_implicit_salt_split: bool = False,
     tol_2d_1h_ppm: float = 0.35,
     tol_2d_13c_ppm: float = 4.5,
+    excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
     """Blind multimodal verification combining 1D NMR, measured 2D planes, and MS/IR constraints."""
     Chem, _, _ = _require_rdkit()
@@ -720,6 +732,12 @@ def verify_multimodal_candidate_pool(
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            unexplained = detect_unexplained_resonances(
+                a1h,
+                a13c,
+                excluded_1h_intervals=excluded_1h_intervals,
+                excluded_13c_intervals=excluded_13c_intervals,
+            )
             res_2d = score_measured_2d_planes(
                 sim["correlations_2d"] or {},
                 measured_2d_planes or [],
@@ -768,6 +786,13 @@ def verify_multimodal_candidate_pool(
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
             a13c = {"mae_ppm": None, "n_observed": len(experimental_13c_peaks), "matches": []}
+            unexplained = {
+                "mixture_or_impurity_warning": False,
+                "has_unexplained_resonances": False,
+                "n_flagged": 0,
+                "warning": None,
+                "flagged_resonances": [],
+            }
             base_1d_score = 0.0
             res_2d = {
                 "applied": False,
@@ -812,6 +837,7 @@ def verify_multimodal_candidate_pool(
             "mae_13c_ppm": a13c["mae_ppm"],
             "alignment_1h": a1h,
             "alignment_13c": a13c,
+            "unexplained_resonances": unexplained,
             "evidence_2d": res_2d,
             "evidence_ms": res_ms,
             "evidence_ir": res_ir,
@@ -853,6 +879,25 @@ def verify_multimodal_candidate_pool(
         reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
     if confidence_tier == "underdetermined":
         reasons.append("Open-world Student-t confidence tier is underdetermined")
+    top_unexplained = (
+        evaluated[0]["unexplained_resonances"]
+        if evaluated
+        else {
+            "mixture_or_impurity_warning": False,
+            "has_unexplained_resonances": False,
+            "n_flagged": 0,
+            "warning": None,
+            "flagged_resonances": [],
+        }
+    )
+    pool_warnings = list(solvent_warnings) + (list(stoich.warnings) if stoich else [])
+    if top_unexplained.get("warning"):
+        pool_warnings.append(str(top_unexplained["warning"]))
+    if top_unexplained.get("mixture_or_impurity_warning"):
+        abstain = True
+        reasons.append(
+            "Unmatched extra high-SNR 1D NMR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
+        )
     if evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning"):
         abstain = True
         reasons.append(
@@ -874,7 +919,9 @@ def verify_multimodal_candidate_pool(
         "solvent": solvent.as_dict()
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
-        "warnings": list(solvent_warnings) + (list(stoich.warnings) if stoich else []),
+        "warnings": pool_warnings,
+        "mixture_or_impurity_warning": bool(top_unexplained.get("mixture_or_impurity_warning")),
+        "unexplained_resonances": top_unexplained,
         "confidence_tier": confidence_tier,
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,

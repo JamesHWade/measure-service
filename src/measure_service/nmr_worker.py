@@ -157,6 +157,8 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 allow_implicit_salt_split=bool(payload.get("allow_implicit_salt_split", False)),
                 tol_2d_1h_ppm=float(payload.get("tol_2d_1h_ppm", 0.35)),
                 tol_2d_13c_ppm=float(payload.get("tol_2d_13c_ppm", 4.5)),
+                excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
+                excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
             )
         else:
             raise ValueError(f"Unknown NMR sidecar operation: {op!r}")
