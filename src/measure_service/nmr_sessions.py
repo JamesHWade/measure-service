@@ -1220,6 +1220,8 @@ class NMRVerifyMultimodalRequest(BaseModel):
         )
         if not has_nmr:
             raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
+        if len(set(self.plane_2d_ids)) != len(self.plane_2d_ids):
+            raise ValueError("plane_2d_ids must not contain duplicate plane IDs")
         if self.peak_revision_1h_id and not self.spectrum_1h_id:
             raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
         if self.peak_revision_13c_id and not self.spectrum_13c_id:

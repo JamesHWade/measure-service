@@ -14,6 +14,7 @@ from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .scoring import (
     _candidate_score,
+    _require_scipy,
     align_1h_hungarian,
     align_13c_hungarian,
     compute_open_world_confidence,
@@ -366,10 +367,17 @@ def score_measured_2d_planes(
         }
 
     plane_reports: list[dict[str, Any]] = []
+    seen_plane_ids: set[str] = set()
     total_delta = 0.0
     n_active = 0
 
     for plane in measured_planes:
+        pid = plane.get("plane_id")
+        if pid is not None:
+            pid_str = str(pid)
+            if pid_str in seen_plane_ids:
+                raise ValueError(f"Duplicate 2D plane_id {pid_str!r} in measured_planes")
+            seen_plane_ids.add(pid_str)
         status = str(plane.get("status", "acquired")).lower()
         exp_raw = str(plane.get("experiment", "HSQC")).upper()
         exp_key = exp_raw.lower()
@@ -417,48 +425,60 @@ def score_measured_2d_planes(
         t_f1 = tol_1h_ppm if is_homonuclear else tol_13c_ppm
         sign_conv = str(plane.get("sign_convention", "unsigned"))
 
-        # Capacity-bounded matching: each predicted heteronuclear correlation has
-        # capacity 1; each canonical homonuclear pair has up to 2 directional slots
-        # (direct and diagonal-mirror) so many observed peaks near one prediction
-        # cannot reuse it to inflate obs_recall.
-        candidate_edges: list[tuple[float, int, int, tuple[int, int], bool | None]] = []
-        for o_idx, pk in enumerate(obs_peaks):
-            of2 = float(pk["f2_ppm"])
-            of1 = float(pk["f1_ppm"])
-            obs_norm_sign = (
-                _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv)
-                if exp_key == "hsqc"
-                else None
-            )
-            for p_idx, pred in enumerate(preds):
-                pf2 = float(pred["f2_1h_ppm"])
-                pf1 = float(pred[f1_key])
-                p_sign = pred.get("phase") if exp_key == "hsqc" else None
-                sign_ok = (
-                    (obs_norm_sign == p_sign)
-                    if (obs_norm_sign is not None and p_sign is not None)
+        # Global capacity-bounded bipartite assignment (Hungarian / linear_sum_assignment):
+        # maximizes matched cardinality first and then minimizes total normalized distance,
+        # while strictly bounding heteronuclear predictions to 1 slot and canonical
+        # homonuclear pairs to 2 directional slots (direct and diagonal-mirror).
+        slots: list[tuple[int, int]] = []
+        for p_idx, pred in enumerate(preds):
+            slots.append((p_idx, 0))
+            if is_homonuclear and abs(float(pred["f2_1h_ppm"]) - float(pred[f1_key])) > 1e-6:
+                slots.append((p_idx, 1))
+
+        assigned_obs: dict[int, tuple[int, float, bool | None]] = {}
+        if slots:
+            np, linear_sum_assignment = _require_scipy()
+            n_obs = len(obs_peaks)
+            n_slots = len(slots)
+            unmatched_cost = max(1000.0, 10.0 * (n_obs + n_slots))
+            cost_mat = np.full((n_obs, n_slots), unmatched_cost, dtype=float)
+            sign_ok_mat: list[list[bool | None]] = [[None] * n_slots for _ in range(n_obs)]
+
+            for o_idx, pk in enumerate(obs_peaks):
+                of2 = float(pk["f2_ppm"])
+                of1 = float(pk["f1_ppm"])
+                obs_norm_sign = (
+                    _normalize_edited_hsqc_sign(pk.get("sign"), sign_conv)
+                    if exp_key == "hsqc"
                     else None
                 )
-                sign_pen = 0.9 if sign_ok is False else 0.0
-
-                d_direct = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
-                if d_direct <= 1.45:
-                    candidate_edges.append((d_direct + sign_pen, o_idx, p_idx, (p_idx, 0), sign_ok))
-                if is_homonuclear and abs(pf2 - pf1) > 1e-6:
-                    d_swap = math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
-                    if d_swap <= 1.45:
-                        candidate_edges.append(
-                            (d_swap + sign_pen, o_idx, p_idx, (p_idx, 1), sign_ok)
+                for s_idx, (p_idx, direction) in enumerate(slots):
+                    pred = preds[p_idx]
+                    pf2 = float(pred["f2_1h_ppm"])
+                    pf1 = float(pred[f1_key])
+                    if direction == 0:
+                        d_norm = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
+                    else:
+                        d_norm = math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
+                    if d_norm <= 1.45:
+                        p_sign = pred.get("phase") if exp_key == "hsqc" else None
+                        sign_ok = (
+                            (obs_norm_sign == p_sign)
+                            if (obs_norm_sign is not None and p_sign is not None)
+                            else None
                         )
+                        sign_pen = 0.9 if sign_ok is False else 0.0
+                        cost_mat[o_idx, s_idx] = d_norm + sign_pen
+                        sign_ok_mat[o_idx][s_idx] = sign_ok
 
-        candidate_edges.sort(key=lambda e: (e[0], e[1], e[2], e[3]))
-        assigned_obs: dict[int, tuple[int, float, bool | None]] = {}
-        used_slots: set[tuple[int, int]] = set()
-        for rank_dist, o_idx, p_idx, slot_key, sign_ok in candidate_edges:
-            if o_idx in assigned_obs or slot_key in used_slots:
-                continue
-            assigned_obs[o_idx] = (p_idx, rank_dist, sign_ok)
-            used_slots.add(slot_key)
+            row_ind, col_ind = linear_sum_assignment(cost_mat)
+            for r_i, c_i in zip(row_ind, col_ind):
+                o_idx = int(r_i)
+                s_idx = int(c_i)
+                c_val = float(cost_mat[o_idx, s_idx])
+                if c_val < unmatched_cost * 0.5:
+                    p_idx = slots[s_idx][0]
+                    assigned_obs[o_idx] = (p_idx, c_val, sign_ok_mat[o_idx][s_idx])
 
         matched_obs = len(assigned_obs)
         sign_matches = 0

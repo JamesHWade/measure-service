@@ -380,6 +380,53 @@ def test_multimodal_abstains_without_usable_nmr_and_bounds_2d_prediction_reuse()
     assert cosy_same_side["planes"][0]["n_matched_obs"] == 1
     assert cosy_same_side["planes"][0]["obs_recall"] == pytest.approx(0.2)
 
+    # 4. Global bipartite assignment matches overlapping neighborhoods that greedy matching misses
+    overlap_pred = {
+        "hsqc": [
+            {"f2_1h_ppm": 2.1, "f1_13c_ppm": 45.0},
+            {"f2_1h_ppm": 1.7, "f1_13c_ppm": 45.0},
+        ]
+    }
+    overlap_scored = score_measured_2d_planes(
+        overlap_pred,
+        [
+            {
+                "plane_id": "p_overlap",
+                "experiment": "HSQC",
+                "sign_convention": "unsigned",
+                "status": "acquired",
+                "cross_peaks": [
+                    {"f2_ppm": 2.0, "f1_ppm": 45.0},
+                    {"f2_ppm": 2.3, "f1_ppm": 45.0},
+                ],
+            }
+        ],
+    )
+    assert overlap_scored["planes"][0]["n_matched_obs"] == 2
+    assert overlap_scored["planes"][0]["obs_recall"] == pytest.approx(1.0)
+    assert overlap_scored["planes"][0]["pred_coverage"] == pytest.approx(1.0)
+    assert overlap_scored["score_delta"] == pytest.approx(18.0)
+
+    # Duplicate plane_id rejected directly in score_measured_2d_planes
+    with pytest.raises(ValueError, match="Duplicate 2D plane_id"):
+        score_measured_2d_planes(
+            hsqc_pred,
+            [
+                {
+                    "plane_id": "p_same_id",
+                    "experiment": "HSQC",
+                    "status": "acquired",
+                    "cross_peaks": [{"f2_ppm": 2.45, "f1_ppm": 45.0}],
+                },
+                {
+                    "plane_id": "p_same_id",
+                    "experiment": "HSQC",
+                    "status": "acquired",
+                    "cross_peaks": [{"f2_ppm": 2.45, "f1_ppm": 45.0}],
+                },
+            ],
+        )
+
     # Direct library call also rejects unsupported nucleus combinations
     with pytest.raises(ValueError, match="require f2_nucleus='1H' and f1_nucleus='13C'"):
         score_measured_2d_planes(
@@ -430,6 +477,19 @@ def test_2d_axis_validation_and_multimodal_solvent_mismatch(tmp_path, monkeypatc
             cross_peaks=[nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.45, f1_ppm=45.0)],
         ),
     )
+    # Duplicate plane_2d_ids rejected at request validation time
+    with pytest.raises(ValidationError, match="duplicate plane IDs"):
+        nmr_sessions.NMRVerifyMultimodalRequest(
+            specimen_id="SPEC-SOLV-1",
+            solvent="DMSO-d6",
+            plane_2d_ids=[p_dmso["plane_id"], p_dmso["plane_id"]],
+            candidates=[
+                nmr_sessions.NMRCandidateInput(
+                    label="ibuprofen", structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+                )
+            ],
+        )
+
     with pytest.raises(ValueError, match="Solvent mismatch"):
         nmr_sessions.verify_and_record_nmr_multimodal(
             "alice",
