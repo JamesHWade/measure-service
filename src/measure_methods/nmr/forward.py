@@ -910,19 +910,19 @@ def simulate_nmr_1d_2d(
     AllChem.ComputeGasteigerCharges(mol_h)
     chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
 
-    # Boltzmann-averaged per-atom shifts (and 5-fold epistemic std when neural engine active)
+    # Boltzmann-averaged per-atom shifts (and per-fold predictions when neural engine active)
     atom_h_shifts: dict[int, float] = {}
     atom_c_shifts: dict[int, float] = {}
-    atom_h_stds: dict[int, float] = {}
-    atom_c_stds: dict[int, float] = {}
+    fold_h_shifts: list[dict[int, float]] = []
+    fold_c_shifts: list[dict[int, float]] = []
     neural_meta: dict[str, Any] | None = None
 
     if engine == "sota_5fold":
         neural_out = predict_mol_shifts_sota_5fold(mol_h, weighted_confs)
         atom_h_shifts = dict(neural_out["atom_h_shifts"])
         atom_c_shifts = dict(neural_out["atom_c_shifts"])
-        atom_h_stds = dict(neural_out["atom_h_stds"])
-        atom_c_stds = dict(neural_out["atom_c_stds"])
+        fold_h_shifts = list(neural_out.get("fold_h_shifts", []))
+        fold_c_shifts = list(neural_out.get("fold_c_shifts", []))
         neural_meta = {
             "n_folds_1h": neural_out["n_folds_1h"],
             "n_folds_13c": neural_out["n_folds_13c"],
@@ -930,7 +930,7 @@ def simulate_nmr_1d_2d(
             "zenodo_doi": neural_out["zenodo_doi"],
         }
 
-    # Fill any atoms not predicted (or all atoms for physics_fallback) via physics rules
+    # Fill physics shifts for physics_fallback; fail closed if sota_5fold missed any H/C atom
     for atom in mol_h.GetAtoms():
         idx = atom.GetIdx()
         z = atom.GetAtomicNum()
@@ -938,6 +938,11 @@ def simulate_nmr_1d_2d(
             continue
         if z == 1 and idx in atom_h_shifts:
             continue
+        if engine == "sota_5fold" and z in (1, 6):
+            raise RuntimeError(
+                f"Forward engine 'sota_5fold' did not produce a shift for atom {idx} (Z={z}); "
+                "refusing silent fallback to physics_fallback"
+            )
         try:
             q = float(atom.GetProp("_GasteigerCharge"))
         except Exception:
@@ -953,6 +958,18 @@ def simulate_nmr_1d_2d(
                 avg_h += weight * _predict_h1_atom_physics(mol_h, conf, idx, chelated_h, q, solvent)
             atom_h_shifts[idx] = avg_h
 
+    def _fold_pooled_std(
+        fold_maps: list[dict[int, float]], atom_idxs: list[int], digits: int
+    ) -> float | None:
+        if not fold_maps:
+            return None
+        fold_means = [sum(f_map[i] for i in atom_idxs) / len(atom_idxs) for f_map in fold_maps]
+        if len(fold_means) <= 1:
+            return 0.0
+        mean_val = sum(fold_means) / len(fold_means)
+        var = sum((v - mean_val) ** 2 for v in fold_means) / len(fold_means)
+        return round(float(math.sqrt(max(0.0, var))), digits)
+
     # Symmetry-pool within equivalence groups so equivalent atoms have identical shifts
     h_shift_by_atom: dict[int, float] = {}
     h_group_by_atom: dict[int, str] = {}
@@ -966,11 +983,7 @@ def simulate_nmr_1d_2d(
     for grp in topicity["h_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_h_shifts[i] for i in idxs) / len(idxs)
-        pooled_std = (
-            round(sum(atom_h_stds[i] for i in idxs if i in atom_h_stds) / len(idxs), 4)
-            if engine == "sota_5fold" and any(i in atom_h_stds for i in idxs)
-            else None
-        )
+        pooled_std = _fold_pooled_std(fold_h_shifts, idxs, 4) if engine == "sota_5fold" else None
         if (
             apply_calibration
             and grp["is_labile"]
@@ -1006,11 +1019,7 @@ def simulate_nmr_1d_2d(
     for grp in topicity["c_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_c_shifts[i] for i in idxs) / len(idxs)
-        pooled_std = (
-            round(sum(atom_c_stds[i] for i in idxs if i in atom_c_stds) / len(idxs), 3)
-            if engine == "sota_5fold" and any(i in atom_c_stds for i in idxs)
-            else None
-        )
+        pooled_std = _fold_pooled_std(fold_c_shifts, idxs, 3) if engine == "sota_5fold" else None
         pooled_r = round(float(pooled), 3)
         for i in idxs:
             c_shift_by_atom[i] = pooled_r

@@ -149,3 +149,70 @@ def test_pure_pytorch_sota_5fold_forward_and_epistemic_uncertainty(tmp_path, mon
     )
     assert verdict["engine"] == "sota_5fold"
     assert len(verdict["leaderboard"]) == 2
+
+
+@pytest.mark.nmr_backend
+def test_sota_5fold_computes_epistemic_std_after_per_fold_symmetry_pooling(monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+
+    # Benzene has 6 equivalent carbons (0..5) and 6 equivalent hydrogens (6..11).
+    # Two folds that permute atom-level shifts across equivalent atoms still agree
+    # identically on the symmetry-pooled resonance shift -> epistemic_std_ppm == 0.0.
+    fold_h = [
+        {6: 6.0, 7: 8.0, 8: 6.0, 9: 8.0, 10: 6.0, 11: 8.0},
+        {6: 8.0, 7: 6.0, 8: 8.0, 9: 6.0, 10: 8.0, 11: 6.0},
+    ]
+    fold_c = [
+        {0: 120.0, 1: 136.0, 2: 120.0, 3: 136.0, 4: 120.0, 5: 136.0},
+        {0: 136.0, 1: 120.0, 2: 136.0, 3: 120.0, 4: 136.0, 5: 120.0},
+    ]
+
+    monkeypatch.setattr(
+        "measure_methods.nmr.forward._check_sota_5fold_available", lambda: (True, "mock")
+    )
+    monkeypatch.setattr(
+        "measure_methods.nmr.forward.predict_mol_shifts_sota_5fold",
+        lambda _mol_h, _confs: {
+            "atom_h_shifts": {i: 7.0 for i in range(6, 12)},
+            "atom_h_stds": {i: 1.0 for i in range(6, 12)},
+            "fold_h_shifts": fold_h,
+            "atom_c_shifts": {i: 128.0 for i in range(6)},
+            "atom_c_stds": {i: 8.0 for i in range(6)},
+            "fold_c_shifts": fold_c,
+            "n_folds_1h": 2,
+            "n_folds_13c": 2,
+            "device": "cpu",
+            "zenodo_doi": "10.5281/zenodo.synthetic",
+        },
+    )
+
+    sim = simulate_nmr_1d_2d("c1ccccc1", engine="sota_5fold", include_2d=False)
+    assert len(sim["predicted_1h"]) == 1
+    assert sim["predicted_1h"][0]["shift_ppm"] == pytest.approx(7.0)
+    assert sim["predicted_1h"][0]["epistemic_std_ppm"] == pytest.approx(0.0)
+    assert len(sim["predicted_13c"]) == 1
+    assert sim["predicted_13c"][0]["shift_ppm"] == pytest.approx(128.0)
+    assert sim["predicted_13c"][0]["epistemic_std_ppm"] == pytest.approx(0.0)
+
+
+@pytest.mark.nmr_backend
+def test_sota_5fold_rejects_non_finite_neural_outputs_without_fallback(tmp_path, monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    torch = pytest.importorskip("torch")
+
+    ckpt_dir = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_nan")
+    # Inject NaN into fold 0 of H head output bias so neural inference produces NaN
+    pt_file = ckpt_dir / "H" / "fold_0.pt"
+    sd = torch.load(pt_file, map_location="cpu", weights_only=True)
+    sd["node_classification_heads.nmr_head.out_proj.bias"] = torch.tensor(
+        [float("nan")], dtype=torch.float16
+    )
+    torch.save(sd, pt_file)
+
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_dir))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+
+    with pytest.raises(RuntimeError, match="non-finite prediction.*refusing silent fallback"):
+        simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)

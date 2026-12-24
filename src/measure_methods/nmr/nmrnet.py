@@ -447,8 +447,8 @@ class _LoadedEnsemble:
         conformer_weights: list[float],
         *,
         nucleus_key: str,
-    ) -> tuple[list[float], list[float], int]:
-        """Run batched Boltzmann + multi-fold 3D inference; return (mean_ppm, std_ppm, n_folds)."""
+    ) -> tuple[list[float], list[float], int, list[list[float]]]:
+        """Run batched Boltzmann + multi-fold 3D inference; return (mean, std, n_folds, per_fold)."""
         import numpy as np
 
         torch = self.torch
@@ -505,10 +505,12 @@ class _LoadedEnsemble:
         stacked = np.stack(fold_atom_preds, axis=0)  # (n_folds, n_atoms)
         mean_ppm = stacked.mean(axis=0)
         std_ppm = stacked.std(axis=0, ddof=0) if len(fold_models) > 1 else np.zeros(n_atoms)
+        per_fold = [[float(v) for v in row] for row in stacked]
         return (
             [float(v) for v in mean_ppm],
             [float(v) for v in std_ppm],
             len(fold_models),
+            per_fold,
         )
 
 
@@ -561,34 +563,68 @@ def predict_mol_shifts_sota_5fold(
 
     atom_h_shifts: dict[int, float] = {}
     atom_h_stds: dict[int, float] = {}
+    fold_h_shifts: list[dict[int, float]] = []
     atom_c_shifts: dict[int, float] = {}
     atom_c_stds: dict[int, float] = {}
+    fold_c_shifts: list[dict[int, float]] = []
     n_folds_h = 0
     n_folds_c = 0
 
     if h_indices:
-        h_mean, h_std, n_folds_h = ensemble.predict_conformers(
+        _h_mean, _h_std, n_folds_h, h_per_fold = ensemble.predict_conformers(
             atom_symbols, conformer_coords, conformer_weights, nucleus_key="H"
         )
+        fold_h_shifts = [{} for _ in range(n_folds_h)]
+        for f_idx, fold_vals in enumerate(h_per_fold):
+            for i in h_indices:
+                val = fold_vals[i]
+                if not math.isfinite(val):
+                    raise RuntimeError(
+                        f"NMRNet 1H fold {f_idx} produced non-finite prediction for atom {i}; "
+                        "refusing silent fallback to physics_fallback"
+                    )
+                fold_h_shifts[f_idx][i] = float(max(-5.0, min(25.0, val)))
         for i in h_indices:
-            if math.isfinite(h_mean[i]):
-                atom_h_shifts[i] = float(max(-5.0, min(25.0, h_mean[i])))
-                atom_h_stds[i] = float(max(0.0, h_std[i]))
+            vals = [f_map[i] for f_map in fold_h_shifts]
+            mean_v = sum(vals) / len(vals)
+            atom_h_shifts[i] = float(mean_v)
+            atom_h_stds[i] = (
+                float(math.sqrt(sum((v - mean_v) ** 2 for v in vals) / len(vals)))
+                if len(vals) > 1
+                else 0.0
+            )
 
     if c_indices:
-        c_mean, c_std, n_folds_c = ensemble.predict_conformers(
+        _c_mean, _c_std, n_folds_c, c_per_fold = ensemble.predict_conformers(
             atom_symbols, conformer_coords, conformer_weights, nucleus_key="C"
         )
+        fold_c_shifts = [{} for _ in range(n_folds_c)]
+        for f_idx, fold_vals in enumerate(c_per_fold):
+            for i in c_indices:
+                val = fold_vals[i]
+                if not math.isfinite(val):
+                    raise RuntimeError(
+                        f"NMRNet 13C fold {f_idx} produced non-finite prediction for atom {i}; "
+                        "refusing silent fallback to physics_fallback"
+                    )
+                fold_c_shifts[f_idx][i] = float(max(-20.0, min(250.0, val)))
         for i in c_indices:
-            if math.isfinite(c_mean[i]):
-                atom_c_shifts[i] = float(max(-20.0, min(250.0, c_mean[i])))
-                atom_c_stds[i] = float(max(0.0, c_std[i]))
+            vals = [f_map[i] for f_map in fold_c_shifts]
+            mean_v = sum(vals) / len(vals)
+            atom_c_shifts[i] = float(mean_v)
+            atom_c_stds[i] = (
+                float(math.sqrt(sum((v - mean_v) ** 2 for v in vals) / len(vals)))
+                if len(vals) > 1
+                else 0.0
+            )
 
     return {
         "atom_h_shifts": atom_h_shifts,
         "atom_h_stds": atom_h_stds,
+        "fold_h_shifts": fold_h_shifts,
         "atom_c_shifts": atom_c_shifts,
         "atom_c_stds": atom_c_stds,
+        "fold_c_shifts": fold_c_shifts,
         "n_folds_1h": n_folds_h,
         "n_folds_13c": n_folds_c,
         "device": ensemble.device,
