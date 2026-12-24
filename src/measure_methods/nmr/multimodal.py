@@ -405,17 +405,24 @@ def score_measured_2d_planes(
         n_active += 1
         preds = predicted_2d[exp_key]
         is_homonuclear = exp_key in {"cosy", "noesy"}
+        expected_axes = ("1H", "1H") if is_homonuclear else ("1H", "13C")
+        f2_nuc = str(plane.get("f2_nucleus", expected_axes[0])).upper()
+        f1_nuc = str(plane.get("f1_nucleus", expected_axes[1])).upper()
+        if (f2_nuc, f1_nuc) != expected_axes:
+            raise ValueError(
+                f"{exp_raw} planes require f2_nucleus={expected_axes[0]!r} and "
+                f"f1_nucleus={expected_axes[1]!r} (got {f2_nuc!r}/{f1_nuc!r})"
+            )
         f1_key = "f1_1h_ppm" if is_homonuclear else "f1_13c_ppm"
         t_f1 = tol_1h_ppm if is_homonuclear else tol_13c_ppm
         sign_conv = str(plane.get("sign_convention", "unsigned"))
 
-        matched_obs = 0
-        sign_matches = 0
-        sign_mismatches = 0
-        matched_pred_indices: set[int] = set()
-        peak_details: list[dict[str, Any]] = []
-
-        for pk in obs_peaks:
+        # Capacity-bounded matching: each predicted heteronuclear correlation has
+        # capacity 1; each canonical homonuclear pair has up to 2 directional slots
+        # (direct and diagonal-mirror) so many observed peaks near one prediction
+        # cannot reuse it to inflate obs_recall.
+        candidate_edges: list[tuple[float, int, int, tuple[int, int], bool | None]] = []
+        for o_idx, pk in enumerate(obs_peaks):
             of2 = float(pk["f2_ppm"])
             of1 = float(pk["f1_ppm"])
             obs_norm_sign = (
@@ -423,36 +430,48 @@ def score_measured_2d_planes(
                 if exp_key == "hsqc"
                 else None
             )
-            best_idx = None
-            best_dist = math.inf
-            best_sign_ok: bool | None = None
-
             for p_idx, pred in enumerate(preds):
                 pf2 = float(pred["f2_1h_ppm"])
                 pf1 = float(pred[f1_key])
-                d_direct = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
-                d_swap = (
-                    math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
-                    if is_homonuclear
-                    else math.inf
+                p_sign = pred.get("phase") if exp_key == "hsqc" else None
+                sign_ok = (
+                    (obs_norm_sign == p_sign)
+                    if (obs_norm_sign is not None and p_sign is not None)
+                    else None
                 )
-                d_norm = min(d_direct, d_swap)
-                if d_norm <= 1.45:
-                    p_sign = pred.get("phase") if exp_key == "hsqc" else None
-                    sign_ok = (
-                        (obs_norm_sign == p_sign)
-                        if (obs_norm_sign is not None and p_sign is not None)
-                        else None
-                    )
-                    # Prefer sign-consistent HSQC match when distances are close
-                    rank_dist = d_norm + (0.9 if sign_ok is False else 0.0)
-                    if rank_dist < best_dist:
-                        best_dist = rank_dist
-                        best_idx = p_idx
-                        best_sign_ok = sign_ok
+                sign_pen = 0.9 if sign_ok is False else 0.0
 
-            if best_idx is not None:
-                matched_obs += 1
+                d_direct = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
+                if d_direct <= 1.45:
+                    candidate_edges.append((d_direct + sign_pen, o_idx, p_idx, (p_idx, 0), sign_ok))
+                if is_homonuclear and abs(pf2 - pf1) > 1e-6:
+                    d_swap = math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
+                    if d_swap <= 1.45:
+                        candidate_edges.append(
+                            (d_swap + sign_pen, o_idx, p_idx, (p_idx, 1), sign_ok)
+                        )
+
+        candidate_edges.sort(key=lambda e: (e[0], e[1], e[2], e[3]))
+        assigned_obs: dict[int, tuple[int, float, bool | None]] = {}
+        used_slots: set[tuple[int, int]] = set()
+        for rank_dist, o_idx, p_idx, slot_key, sign_ok in candidate_edges:
+            if o_idx in assigned_obs or slot_key in used_slots:
+                continue
+            assigned_obs[o_idx] = (p_idx, rank_dist, sign_ok)
+            used_slots.add(slot_key)
+
+        matched_obs = len(assigned_obs)
+        sign_matches = 0
+        sign_mismatches = 0
+        matched_pred_indices: set[int] = set()
+        peak_details: list[dict[str, Any]] = []
+
+        for o_idx, pk in enumerate(obs_peaks):
+            of2 = float(pk["f2_ppm"])
+            of1 = float(pk["f1_ppm"])
+            hit = assigned_obs.get(o_idx)
+            if hit is not None:
+                best_idx, best_dist, best_sign_ok = hit
                 matched_pred_indices.add(best_idx)
                 if best_sign_ok is True:
                     sign_matches += 1
@@ -570,7 +589,13 @@ def verify_multimodal_candidate_pool(
     solvent, solvent_warnings = resolve_solvent(solvent_name)
     has_13c = bool(experimental_13c_peaks)
     has_1h = bool(experimental_1h_peaks)
-    has_2d = bool(measured_2d_planes)
+    has_2d_input = bool(measured_2d_planes)
+    has_usable_2d = any(
+        str(pl.get("status", "acquired")).lower() == "acquired"
+        and any(not pk.get("flag_t1_noise", False) for pk in pl.get("cross_peaks", []))
+        for pl in (measured_2d_planes or [])
+    )
+    has_usable_nmr = has_1h or has_13c or has_usable_2d
     has_ms = (
         ms_evidence is not None and str(ms_evidence.get("status", "acquired")).lower() == "acquired"
     )
@@ -578,7 +603,7 @@ def verify_multimodal_candidate_pool(
         ir_evidence is not None and str(ir_evidence.get("status", "acquired")).lower() == "acquired"
     )
 
-    if not (has_1h or has_13c or has_2d):
+    if not (has_1h or has_13c or has_2d_input):
         raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
 
     stoich = (
@@ -635,16 +660,11 @@ def verify_multimodal_candidate_pool(
                 solvent=solvent,
                 engine=engine,
                 apply_calibration=False,
-                include_2d=has_2d,
+                include_2d=has_usable_2d,
                 input_format=fmt,
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
-            base_1d_score = (
-                _candidate_score(gate_eval, a1h, a13c, confidence_cap=confidence_cap)
-                if (has_1h or has_13c)
-                else 65.0
-            )
             res_2d = score_measured_2d_planes(
                 sim["correlations_2d"] or {},
                 measured_2d_planes or [],
@@ -653,18 +673,29 @@ def verify_multimodal_candidate_pool(
             )
             res_ms = score_hrms_constraints(counts, ms_evidence)
             res_ir = score_vibrational_constraints(mol_no_h, ir_evidence)
-            total_delta = (
-                float(res_2d["score_delta"])
-                + float(res_ms["score_delta"])
-                + float(res_ir["score_delta"])
-            )
-            if total_delta >= 0.0:
-                # Smooth headroom compression keeps positive multimodal support strictly
-                # monotone inside [0, confidence_cap] without artificial 100.0 ceiling ties.
-                headroom = max(0.0, confidence_cap - base_1d_score)
-                combined = base_1d_score + headroom * (1.0 - math.exp(-total_delta / 25.0))
+            if not has_usable_nmr:
+                # Never award a synthetic NMR baseline when only failed/missing/artifact
+                # NMR records were provided; force underdetermined abstention below.
+                base_1d_score = 0.0
+                combined = 0.0
             else:
-                combined = max(0.0, min(confidence_cap, base_1d_score + total_delta))
+                base_1d_score = (
+                    _candidate_score(gate_eval, a1h, a13c, confidence_cap=confidence_cap)
+                    if (has_1h or has_13c)
+                    else 65.0
+                )
+                total_delta = (
+                    float(res_2d["score_delta"])
+                    + float(res_ms["score_delta"])
+                    + float(res_ir["score_delta"])
+                )
+                if total_delta >= 0.0:
+                    # Smooth headroom compression keeps positive multimodal support strictly
+                    # monotone inside [0, confidence_cap] without artificial 100.0 ceiling ties.
+                    headroom = max(0.0, confidence_cap - base_1d_score)
+                    combined = base_1d_score + headroom * (1.0 - math.exp(-total_delta / 25.0))
+                else:
+                    combined = max(0.0, min(confidence_cap, base_1d_score + total_delta))
         else:
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
@@ -741,13 +772,18 @@ def verify_multimodal_candidate_pool(
         row["rank"] = rank
         row["posterior_probability"] = prob
 
-    abstain = confidence["tier"] == "underdetermined" or not any(
-        r["passed_constitutional"] for r in evaluated
+    confidence_tier = "underdetermined" if not has_usable_nmr else confidence["tier"]
+    abstain = (
+        not has_usable_nmr
+        or confidence_tier == "underdetermined"
+        or not any(r["passed_constitutional"] for r in evaluated)
     )
     reasons: list[str] = []
+    if not has_usable_nmr:
+        reasons.append("No acquired, usable 1D or 2D NMR evidence was available")
     if not any(r["passed_constitutional"] for r in evaluated):
         reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
-    if confidence["tier"] == "underdetermined":
+    if confidence_tier == "underdetermined":
         reasons.append("Open-world Student-t confidence tier is underdetermined")
     if evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning"):
         reasons.append(
@@ -761,7 +797,7 @@ def verify_multimodal_candidate_pool(
         "modalities_applied": {
             "nmr_1h": has_1h,
             "nmr_13c": has_13c,
-            "nmr_2d": has_2d,
+            "nmr_2d": has_usable_2d,
             "ms_hrms": has_ms,
             "vibrational_ir": has_ir,
         },
@@ -770,7 +806,7 @@ def verify_multimodal_candidate_pool(
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
         "warnings": list(solvent_warnings) + (list(stoich.warnings) if stoich else []),
-        "confidence_tier": confidence["tier"],
+        "confidence_tier": confidence_tier,
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": reasons,

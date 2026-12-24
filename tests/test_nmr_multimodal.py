@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports
 from measure_methods.nmr.multimodal import (
     exact_monoisotopic_mass,
     expected_isotope_ratios,
     score_hrms_constraints,
+    score_measured_2d_planes,
+    verify_multimodal_candidate_pool,
     wilson_interval,
 )
 from measure_service import nmr_report, nmr_sessions
@@ -267,3 +270,205 @@ def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_bench
         bench["nmr_1d_2d_ms_ir"]["mean_top1_posterior"]
         >= bench["nmr_1d_only"]["mean_top1_posterior"]
     )
+
+
+def test_multimodal_abstains_without_usable_nmr_and_bounds_2d_prediction_reuse():
+    # 1. Failed-only 2D plane + no 1D peaks + strong HRMS match MUST abstain with 0.0 scores
+    res_no_nmr = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[],
+        measured_2d_planes=[
+            {
+                "plane_id": "p_failed",
+                "experiment": "HSQC",
+                "status": "failed",
+                "cross_peaks": [],
+            }
+        ],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 205.1234,
+            "adduct": "[M-H]-",
+            "mass_tolerance_ppm": 10.0,
+        },
+        candidates=[
+            {"label": "ibuprofen", "structure": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"},
+            {"label": "decoy", "structure": "CCCCc1ccc(C(C)C(=O)O)cc1"},
+        ],
+    )
+    assert res_no_nmr["abstain"] is True
+    assert res_no_nmr["confidence_tier"] == "underdetermined"
+    assert res_no_nmr["modalities_applied"]["nmr_2d"] is False
+    assert all(row["score"] == 0.0 for row in res_no_nmr["leaderboard"])
+    assert any("No acquired, usable" in msg for msg in res_no_nmr["abstention_reasons"])
+
+    # Artifact-only 2D plane also yields no usable NMR evidence
+    res_artifact_only = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[],
+        measured_2d_planes=[
+            {
+                "plane_id": "p_t1",
+                "experiment": "HSQC",
+                "status": "acquired",
+                "cross_peaks": [{"f2_ppm": 2.45, "f1_ppm": 45.0, "flag_t1_noise": True}],
+            }
+        ],
+        candidates=[{"label": "ibuprofen", "structure": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"}],
+    )
+    assert res_artifact_only["abstain"] is True
+    assert res_artifact_only["confidence_tier"] == "underdetermined"
+    assert res_artifact_only["leaderboard"][0]["score"] == 0.0
+
+    # 2. Heteronuclear HSQC caps each predicted peak at capacity 1 (no 10x reuse inflation)
+    hsqc_pred = {"hsqc": [{"f2_1h_ppm": 2.45, "f1_13c_ppm": 45.0, "phase": -1}]}
+    ten_dups = [{"f2_ppm": 2.45 + 0.002 * i, "f1_ppm": 45.0, "sign": -1} for i in range(10)]
+    hsqc_scored = score_measured_2d_planes(
+        hsqc_pred,
+        [
+            {
+                "plane_id": "p_dup",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "status": "acquired",
+                "cross_peaks": ten_dups,
+            }
+        ],
+    )
+    plane_rep = hsqc_scored["planes"][0]
+    assert plane_rep["n_matched_obs"] == 1
+    assert plane_rep["obs_recall"] == pytest.approx(0.1)
+
+    # 3. Homonuclear COSY accepts symmetric mirror pair (a, b) + (b, a) up to 2 directional slots,
+    #    but rejects repeated duplicates on the same side of the diagonal.
+    cosy_pred = {"cosy": [{"f2_1h_ppm": 7.20, "f1_1h_ppm": 1.50}]}
+    cosy_mirror = score_measured_2d_planes(
+        cosy_pred,
+        [
+            {
+                "plane_id": "p_mirror",
+                "experiment": "COSY",
+                "f2_nucleus": "1H",
+                "f1_nucleus": "1H",
+                "status": "acquired",
+                "cross_peaks": [
+                    {"f2_ppm": 7.20, "f1_ppm": 1.50},
+                    {"f2_ppm": 1.50, "f1_ppm": 7.20},
+                ],
+            }
+        ],
+    )
+    assert cosy_mirror["planes"][0]["n_matched_obs"] == 2
+    assert cosy_mirror["planes"][0]["obs_recall"] == pytest.approx(1.0)
+    assert cosy_mirror["planes"][0]["pred_coverage"] == pytest.approx(1.0)
+
+    cosy_same_side = score_measured_2d_planes(
+        cosy_pred,
+        [
+            {
+                "plane_id": "p_same",
+                "experiment": "COSY",
+                "f2_nucleus": "1H",
+                "f1_nucleus": "1H",
+                "status": "acquired",
+                "cross_peaks": [{"f2_ppm": 7.20 + 0.005 * i, "f1_ppm": 1.50} for i in range(5)],
+            }
+        ],
+    )
+    assert cosy_same_side["planes"][0]["n_matched_obs"] == 1
+    assert cosy_same_side["planes"][0]["obs_recall"] == pytest.approx(0.2)
+
+    # Direct library call also rejects unsupported nucleus combinations
+    with pytest.raises(ValueError, match="require f2_nucleus='1H' and f1_nucleus='13C'"):
+        score_measured_2d_planes(
+            hsqc_pred,
+            [
+                {
+                    "plane_id": "p_15n",
+                    "experiment": "HSQC",
+                    "f2_nucleus": "1H",
+                    "f1_nucleus": "15N",
+                    "status": "acquired",
+                    "cross_peaks": [{"f2_ppm": 8.1, "f1_ppm": 120.0}],
+                }
+            ],
+        )
+
+
+def test_2d_axis_validation_and_multimodal_solvent_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_REGISTRY_DB", str(tmp_path / "registry.db"))
+    connect().close()
+
+    # Unsupported 2D axis combinations rejected at registration time
+    for bad_kwargs in (
+        {"experiment": "HSQC", "f2_nucleus": "1H", "f1_nucleus": "15N"},
+        {"experiment": "HSQC", "f2_nucleus": "1H", "f1_nucleus": "1H"},
+        {"experiment": "HMBC", "f2_nucleus": "13C", "f1_nucleus": "1H"},
+        {"experiment": "COSY", "f2_nucleus": "1H", "f1_nucleus": "13C"},
+        {"experiment": "NOESY", "f2_nucleus": "1H", "f1_nucleus": "13C"},
+    ):
+        with pytest.raises(ValidationError):
+            nmr_sessions.NMRRegister2DPlaneRequest(
+                title="bad axes",
+                specimen_id="SPEC-AX-1",
+                solvent="CDCl3",
+                **bad_kwargs,
+            )
+
+    # Register valid HSQC in DMSO-d6 and attempt to verify in CDCl3 -> rejected
+    p_dmso = nmr_sessions.register_2d_nmr_plane(
+        "alice",
+        nmr_sessions.NMRRegister2DPlaneRequest(
+            title="HSQC DMSO",
+            specimen_id="SPEC-SOLV-1",
+            experiment="HSQC",
+            f2_nucleus="1H",
+            f1_nucleus="13C",
+            solvent="DMSO-d6",
+            cross_peaks=[nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.45, f1_ppm=45.0)],
+        ),
+    )
+    with pytest.raises(ValueError, match="Solvent mismatch"):
+        nmr_sessions.verify_and_record_nmr_multimodal(
+            "alice",
+            nmr_sessions.NMRVerifyMultimodalRequest(
+                specimen_id="SPEC-SOLV-1",
+                solvent="CDCl3",
+                plane_2d_ids=[p_dmso["plane_id"]],
+                candidates=[
+                    nmr_sessions.NMRCandidateInput(
+                        label="ibuprofen", structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+                    )
+                ],
+            ),
+        )
+
+    # Register valid 1H 1D spectrum in DMSO-d6 and attempt multimodal verify in CDCl3 -> rejected
+    sp_dmso = nmr_sessions.register_1d_nmr_spectrum(
+        "alice",
+        nmr_sessions.NMRRegister1DSpectrumRequest(
+            title="1H DMSO",
+            specimen_id="SPEC-SOLV-1",
+            nucleus="1H",
+            solvent="DMSO-d6",
+            frequency_mhz=600.0,
+            ppm=[8.0, 7.5, 7.2, 7.0, 6.5, 5.0, 3.0, 2.0, 1.0, 0.5],
+            intensity=[0.0, 0.1, 1.0, 0.1, 0.0, 0.0, 0.0, 0.2, 0.8, 0.0],
+        ),
+    )
+    with pytest.raises(ValueError, match="Solvent mismatch"):
+        nmr_sessions.verify_and_record_nmr_multimodal(
+            "alice",
+            nmr_sessions.NMRVerifyMultimodalRequest(
+                specimen_id="SPEC-SOLV-1",
+                solvent="CDCl3",
+                spectrum_1h_id=sp_dmso["spectrum_id"],
+                candidates=[
+                    nmr_sessions.NMRCandidateInput(
+                        label="ibuprofen", structure="CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+                    )
+                ],
+            ),
+        )

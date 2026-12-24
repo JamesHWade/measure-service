@@ -1071,8 +1071,8 @@ class NMRRegister2DPlaneRequest(BaseModel):
     aliquot_id: str | None = Field(default=None, min_length=1, max_length=128)
     material_label: str | None = Field(default=None, min_length=1, max_length=128)
     experiment: Literal["COSY", "HSQC", "HMBC", "NOESY"] = "HSQC"
-    f2_nucleus: Literal["1H", "13C"] = "1H"
-    f1_nucleus: Literal["1H", "13C", "15N"] = "13C"
+    f2_nucleus: Literal["1H"] = "1H"
+    f1_nucleus: Literal["1H", "13C"] = "13C"
     sign_convention: Literal[
         "unsigned",
         "phase_sensitive",
@@ -1091,6 +1091,16 @@ class NMRRegister2DPlaneRequest(BaseModel):
     @classmethod
     def _check_freqs(cls, v: Any) -> float:
         return _finite_number(v, "frequency_mhz")
+
+    @model_validator(mode="after")
+    def _validate_experiment_axes(self) -> NMRRegister2DPlaneRequest:
+        expected = ("1H", "1H") if self.experiment in {"COSY", "NOESY"} else ("1H", "13C")
+        if (self.f2_nucleus, self.f1_nucleus) != expected:
+            raise ValueError(
+                f"{self.experiment} planes require f2_nucleus={expected[0]!r} and "
+                f"f1_nucleus={expected[1]!r} (got {self.f2_nucleus!r}/{self.f1_nucleus!r})"
+            )
+        return self
 
 
 class MSCoelutingIonInput(BaseModel):
@@ -1386,8 +1396,10 @@ def verify_and_record_nmr_multimodal(
             _assert_same_specimen(
                 "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
             )
-            if not payload["experimental_1h_peaks"]:
-                payload["experimental_1h_peaks"] = ref_1h["peaks"]
+            _assert_matching_solvent(
+                "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
+            )
+            payload["experimental_1h_peaks"] = ref_1h["peaks"]
             linked_provenance["spectrum_1h"] = {
                 "spectrum_id": ref_1h["spectrum_id"],
                 "curve_sha256": ref_1h["curve_sha256"],
@@ -1404,8 +1416,10 @@ def verify_and_record_nmr_multimodal(
             _assert_same_specimen(
                 "13C spectrum", ref_13c["spectrum_id"], ref_13c["specimen_id"], request.specimen_id
             )
-            if not payload["experimental_13c_peaks"]:
-                payload["experimental_13c_peaks"] = ref_13c["peaks"]
+            _assert_matching_solvent(
+                "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
+            )
+            payload["experimental_13c_peaks"] = ref_13c["peaks"]
             linked_provenance["spectrum_13c"] = {
                 "spectrum_id": ref_13c["spectrum_id"],
                 "curve_sha256": ref_13c["curve_sha256"],
@@ -1424,7 +1438,7 @@ def verify_and_record_nmr_multimodal(
                 row = con.execute(
                     """
                     SELECT id, specimen_id, aliquot_id, experiment, sign_convention,
-                           status, source_sha256, plane_sha256, payload
+                           solvent, status, source_sha256, plane_sha256, payload
                     FROM nmr_2d_planes
                     WHERE id = ? AND owner = ?
                     """,
@@ -1433,9 +1447,10 @@ def verify_and_record_nmr_multimodal(
                 if row is None:
                     raise ValueError("Owned 2D NMR plane was not found")
                 _assert_same_specimen("2D NMR plane", str(row[0]), row[1], request.specimen_id)
-                p_obj = json.loads(row[8])
+                _assert_matching_solvent("2D NMR plane", str(row[0]), str(row[5]), request.solvent)
+                p_obj = json.loads(row[9])
                 p_obj["plane_id"] = str(row[0])
-                p_obj["status"] = str(row[5])
+                p_obj["status"] = str(row[6])
                 measured_2d_planes.append(p_obj)
                 plane_prov_list.append(
                     {
@@ -1443,9 +1458,10 @@ def verify_and_record_nmr_multimodal(
                         "aliquot_id": row[2],
                         "experiment": str(row[3]),
                         "sign_convention": str(row[4]),
-                        "status": str(row[5]),
-                        "source_sha256": str(row[6]),
-                        "plane_sha256": str(row[7]),
+                        "solvent": str(row[5]),
+                        "status": str(row[6]),
+                        "source_sha256": str(row[7]),
+                        "plane_sha256": str(row[8]),
                     }
                 )
             linked_provenance["planes_2d"] = plane_prov_list
