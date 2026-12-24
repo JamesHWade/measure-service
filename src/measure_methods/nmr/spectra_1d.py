@@ -11,6 +11,16 @@ import math
 from typing import Any
 
 
+def _round_scale_aware(val: float, decimals: int = 4, sig: int = 6) -> float:
+    """Round normally for O(1)+ values while preserving significant digits on small-scale traces."""
+    v = float(val)
+    if v == 0.0 or not math.isfinite(v):
+        return 0.0 if v == 0.0 else v
+    if abs(v) >= 10.0 ** (-decimals):
+        return round(v, decimals)
+    return float(f"{v:.{sig}g}")
+
+
 def _validate_curve(
     ppm: list[float], intensity: list[float]
 ) -> tuple[list[float], list[float], bool]:
@@ -208,12 +218,14 @@ def extract_initial_1d_peaks(
 
     peaks_out: list[dict[str, Any]] = []
     for pk in raw_peaks:
-        snr = float(pk["intensity"] / noise_sigma) if noise_sigma > 1e-12 else 999.0
+        pk_int = float(pk["intensity"])
+        snr = float(pk_int / noise_sigma) if noise_sigma > 0.0 else 999.0
+        rel_int = float(pk_int / max_y) if max_y > 0.0 else 0.0
         peaks_out.append(
             {
                 "shift_ppm": round(float(pk["shift_ppm"]), 4),
-                "intensity": round(float(pk["intensity"]), 4),
-                "rel_intensity": round(float(pk["intensity"] / max(max_y, 1e-12)), 4),
+                "intensity": _round_scale_aware(pk_int, 4),
+                "rel_intensity": round(rel_int, 4),
                 "snr": round(min(snr, 9999.0), 2),
                 "multiplicity": None,
                 "integral_h": None,
@@ -224,8 +236,8 @@ def extract_initial_1d_peaks(
         "nucleus": nucleus,
         "n_points": len(xs),
         "n_masked_points": sum(1 for y in masked_ys if y is None),
-        "noise_sigma": round(noise_sigma, 6),
-        "max_intensity": round(float(max_y), 4),
+        "noise_sigma": _round_scale_aware(noise_sigma, 6),
+        "max_intensity": _round_scale_aware(float(max_y), 4),
         "saturation_detected": sat_flag,
         "saturated_point_count": sat_count,
         "peaks": peaks_out,
@@ -407,20 +419,18 @@ def deconvolve_lorentzian_window(
         # Analytical Lorentzian area: pi * amplitude * gamma
         area = math.pi * amp * gam
         total_area += area
-        amp_ser = round(amp, 4) if (abs(amp) >= 1e-4 or amp == 0.0) else float(f"{amp:.6g}")
-        area_ser = round(area, 6) if (abs(area) >= 1e-5 or area == 0.0) else float(f"{area:.6g}")
         components_with_raw.append(
             (
                 area,
                 {
                     "component_index": c_idx + 1,
                     "center_ppm": round(cen, 5),
-                    "amplitude": amp_ser,
+                    "amplitude": _round_scale_aware(amp, 4),
                     "hwhm_ppm": round(gam, 5),
                     "fwhm_hz": round(2.0 * gam * float(frequency_mhz), 3)
                     if frequency_mhz is not None
                     else None,
-                    "lorentzian_area": area_ser,
+                    "lorentzian_area": _round_scale_aware(area, 6),
                 },
             )
         )
@@ -433,18 +443,18 @@ def deconvolve_lorentzian_window(
     return {
         "solver": solver,
         "n_components": k_comp,
-        "baseline_intercept": round(float(fitted_params[0]), 4),
-        "baseline_slope": round(float(fitted_params[1]), 4),
-        "residual_rms": round(float(res_rms), 6),
+        "baseline_intercept": _round_scale_aware(float(fitted_params[0]), 4),
+        "baseline_slope": _round_scale_aware(float(fitted_params[1]), 4),
+        "residual_rms": _round_scale_aware(float(res_rms), 6),
         "r_squared": round(float(r_squared), 6),
-        "max_positive_residual": round(float(max_pos_res), 4),
+        "max_positive_residual": _round_scale_aware(float(max_pos_res), 4),
         "max_residual_ppm": round(float(xs[max_res_idx]), 5),
         "unexplained_residual_peak": bool(unexplained_residual),
         "components": components,
         "ppm": [round(x, 6) for x in xs],
-        "observed": [round(y, 4) for y in ys],
-        "fitted": [round(f, 4) for f in fitted_curve],
-        "residual": [round(r, 4) for r in residuals],
+        "observed": [_round_scale_aware(y, 4) for y in ys],
+        "fitted": [_round_scale_aware(f, 4) for f in fitted_curve],
+        "residual": [_round_scale_aware(r, 4) for r in residuals],
     }
 
 
@@ -525,7 +535,9 @@ def slice_1d_ppm_window(
         if overlapped_exclusions or masked_count > 0:
             integral_refused_reason = "Refused single-span integration across an excluded solvent interval (no silent bridging)"
         elif len(unmasked_x) >= 2:
-            integral_area = round(_endpoint_baseline_integral(unmasked_x, unmasked_y), 6)
+            integral_area = _round_scale_aware(
+                _endpoint_baseline_integral(unmasked_x, unmasked_y), 6
+            )
 
     deconv: dict[str, Any] | None = None
     if deconvolve and len(unmasked_x) >= 5 and not overlapped_exclusions:
@@ -542,6 +554,15 @@ def slice_1d_ppm_window(
                 "consider adding a component or inspecting for an overlapping solvent/impurity resonance"
             )
 
+    local_peaks_ser = [
+        {
+            "index": pk["index"],
+            "shift_ppm": pk["shift_ppm"],
+            "intensity": _round_scale_aware(pk["intensity"], 4),
+        }
+        for pk in local_peaks
+    ]
+
     return {
         "ppm_lo": lo,
         "ppm_hi": hi,
@@ -551,15 +572,15 @@ def slice_1d_ppm_window(
         "overlapped_exclusions": overlapped_exclusions,
         "saturation_detected": sat_flag,
         "saturated_point_count": sat_count,
-        "noise_sigma": round(noise_sigma, 6),
-        "max_intensity": round(float(max_y), 4) if max_y is not None else None,
+        "noise_sigma": _round_scale_aware(noise_sigma, 6),
+        "max_intensity": _round_scale_aware(float(max_y), 4) if max_y is not None else None,
         "integral_area": integral_area,
         "integral_refused_reason": integral_refused_reason,
-        "local_peaks": local_peaks,
+        "local_peaks": local_peaks_ser,
         "deconvolution": deconv,
         "warnings": warnings,
         "points": [
-            {"ppm": round(x, 6), "intensity": None if y is None else round(y, 4)}
+            {"ppm": round(x, 6), "intensity": None if y is None else _round_scale_aware(y, 4)}
             for x, y in zip(win_x, win_y_masked)
         ],
     }

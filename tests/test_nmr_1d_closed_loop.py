@@ -417,14 +417,23 @@ def test_nonuniform_ppm_separation_and_small_scale_area_fractions():
     assert shifts == pytest.approx([1.25, 1.05], abs=1e-4)
 
     # 2. Small-scale Lorentzian trace (amplitude 1e-5, HWHM 0.01 ppm -> area ~3.14e-7):
-    #    area_fraction MUST be computed from full-precision areas before rounding -> 1.0.
+    #    area_fraction MUST be computed from full-precision areas before rounding -> 1.0,
+    #    and window points / observed / fitted arrays MUST preserve non-zero signal.
     xs = [7.20 + i * 0.002 for i in range(61)]
     amp_true = 1e-5
     gam_true = 0.01
     cen_true = 7.26
     ys = [amp_true * (gam_true**2) / ((x - cen_true) ** 2 + gam_true**2) for x in xs]
-    fit = deconvolve_lorentzian_window(xs, ys, peak_centers=[7.26], max_components=1)
+    win = slice_1d_ppm_window(xs, ys, 7.20, 7.32, peak_centers=[7.26], max_components=1)
+    assert max(
+        p["intensity"] for p in win["points"] if p["intensity"] is not None
+    ) == pytest.approx(amp_true, rel=1e-4)
+    assert win["max_intensity"] == pytest.approx(amp_true, rel=1e-4)
+    fit = win["deconvolution"]
+    assert fit is not None
     assert fit["r_squared"] > 0.99
+    assert max(fit["observed"]) == pytest.approx(amp_true, rel=1e-4)
+    assert max(fit["fitted"]) == pytest.approx(amp_true, rel=1e-2)
     assert len(fit["components"]) == 1
     assert fit["components"][0]["lorentzian_area"] > 0.0
     assert fit["components"][0]["area_fraction"] == pytest.approx(1.0, abs=1e-4)

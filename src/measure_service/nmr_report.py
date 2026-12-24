@@ -160,10 +160,11 @@ def _svg_measured_window_deconvolution(inspection_record: dict[str, Any]) -> str
     if deconv:
         all_y.extend(float(v) for v in deconv.get("fitted", []))
     lo_y, hi_y = min(all_y), max(all_y)
-    pad_y = max(0.08 * (hi_y - lo_y), 1e-6)
+    raw_span_y = hi_y - lo_y
+    pad_y = 0.08 * raw_span_y if raw_span_y > 0.0 else 1.0
     lo_y -= pad_y
     hi_y += pad_y
-    span_y = max(hi_y - lo_y, 1e-6)
+    span_y = max(hi_y - lo_y, 1e-18)
 
     w, h = 640.0, 230.0
     ml, mr, mt, mb = 52.0, 20.0, 30.0, 38.0
