@@ -422,7 +422,8 @@ def test_multimodal_abstains_without_usable_nmr_and_bounds_2d_prediction_reuse()
     assert overlap_scored["planes"][0]["n_matched_obs"] == 2
     assert overlap_scored["planes"][0]["obs_recall"] == pytest.approx(1.0)
     assert overlap_scored["planes"][0]["pred_coverage"] == pytest.approx(1.0)
-    assert overlap_scored["score_delta"] == pytest.approx(18.0)
+    # Continuous 2D coordinate precision term rewards exact alignment over wide-tolerance hits
+    assert 12.0 < overlap_scored["score_delta"] < 18.0
 
     # Duplicate plane_id rejected directly in score_measured_2d_planes
     with pytest.raises(ValueError, match="Duplicate 2D plane_id"):

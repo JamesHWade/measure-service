@@ -9,6 +9,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from measure_methods.nmr.elucidator import (
+    diagnose_candidate_residuals,
+    elucidate_closed_loop,
+)
 from measure_methods.nmr.forward import SUPPORTED_FORWARD_ENGINES
 from measure_methods.nmr.gates import evaluate_25_gates, standardize_structure
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports, blind_file_isolation
@@ -159,6 +163,38 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 allow_implicit_salt_split=bool(payload.get("allow_implicit_salt_split", False)),
                 tol_2d_1h_ppm=float(payload.get("tol_2d_1h_ppm", 0.35)),
                 tol_2d_13c_ppm=float(payload.get("tol_2d_13c_ppm", 4.5)),
+                excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
+                excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
+            )
+        elif op == "diagnose_residuals":
+            result = diagnose_candidate_residuals(
+                str(payload["structure"]),
+                solvent_name=str(payload["solvent"]),
+                experimental_1h_peaks=list(payload.get("experimental_1h_peaks", [])),
+                experimental_13c_peaks=list(payload.get("experimental_13c_peaks", [])),
+                formula=payload.get("formula"),
+                measured_2d_planes=list(payload.get("measured_2d_planes", [])),
+                ms_evidence=payload.get("ms_evidence"),
+                ir_evidence=payload.get("ir_evidence"),
+                engine=str(payload.get("engine", "physics_fallback")),
+                input_format=str(payload.get("input_format", "auto")),
+                top_k_outliers=int(payload.get("top_k_outliers", 5)),
+            )
+        elif op == "refine_candidates":
+            result = elucidate_closed_loop(
+                seed_structures=list(payload["seed_structures"]),
+                solvent_name=str(payload["solvent"]),
+                experimental_1h_peaks=list(payload.get("experimental_1h_peaks", [])),
+                experimental_13c_peaks=list(payload.get("experimental_13c_peaks", [])),
+                formula=payload.get("formula"),
+                measured_2d_planes=list(payload.get("measured_2d_planes", [])),
+                ms_evidence=payload.get("ms_evidence"),
+                ir_evidence=payload.get("ir_evidence"),
+                engine=str(payload.get("engine", "physics_fallback")),
+                max_rounds=int(payload.get("max_rounds", 2)),
+                beam_width=int(payload.get("beam_width", 2)),
+                max_proposals_per_round=int(payload.get("max_proposals_per_round", 18)),
+                include_stereoisomers=bool(payload.get("include_stereoisomers", True)),
                 excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
                 excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
             )

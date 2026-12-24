@@ -14,6 +14,8 @@ from .stoichiometry import summarize_stoichiometry
 UNMATCHED_13C_PENALTY_PPM = 25.0
 UNMATCHED_1H_PENALTY_PPM = 2.5
 DEPT_MISMATCH_PENALTY_PPM = 25.0
+H1_BASE_SIGMA_PPM = 0.25
+H1_LABILE_SIGMA_PPM = 1.50
 
 
 def _require_scipy() -> tuple[Any, Any]:
@@ -142,6 +144,7 @@ def align_13c_hungarian(
                     "group_id": slot["group_id"],
                     "dept_type": slot.get("dept_type"),
                     "atom_indices": list(slot.get("atom_indices", [])),
+                    "epistemic_std_ppm": slot.get("epistemic_std_ppm"),
                     "unmatched": False,
                 }
             )
@@ -168,6 +171,7 @@ def align_1h_hungarian(
     if not observed_1h:
         return {
             "mae_ppm": None,
+            "weighted_mae_ppm": None,
             "rmse_ppm": None,
             "max_abs_error_ppm": None,
             "mean_multiplicity_score": None,
@@ -250,6 +254,7 @@ def align_1h_hungarian(
                     "multiplicity_score": 0.0,
                     "group_id": None,
                     "is_labile": False,
+                    "epistemic_std_ppm": None,
                     "parent_atom_indices": [],
                     "unmatched": True,
                 }
@@ -276,6 +281,7 @@ def align_1h_hungarian(
                     "multiplicity_score": round(m_score, 3),
                     "group_id": slot["group_id"],
                     "is_labile": bool(slot.get("is_labile", False)),
+                    "epistemic_std_ppm": slot.get("epistemic_std_ppm"),
                     "parent_atom_indices": list(slot.get("parent_atom_indices", [])),
                     "unmatched": False,
                 }
@@ -300,8 +306,32 @@ def align_1h_hungarian(
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     mean_int_err = float(sum(int_rel_errs) / len(int_rel_errs)) if int_rel_errs else None
+
+    # Heteroscedastic inverse-variance weighted 1H MAE using ensemble epistemic
+    # uncertainty (when present) and textbook solvent/exchange variance for labile
+    # -OH/-NH/-COOH protons. Unmatched peaks always keep full weight 1.0.
+    has_epistemic = any(m.get("epistemic_std_ppm") is not None for m in matches)
+    weighted_mae: float | None = None
+    if has_epistemic:
+        w_sum = 0.0
+        we_sum = 0.0
+        s0_sq = H1_BASE_SIGMA_PPM * H1_BASE_SIGMA_PPM
+        slab_sq = H1_LABILE_SIGMA_PPM * H1_LABILE_SIGMA_PPM
+        for m in matches:
+            err = float(m["abs_error_ppm"])
+            if m["unmatched"]:
+                w = 1.0
+            else:
+                s_ep = float(m.get("epistemic_std_ppm") or 0.0)
+                s_lab_sq = slab_sq if m.get("is_labile") else 0.0
+                w = s0_sq / (s0_sq + s_ep * s_ep + s_lab_sq)
+            w_sum += w
+            we_sum += w * err
+        weighted_mae = round(float(we_sum / max(w_sum, 1e-12)), 4)
+
     return {
         "mae_ppm": round(mae, 4),
+        "weighted_mae_ppm": weighted_mae,
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
         "mean_multiplicity_score": round(float(sum(mult_scores) / len(mult_scores)), 4),
@@ -323,7 +353,9 @@ def _candidate_score(
     """Deterministic zero-offset composite verification score (0..confidence_cap)."""
     if not gate_eval["passed_constitutional"]:
         return 0.0
-    mae_1h = align_1h["mae_ppm"]
+    mae_1h = align_1h.get("weighted_mae_ppm")
+    if mae_1h is None:
+        mae_1h = align_1h["mae_ppm"]
     mae_13c = align_13c["mae_ppm"]
     if mae_1h is None and mae_13c is None:
         return 0.0

@@ -1,0 +1,270 @@
+"""Tests for atom-localized NMR residual critic, refinement operators, and MCP tools (#151)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from measure_methods.nmr.elucidator import (
+    diagnose_candidate_residuals,
+    elucidate_closed_loop,
+    propose_structural_refinements,
+)
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports
+from measure_methods.nmr.scoring import _candidate_score, align_1h_hungarian
+from measure_service import nmr_sessions, server
+from measure_service.storage import connect
+
+
+def test_elucidator_preserves_blind_ast_isolation():
+    assert audit_no_network_or_db_imports() == []
+
+
+def test_heteroscedastic_epistemic_weighted_1h_mae_downweights_uncertain_atoms():
+    pytest.importorskip("scipy")
+    obs = [
+        {"shift_ppm": 9.15, "multiplicity": "br s", "integral_h": 1.0},
+        {"shift_ppm": 7.35, "multiplicity": "d", "integral_h": 2.0},
+        {"shift_ppm": 2.00, "multiplicity": "s", "integral_h": 3.0},
+    ]
+    preds = [
+        {
+            "group_id": "H_OH",
+            "shift_ppm": 3.50,
+            "n_protons": 1,
+            "multiplicity": "br s",
+            "is_labile": True,
+            "epistemic_std_ppm": 2.50,
+            "parent_atom_indices": [8],
+        },
+        {
+            "group_id": "H_Ar",
+            "shift_ppm": 7.36,
+            "n_protons": 2,
+            "multiplicity": "d",
+            "is_labile": False,
+            "epistemic_std_ppm": 0.04,
+            "parent_atom_indices": [5, 10],
+        },
+        {
+            "group_id": "H_Me",
+            "shift_ppm": 2.02,
+            "n_protons": 3,
+            "multiplicity": "s",
+            "is_labile": False,
+            "epistemic_std_ppm": 0.03,
+            "parent_atom_indices": [0],
+        },
+    ]
+    aligned = align_1h_hungarian(obs, preds)
+    assert aligned["mae_ppm"] > 1.5
+    # Uncertain labile OH is heavily downweighted relative to crisp 0.03-0.04 ppm C-H predictions
+    assert aligned["weighted_mae_ppm"] is not None
+    assert aligned["weighted_mae_ppm"] < 0.25
+
+    gates_ok = {"passed_constitutional": True, "passed_stereochemical": True}
+    score = _candidate_score(gates_ok, aligned, {"mae_ppm": 0.20, "max_abs_error_ppm": 0.4})
+    assert score > 90.0
+
+
+@pytest.mark.nmr_backend
+def test_propose_structural_refinements_covers_ring_ester_branching_and_heterocycle_operators():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from rdkit import Chem
+
+    # 1. Aromatic ring positional swap: para-acetoxybenzoic acid -> aspirin (ortho)
+    props_asp = propose_structural_refinements("CC(=O)Oc1ccc(C(=O)O)cc1", formula="C9H8O4")
+    asp_iks = {p["inchikey_27"] for p in props_asp}
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("CC(=O)Oc1ccccc1C(=O)O")) in asp_iks
+    assert all(p["formula"] == "C9H8O4" for p in props_asp)
+
+    # 2. Ester orientation flip: methyl propionate -> ethyl acetate
+    props_ea = propose_structural_refinements("CCC(=O)OC", formula="C4H8O2")
+    ea_iks = {p["inchikey_27"] for p in props_ea}
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("CCOC(=O)C")) in ea_iks
+
+    # 3. Alkyl branching rearrangement: n-butyl ibuprofen isomer -> ibuprofen (isobutyl)
+    props_ibu = propose_structural_refinements("CCCCc1ccc(C(C)C(=O)O)cc1", formula="C13H18O2")
+    ibu_iks = {p["inchikey_27"] for p in props_ibu}
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("CC(C)Cc1ccc(C(C)C(=O)O)cc1")) in ibu_iks
+
+    # 4. Heterocyclic N-alkyl shift: isocaffeine (1,3,9) -> caffeine (1,3,7)
+    props_caf = propose_structural_refinements("Cn1cnc2c1n(C)c(=O)n(C)c2=O", formula="C8H10N4O2")
+    caf_iks = {p["inchikey_27"] for p in props_caf}
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("Cn1cnc2c1c(=O)n(C)c(=O)n2C")) in caf_iks
+
+    # 5. Heterocyclic ring carbonyl/O rearrangement: chromone -> coumarin
+    props_cou = propose_structural_refinements("O=c1ccoc2ccccc12", formula="C9H6O2")
+    cou_iks = {p["inchikey_27"] for p in props_cou}
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("O=c1ccc2ccccc2o1")) in cou_iks
+
+
+@pytest.mark.nmr_backend
+def test_diagnose_and_closed_loop_critic_recovers_ethyl_acetate_from_wrong_seed():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from rdkit import Chem
+
+    peaks_1h = [
+        {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+        {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 3.0},
+        {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0},
+    ]
+    peaks_13c = [171.1, 60.4, 21.0, 14.2]
+    hsqc_plane = [
+        {
+            "plane_id": "ea_hsqc",
+            "experiment": "HSQC",
+            "sign_convention": "edited_ch_pos_ch2_neg",
+            "status": "acquired",
+            "cross_peaks": [
+                {"f2_ppm": 4.12, "f1_ppm": 60.4, "sign": -1},
+                {"f2_ppm": 2.05, "f1_ppm": 21.0, "sign": +1},
+                {"f2_ppm": 1.26, "f1_ppm": 14.2, "sign": +1},
+            ],
+        }
+    ]
+
+    diag = diagnose_candidate_residuals(
+        "CCC(=O)OC",
+        solvent_name="CDCl3",
+        formula="C4H8O2",
+        experimental_1h_peaks=peaks_1h,
+        experimental_13c_peaks=peaks_13c,
+        measured_2d_planes=hsqc_plane,
+        engine="physics_fallback",
+    )
+    assert diag["passed_constitutional"] is True
+    ops = [h["operator"] for h in diag["actionable_hypotheses"]]
+    assert "ester_orientation_flip" in ops
+    assert len(diag["worst_13c_outliers"]) >= 1
+    assert diag["worst_13c_outliers"][0]["dept_type"] is not None
+
+    # Closed-loop critic starts ONLY from wrong isomer methyl propionate (CCC(=O)OC)
+    # and recovers ethyl acetate (CCOC(=O)C) autonomously.
+    loop = elucidate_closed_loop(
+        seed_structures=[{"label": "wrong_ester", "structure": "CCC(=O)OC"}],
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=peaks_1h,
+        experimental_13c_peaks=peaks_13c,
+        measured_2d_planes=hsqc_plane,
+        engine="physics_fallback",
+        max_rounds=2,
+        beam_width=2,
+    )
+    assert loop["blind_isolation"] is True
+    assert loop["score_gain"] > 15.0
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles(loop["final_top1_smiles"])) == Chem.MolToInchiKey(
+        Chem.MolFromSmiles("CCOC(=O)C")
+    )
+    assert loop["verdict"]["leaderboard"][0]["refinement_lineage"]["round"] >= 1
+
+
+@pytest.mark.nmr_backend
+def test_mcp_critic_tools_end_to_end_and_strict_specimen_validation(tmp_path, monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "data"))
+    connect().close()
+    owner = "local"
+
+    # Register specimen-linked edited-HSQC plane for ethyl acetate
+    pl = nmr_sessions.register_2d_nmr_plane(
+        owner,
+        nmr_sessions.NMRRegister2DPlaneRequest(
+            title="Synthetic ethyl acetate edited HSQC",
+            specimen_id="spec-ea-critic",
+            experiment="HSQC",
+            f2_nucleus="1H",
+            f1_nucleus="13C",
+            sign_convention="edited_ch_pos_ch2_neg",
+            solvent="CDCl3",
+            cross_peaks=[
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=4.12, f1_ppm=60.4, sign=-1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=2.05, f1_ppm=21.0, sign=+1),
+                nmr_sessions.NMR2DCrossPeakInput(f2_ppm=1.26, f1_ppm=14.2, sign=+1),
+            ],
+        ),
+    )
+    plane_id = pl["plane_id"]
+
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=None))
+    # 1. Diagnose residuals via MCP tool handler linked to owned 2D plane
+    diag_resp = asyncio.run(
+        server.measurement_nmr_diagnose_residuals(
+            nmr_sessions.NMRDiagnoseResidualsRequest(
+                structure="CCC(=O)OC",
+                formula="C4H8O2",
+                solvent="CDCl3",
+                specimen_id="spec-ea-critic",
+                experimental_1h_peaks=[
+                    nmr_sessions.NMR1HPeak(shift_ppm=4.12, multiplicity="q", integral_h=2.0),
+                    nmr_sessions.NMR1HPeak(shift_ppm=2.05, multiplicity="s", integral_h=3.0),
+                    nmr_sessions.NMR1HPeak(shift_ppm=1.26, multiplicity="t", integral_h=3.0),
+                ],
+                experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+                plane_2d_ids=[plane_id],
+                engine="physics_fallback",
+            ),
+            ctx,
+        )
+    )
+    assert diag_resp["evidence_kind"] == "nmr_residual_diagnosis"
+    assert diag_resp["observed_measurement"] is False
+    assert diag_resp["provenance"]["linked_evidence"]["specimen_id"] == "spec-ea-critic"
+    assert diag_resp["result"]["passed_constitutional"] is True
+
+    # 2. Closed-loop candidate refinement via MCP tool handler recovers ethyl acetate
+    ref_resp = asyncio.run(
+        server.measurement_nmr_refine_candidates(
+            nmr_sessions.NMRRefineCandidatesRequest(
+                seed_structures=[
+                    nmr_sessions.NMRCandidateInput(label="wrong_ester", structure="CCC(=O)OC")
+                ],
+                formula="C4H8O2",
+                solvent="CDCl3",
+                specimen_id="spec-ea-critic",
+                experimental_1h_peaks=[
+                    nmr_sessions.NMR1HPeak(shift_ppm=4.12, multiplicity="q", integral_h=2.0),
+                    nmr_sessions.NMR1HPeak(shift_ppm=2.05, multiplicity="s", integral_h=3.0),
+                    nmr_sessions.NMR1HPeak(shift_ppm=1.26, multiplicity="t", integral_h=3.0),
+                ],
+                experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+                plane_2d_ids=[plane_id],
+                engine="physics_fallback",
+                max_rounds=2,
+                beam_width=2,
+            ),
+            ctx,
+        )
+    )
+    assert ref_resp["evidence_kind"] == "nmr_closed_loop_refinement"
+    assert ref_resp["observed_measurement"] is False
+    assert ref_resp["result"]["score_gain"] > 15.0
+    assert json.dumps(ref_resp)
+
+    # 3. Duplicate plane IDs and specimen mismatches are rejected cleanly
+    with pytest.raises(ValidationError, match="duplicate"):
+        nmr_sessions.NMRDiagnoseResidualsRequest(
+            structure="CCOC(=O)C",
+            solvent="CDCl3",
+            specimen_id="spec-ea-critic",
+            plane_2d_ids=[plane_id, plane_id],
+        )
+    with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+        nmr_sessions.refine_nmr_candidates(
+            owner,
+            nmr_sessions.NMRRefineCandidatesRequest(
+                seed_structures=[nmr_sessions.NMRCandidateInput(label="ea", structure="CCOC(=O)C")],
+                solvent="CDCl3",
+                specimen_id="spec-wrong",
+                plane_2d_ids=[plane_id],
+            ),
+        )
