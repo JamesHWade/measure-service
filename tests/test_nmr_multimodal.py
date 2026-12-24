@@ -252,6 +252,13 @@ def test_multimodal_end_to_end_ibuprofen_missing_failed_neutral_and_frozen_bench
     html_out = nmr_report.render_nmr_report_html(res_full)
     assert "Multimodal 2D NMR, MS/HRMS, and Vibrational Evidence" in html_out
     assert "Measured 2D HSQC Verification" in html_out
+    assert spec_id in html_out
+    assert plane["plane_id"] in html_out
+    assert plane["source_sha256"][:16] in html_out
+    assert ms_ok["evidence_id"] in html_out
+    assert ms_ok["source_sha256"][:16] in html_out
+    assert ir_ok["evidence_id"] in html_out
+    assert ir_ok["source_sha256"][:16] in html_out
     assert "http://" not in html_out and "https://" not in html_out
 
     # Frozen blind multimodal benchmark reproduces cleanly with zero negative-control false assignments

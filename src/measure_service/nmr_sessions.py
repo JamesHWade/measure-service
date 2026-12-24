@@ -1407,8 +1407,10 @@ def verify_and_record_nmr_multimodal(
             excluded_1h = ref_1h["excluded_intervals"]
             linked_provenance["spectrum_1h"] = {
                 "spectrum_id": ref_1h["spectrum_id"],
+                "source_sha256": ref_1h["source_sha256"],
                 "curve_sha256": ref_1h["curve_sha256"],
                 "revision_id": ref_1h["revision_id"],
+                "revision_number": ref_1h["revision_number"],
                 "peaks_sha256": ref_1h["peaks_sha256"],
             }
 
@@ -1428,8 +1430,10 @@ def verify_and_record_nmr_multimodal(
             excluded_13c = ref_13c["excluded_intervals"]
             linked_provenance["spectrum_13c"] = {
                 "spectrum_id": ref_13c["spectrum_id"],
+                "source_sha256": ref_13c["source_sha256"],
                 "curve_sha256": ref_13c["curve_sha256"],
                 "revision_id": ref_13c["revision_id"],
+                "revision_number": ref_13c["revision_number"],
                 "peaks_sha256": ref_13c["peaks_sha256"],
             }
 

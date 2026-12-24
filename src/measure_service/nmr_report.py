@@ -483,6 +483,59 @@ def render_nmr_report_html(
             f"<code>{_esc(info.get('revision_id'))}</code>, peaks SHA-256 <code>{_esc(str(info.get('peaks_sha256', ''))[:16])}</code>)</td></tr>"
         )
 
+    linked_evidence = provenance.get("linked_evidence") or {}
+    if linked_evidence:
+        spec_val = linked_evidence.get("specimen_id") or evaluation_record.get("specimen_id")
+        if spec_val:
+            linked_rows += f"<tr><th>Specimen ID</th><td><code>{_esc(spec_val)}</code></td></tr>"
+        for key, label in (("spectrum_1h", "1H"), ("spectrum_13c", "13C")):
+            sinfo = linked_evidence.get(key)
+            if sinfo:
+                rev_num = sinfo.get("revision_number")
+                rev_txt = f"rev {_esc(rev_num)}, " if rev_num is not None else ""
+                src_sha = str(sinfo.get("source_sha256", ""))[:16]
+                src_txt = f", source SHA-256 <code>{_esc(src_sha)}</code>" if src_sha else ""
+                linked_rows += (
+                    f"<tr><th>Linked {label} Spectrum / Revision</th>"
+                    f"<td><code>{_esc(sinfo.get('spectrum_id'))}</code> ({rev_txt}"
+                    f"<code>{_esc(sinfo.get('revision_id'))}</code>, "
+                    f"curve SHA-256 <code>{_esc(str(sinfo.get('curve_sha256', ''))[:16])}</code>, "
+                    f"peaks SHA-256 <code>{_esc(str(sinfo.get('peaks_sha256', ''))[:16])}</code>{src_txt})</td></tr>"
+                )
+        for pinfo in linked_evidence.get("planes_2d") or []:
+            aliquot_txt = (
+                f", aliquot <code>{_esc(pinfo.get('aliquot_id'))}</code>"
+                if pinfo.get("aliquot_id")
+                else ""
+            )
+            linked_rows += (
+                f"<tr><th>Linked 2D Plane ({_esc(pinfo.get('experiment'))})</th>"
+                f"<td><code>{_esc(pinfo.get('plane_id'))}</code> "
+                f"(status <code>{_esc(pinfo.get('status'))}</code>, "
+                f"sign <code>{_esc(pinfo.get('sign_convention'))}</code>{aliquot_txt}, "
+                f"source SHA-256 <code>{_esc(str(pinfo.get('source_sha256', ''))[:16])}</code>, "
+                f"plane SHA-256 <code>{_esc(str(pinfo.get('plane_sha256', ''))[:16])}</code>)</td></tr>"
+            )
+        for mkey, mtitle in (
+            ("ms_hrms", "Linked MS/HRMS Evidence"),
+            ("vibrational_ir", "Linked Vibrational Evidence"),
+        ):
+            minfo = linked_evidence.get(mkey)
+            if minfo:
+                mod_txt = f" ({_esc(minfo.get('modality'))})" if minfo.get("modality") else ""
+                aliquot_txt = (
+                    f", aliquot <code>{_esc(minfo.get('aliquot_id'))}</code>"
+                    if minfo.get("aliquot_id")
+                    else ""
+                )
+                linked_rows += (
+                    f"<tr><th>{mtitle}{mod_txt}</th>"
+                    f"<td><code>{_esc(minfo.get('evidence_id'))}</code> "
+                    f"(status <code>{_esc(minfo.get('status'))}</code>{aliquot_txt}, "
+                    f"source SHA-256 <code>{_esc(str(minfo.get('source_sha256', ''))[:16])}</code>, "
+                    f"evidence SHA-256 <code>{_esc(str(minfo.get('evidence_sha256', ''))[:16])}</code>)</td></tr>"
+                )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
