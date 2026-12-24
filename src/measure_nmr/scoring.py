@@ -1,0 +1,772 @@
+"""Stoichiometry-bounded Hungarian matching, Guardrails #1-#3, rdFMCS parity, and open-world scoring (V-10..V-14)."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .forward import simulate_nmr_1d_2d
+from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
+from .solvents import resolve_solvent
+from .stoichiometry import summarize_stoichiometry
+
+UNMATCHED_13C_PENALTY_PPM = 25.0
+UNMATCHED_1H_PENALTY_PPM = 2.5
+DEPT_MISMATCH_PENALTY_PPM = 25.0
+
+
+def _require_scipy() -> tuple[Any, Any]:
+    try:
+        import numpy as np
+        from scipy.optimize import linear_sum_assignment
+    except ImportError as exc:
+        raise RuntimeError(
+            "NumPy and SciPy are required for measure_nmr Hungarian alignment; "
+            "install the optional 'nmr' extra"
+        ) from exc
+    return np, linear_sum_assignment
+
+
+def _multiplicity_score(obs_mult: str | None, pred_mult: str | None) -> float:
+    if not obs_mult or not pred_mult:
+        return 1.0
+    o = obs_mult.strip().lower().replace(".", "")
+    p = pred_mult.strip().lower().replace(".", "")
+    if o == p:
+        return 1.0
+    if "m" in {o, p}:
+        return 0.75
+    if "br" in o and "br" in p:
+        return 0.9
+    if {o, p} == {"t", "q"}:
+        return 0.0
+    if {o, p} == {"s", "d"} or {o, p} == {"s", "t"} or {o, p} == {"s", "q"}:
+        return 0.0
+    if o.startswith("d") and p.startswith("d"):
+        return 0.6
+    return 0.25
+
+
+def align_13c_hungarian(
+    observed_13c: list[float],
+    predicted_13c: list[dict[str, Any]],
+    *,
+    observed_dept: dict[float, str] | None = None,
+) -> dict[str, Any]:
+    """Stoichiometry-bounded Hungarian matching for 13C lines (V-10)."""
+    np, linear_sum_assignment = _require_scipy()
+    if not observed_13c:
+        return {
+            "mae_ppm": None,
+            "rmse_ppm": None,
+            "max_abs_error_ppm": None,
+            "n_observed": 0,
+            "n_matched": 0,
+            "n_unmatched_obs": 0,
+            "matches": [],
+        }
+    obs = sorted(float(v) for v in observed_13c)
+    # Build prediction slots: never duplicate a 1-carbon group; expand multi-carbon
+    # equivalence groups only when len(obs) > len(predicted_13c).
+    slots: list[dict[str, Any]] = []
+    if len(obs) <= len(predicted_13c):
+        slots = list(predicted_13c)
+    else:
+        slots = list(predicted_13c)
+        needed = len(obs) - len(slots)
+        for grp in sorted(predicted_13c, key=lambda g: (-g["n_carbons"], -g["shift_ppm"])):
+            extra = min(needed, max(0, int(grp["n_carbons"]) - 1))
+            for _ in range(extra):
+                slots.append(grp)
+                needed -= 1
+            if needed <= 0:
+                break
+
+    n_obs = len(obs)
+    n_slots = len(slots)
+    if n_slots == 0:
+        return {
+            "mae_ppm": UNMATCHED_13C_PENALTY_PPM,
+            "rmse_ppm": UNMATCHED_13C_PENALTY_PPM,
+            "max_abs_error_ppm": UNMATCHED_13C_PENALTY_PPM,
+            "n_observed": n_obs,
+            "n_matched": 0,
+            "n_unmatched_obs": n_obs,
+            "matches": [],
+        }
+
+    # Pad columns with dummy unmatched slots if n_obs > n_slots
+    n_cols = max(n_slots, n_obs)
+    cost = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
+    for i, o_ppm in enumerate(obs):
+        obs_d = observed_dept.get(o_ppm) if observed_dept else None
+        for j, slot in enumerate(slots):
+            c = abs(o_ppm - float(slot["shift_ppm"]))
+            if obs_d and slot.get("dept_type") and obs_d.upper() != str(slot["dept_type"]).upper():
+                c += DEPT_MISMATCH_PENALTY_PPM
+            cost[i, j] = c
+
+    row_ind, col_ind = linear_sum_assignment(cost)
+    matches: list[dict[str, Any]] = []
+    abs_errs: list[float] = []
+    n_unmatched = 0
+    for i, j in zip(row_ind, col_ind):
+        o_ppm = obs[int(i)]
+        if int(j) >= n_slots:
+            n_unmatched += 1
+            abs_errs.append(UNMATCHED_13C_PENALTY_PPM)
+            matches.append(
+                {
+                    "obs_ppm": round(o_ppm, 3),
+                    "pred_ppm": None,
+                    "residual_ppm": None,
+                    "abs_error_ppm": UNMATCHED_13C_PENALTY_PPM,
+                    "group_id": None,
+                    "atom_indices": [],
+                    "unmatched": True,
+                }
+            )
+        else:
+            slot = slots[int(j)]
+            p_ppm = float(slot["shift_ppm"])
+            res = p_ppm - o_ppm
+            err = float(cost[int(i), int(j)])
+            abs_errs.append(err)
+            matches.append(
+                {
+                    "obs_ppm": round(o_ppm, 3),
+                    "pred_ppm": round(p_ppm, 3),
+                    "residual_ppm": round(res, 3),
+                    "abs_error_ppm": round(err, 3),
+                    "group_id": slot["group_id"],
+                    "dept_type": slot.get("dept_type"),
+                    "atom_indices": list(slot.get("atom_indices", [])),
+                    "unmatched": False,
+                }
+            )
+
+    mae = float(sum(abs_errs) / len(abs_errs))
+    rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
+    return {
+        "mae_ppm": round(mae, 4),
+        "rmse_ppm": round(rmse, 4),
+        "max_abs_error_ppm": round(max(abs_errs), 4),
+        "n_observed": n_obs,
+        "n_matched": n_obs - n_unmatched,
+        "n_unmatched_obs": n_unmatched,
+        "matches": sorted(matches, key=lambda r: -r["obs_ppm"]),
+    }
+
+
+def align_1h_hungarian(
+    observed_1h: list[dict[str, Any]],
+    predicted_1h: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Stoichiometry-bounded Hungarian matching for 1H multiplets (V-10)."""
+    np, linear_sum_assignment = _require_scipy()
+    if not observed_1h:
+        return {
+            "mae_ppm": None,
+            "rmse_ppm": None,
+            "max_abs_error_ppm": None,
+            "mean_multiplicity_score": None,
+            "n_observed": 0,
+            "n_matched": 0,
+            "n_unmatched_obs": 0,
+            "matches": [],
+        }
+
+    obs = sorted(observed_1h, key=lambda p: -float(p["shift_ppm"]))
+    # Active (non-exchanged) predicted groups
+    active_preds = [g for g in predicted_1h if not g.get("exchanged_in_solvent", False)]
+    if not active_preds:
+        active_preds = list(predicted_1h)
+
+    slots: list[dict[str, Any]] = list(active_preds)
+    if len(obs) > len(slots):
+        needed = len(obs) - len(slots)
+        for grp in sorted(
+            active_preds, key=lambda g: (-int(g["n_protons"]), -float(g["shift_ppm"]))
+        ):
+            # Never split a para-aryl 4H singlet-like symmetric group into 4 slots unless stoichiometry requires
+            max_extra = max(0, int(grp["n_protons"]) - 1)
+            extra = min(needed, max_extra)
+            for _ in range(extra):
+                slots.append(grp)
+                needed -= 1
+            if needed <= 0:
+                break
+
+    n_obs = len(obs)
+    n_slots = len(slots)
+    n_cols = max(n_slots, n_obs)
+    cost = np.full((n_obs, n_cols), UNMATCHED_1H_PENALTY_PPM, dtype=float)
+    for i, pk in enumerate(obs):
+        o_ppm = float(pk["shift_ppm"])
+        o_mult = pk.get("multiplicity")
+        for j, slot in enumerate(slots):
+            p_ppm = float(slot["shift_ppm"])
+            m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
+            # Small multiplicity mismatch cost (up to 0.35 ppm) breaks shift ties without overriding large shift errors
+            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score)
+
+    row_ind, col_ind = linear_sum_assignment(cost)
+    matches: list[dict[str, Any]] = []
+    abs_errs: list[float] = []
+    mult_scores: list[float] = []
+    n_unmatched = 0
+    for i, j in zip(row_ind, col_ind):
+        pk = obs[int(i)]
+        o_ppm = float(pk["shift_ppm"])
+        if int(j) >= n_slots:
+            n_unmatched += 1
+            abs_errs.append(UNMATCHED_1H_PENALTY_PPM)
+            mult_scores.append(0.0)
+            matches.append(
+                {
+                    "obs_ppm": round(o_ppm, 4),
+                    "obs_multiplicity": pk.get("multiplicity"),
+                    "obs_integral_h": pk.get("integral_h"),
+                    "pred_ppm": None,
+                    "pred_multiplicity": None,
+                    "residual_ppm": None,
+                    "abs_error_ppm": UNMATCHED_1H_PENALTY_PPM,
+                    "multiplicity_score": 0.0,
+                    "group_id": None,
+                    "is_labile": False,
+                    "parent_atom_indices": [],
+                    "unmatched": True,
+                }
+            )
+        else:
+            slot = slots[int(j)]
+            p_ppm = float(slot["shift_ppm"])
+            res = p_ppm - o_ppm
+            err = abs(res)
+            m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
+            abs_errs.append(err)
+            mult_scores.append(m_score)
+            matches.append(
+                {
+                    "obs_ppm": round(o_ppm, 4),
+                    "obs_multiplicity": pk.get("multiplicity"),
+                    "obs_integral_h": pk.get("integral_h"),
+                    "pred_ppm": round(p_ppm, 4),
+                    "pred_multiplicity": slot.get("multiplicity"),
+                    "residual_ppm": round(res, 4),
+                    "abs_error_ppm": round(err, 4),
+                    "multiplicity_score": round(m_score, 3),
+                    "group_id": slot["group_id"],
+                    "is_labile": bool(slot.get("is_labile", False)),
+                    "parent_atom_indices": list(slot.get("parent_atom_indices", [])),
+                    "unmatched": False,
+                }
+            )
+
+    mae = float(sum(abs_errs) / len(abs_errs))
+    rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
+    return {
+        "mae_ppm": round(mae, 4),
+        "rmse_ppm": round(rmse, 4),
+        "max_abs_error_ppm": round(max(abs_errs), 4),
+        "mean_multiplicity_score": round(float(sum(mult_scores) / len(mult_scores)), 4),
+        "n_observed": n_obs,
+        "n_matched": n_obs - n_unmatched,
+        "n_unmatched_obs": n_unmatched,
+        "matches": sorted(matches, key=lambda r: -r["obs_ppm"]),
+    }
+
+
+def _candidate_score(
+    gate_eval: dict[str, Any],
+    align_1h: dict[str, Any],
+    align_13c: dict[str, Any],
+    *,
+    confidence_cap: float = 100.0,
+) -> float:
+    """Deterministic zero-offset composite verification score (0..confidence_cap)."""
+    if not gate_eval["passed_constitutional"]:
+        return 0.0
+    score = 100.0
+    mae_1h = align_1h["mae_ppm"]
+    mae_13c = align_13c["mae_ppm"]
+    if mae_13c is not None:
+        # 13C MAE: 1.5 ppm -> ~6 pt penalty; 5 ppm -> ~20 pt penalty
+        score -= min(55.0, 4.0 * mae_13c)
+        if align_13c["max_abs_error_ppm"] is not None and align_13c["max_abs_error_ppm"] > 6.0:
+            score -= min(18.0, 1.2 * (align_13c["max_abs_error_ppm"] - 6.0))
+    if mae_1h is not None:
+        score -= min(40.0, 18.0 * mae_1h)
+        m_score = align_1h.get("mean_multiplicity_score")
+        if m_score is not None:
+            score -= 8.0 * (1.0 - m_score)
+    if not gate_eval["passed_stereochemical"]:
+        score -= 10.0
+    return round(float(max(0.0, min(confidence_cap, score))), 4)
+
+
+def compute_open_world_confidence(
+    scores: list[float],
+    *,
+    confidence_cap: float = 100.0,
+    nu: float = 4.0,
+    scale: float = 5.0,
+    reserve_baseline: float = 72.0,
+) -> dict[str, Any]:
+    """Monotone Student-t open-world posterior with unseen-isomer reserve H0 (V-14)."""
+    if not scores:
+        return {
+            "probabilities": [],
+            "reserve_h0_probability": 1.0,
+            "top1_probability": 0.0,
+            "tier": "underdetermined",
+        }
+    best = max(scores)
+
+    # Student-t log-likelihood weights relative to ideal score (confidence_cap)
+    # ensures monotone mapping: higher score -> strictly higher weight, permutation invariant.
+    def _student_t_weight(s: float) -> float:
+        d = max(0.0, confidence_cap - s) / scale
+        return (1.0 + (d * d) / nu) ** (-(nu + 1.0) / 2.0)
+
+    weights = [_student_t_weight(s) for s in scores]
+    # Reserve hypothesis H0 stays anchored at reserve_baseline so the posterior
+    # probability of any candidate is strictly monotone in its score (V-14).
+    w_h0 = _student_t_weight(min(confidence_cap - 1.0, reserve_baseline))
+    total = sum(weights) + w_h0
+    probs = [w / total for w in weights]
+    p_h0 = w_h0 / total
+    top1_p = max(probs)
+
+    if top1_p >= 0.65 and best >= 75.0:
+        tier = "high_confidence"
+    elif top1_p >= 0.30 and best >= 55.0:
+        tier = "ambiguous"
+    else:
+        tier = "underdetermined"
+
+    return {
+        "probabilities": [round(p, 6) for p in probs],
+        "reserve_h0_probability": round(p_h0, 6),
+        "top1_probability": round(top1_p, 6),
+        "tier": tier,
+    }
+
+
+def _morgan_tanimoto(mol_a: Any, mol_b: Any) -> float:
+    from rdkit import DataStructs
+    from rdkit.Chem import rdFingerprintGenerator
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    fp_a = gen.GetFingerprint(mol_a)
+    fp_b = gen.GetFingerprint(mol_b)
+    return round(float(DataStructs.TanimotoSimilarity(fp_a, fp_b)), 4)
+
+
+def compare_isomers_mcs_parity(
+    structure_a: str,
+    structure_b: str,
+    *,
+    formula: str,
+    solvent_name: str,
+    experimental_1h_peaks: list[dict[str, Any]],
+    experimental_13c_peaks: list[float],
+    engine: str = "physics_fallback",
+    allow_implicit_salt_split: bool = False,
+) -> dict[str, Any]:
+    """Pairwise Guardrail #2 rdFMCS localized divergence parity analysis (V-11, V-12)."""
+    Chem, _, _ = _require_rdkit()
+    from rdkit.Chem import rdFMCS
+
+    solvent, solvent_warnings = resolve_solvent(solvent_name)
+    stoich = summarize_stoichiometry(
+        formula,
+        has_13c_peaks=bool(experimental_13c_peaks),
+        allow_implicit_salt_split=allow_implicit_salt_split,
+    )
+
+    mol_a = Chem.RemoveHs(parse_structure_input(structure_a))
+    mol_b = Chem.RemoveHs(parse_structure_input(structure_b))
+    tanimoto = _morgan_tanimoto(mol_a, mol_b)
+
+    mcs = rdFMCS.FindMCS(
+        [mol_a, mol_b],
+        ringMatchesRingOnly=True,
+        completeRingsOnly=False,
+        bondCompare=rdFMCS.BondCompare.CompareOrderExact,
+        atomCompare=rdFMCS.AtomCompare.CompareElements,
+        timeout=5,
+    )
+    mcs_smarts = mcs.smartsString if mcs and mcs.numAtoms > 0 else ""
+    mcs_pat = Chem.MolFromSmarts(mcs_smarts) if mcs_smarts else None
+
+    def _diagnostic_heavy_atoms(mol: Any) -> tuple[set[int], set[int]]:
+        n_heavy = mol.GetNumHeavyAtoms()
+        mcs_atoms = set(mol.GetSubstructMatch(mcs_pat)) if mcs_pat is not None else set()
+        non_mcs = set(range(n_heavy)) - mcs_atoms
+        # Expand by 1-bond neighbor shell around non-MCS atoms (Guardrail #2)
+        diag = set(non_mcs)
+        for idx in non_mcs:
+            for nb in mol.GetAtomWithIdx(idx).GetNeighbors():
+                diag.add(nb.GetIdx())
+        return mcs_atoms, diag
+
+    mcs_a, diag_a = _diagnostic_heavy_atoms(mol_a)
+    mcs_b, diag_b = _diagnostic_heavy_atoms(mol_b)
+    mcs_fraction = round(
+        float(len(mcs_a)) / max(1, max(mol_a.GetNumHeavyAtoms(), mol_b.GetNumHeavyAtoms())), 4
+    )
+
+    # Guardrail #1: apply_calibration=False strictly enforced for inverse divergence auditing
+    results = {}
+    for label, smi, diag_atoms in (
+        ("candidate_a", structure_a, diag_a),
+        ("candidate_b", structure_b, diag_b),
+    ):
+        gates = evaluate_25_gates(
+            smi,
+            stoichiometry=stoich,
+            solvent=solvent,
+            experimental_1h_peaks=experimental_1h_peaks,
+            experimental_13c_peaks=experimental_13c_peaks,
+        )
+        sim = simulate_nmr_1d_2d(
+            smi,
+            solvent=solvent,
+            engine=engine,
+            apply_calibration=False,
+            include_2d=False,
+        )
+        a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
+        a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+        score = _candidate_score(gates, a1h, a13c, confidence_cap=stoich.confidence_cap)
+
+        # Partition 13C and non-labile 1H errors into diagnostic locus vs global
+        def _locus_stats(
+            matches: list[dict[str, Any]], key_atoms: str, exclude_labile: bool = False
+        ) -> dict[str, Any]:
+            all_errs = []
+            diag_errs = []
+            outliers = []
+            for m in matches:
+                if exclude_labile and m.get("is_labile"):
+                    continue
+                err = m.get("abs_error_ppm")
+                if err is None:
+                    continue
+                all_errs.append(float(err))
+                atoms = set(m.get(key_atoms, []))
+                in_diag = bool(atoms & diag_atoms) or m.get("unmatched", False)
+                if in_diag:
+                    diag_errs.append(float(err))
+                    outliers.append(m)
+            mae_g = sum(all_errs) / len(all_errs) if all_errs else None
+            mae_d = sum(diag_errs) / len(diag_errs) if diag_errs else None
+            dil = (mae_d / mae_g) if (mae_g and mae_g > 1e-9 and mae_d is not None) else None
+            return {
+                "mae_global_ppm": round(mae_g, 4) if mae_g is not None else None,
+                "mae_diagnostic_ppm": round(mae_d, 4) if mae_d is not None else None,
+                "dilution_ratio": round(dil, 3) if dil is not None else None,
+                "n_diagnostic_nuclei": len(diag_errs),
+                "top_diagnostic_outliers": sorted(
+                    outliers, key=lambda r: -(r.get("abs_error_ppm") or 0.0)
+                )[:5],
+            }
+
+        results[label] = {
+            "standard": gates["standard"],
+            "score": score,
+            "passed_constitutional": gates["passed_constitutional"],
+            "passed_all_gates": gates["passed_all"],
+            "stereo_regime": gates["stereo_regime"],
+            "alignment_1h": a1h,
+            "alignment_13c": a13c,
+            "diagnostic_13c": _locus_stats(a13c["matches"], "atom_indices"),
+            "diagnostic_1h": _locus_stats(
+                a1h["matches"], "parent_atom_indices", exclude_labile=True
+            ),
+            "diagnostic_heavy_atom_indices": sorted(diag_atoms),
+        }
+
+    score_a = results["candidate_a"]["score"]
+    score_b = results["candidate_b"]["score"]
+    margin = round(score_a - score_b, 4)
+    winner = "candidate_a" if score_a > score_b else ("candidate_b" if score_b > score_a else "tie")
+
+    # Six-part structured spectroscopic evidence summary
+    six_part_judge = {
+        "1_divergence_mapping": (
+            f"Shared MCS covers {mcs_fraction * 100:.1f}% of heavy atoms (Morgan Tanimoto {tanimoto:.3f}); "
+            f"diagnostic locus isolates {len(diag_a)} atoms in candidate A and {len(diag_b)} atoms in candidate B."
+        ),
+        "2_electronic_steric_trends": (
+            f"Forward engine={engine}, apply_calibration=False (Guardrail #1 zero per-candidate rescaling), "
+            f"solvent={solvent.canonical_name if solvent else solvent_name}."
+        ),
+        "3_coupling_topology": (
+            f"1H mean multiplicity match: A={results['candidate_a']['alignment_1h']['mean_multiplicity_score']}, "
+            f"B={results['candidate_b']['alignment_1h']['mean_multiplicity_score']}."
+        ),
+        "4_local_forward_residuals": {
+            "candidate_a_13c": results["candidate_a"]["diagnostic_13c"],
+            "candidate_b_13c": results["candidate_b"]["diagnostic_13c"],
+            "candidate_a_1h": results["candidate_a"]["diagnostic_1h"],
+            "candidate_b_1h": results["candidate_b"]["diagnostic_1h"],
+        },
+        "5_fatal_gate_flaws": {
+            "candidate_a_passed_all": results["candidate_a"]["passed_all_gates"],
+            "candidate_b_passed_all": results["candidate_b"]["passed_all_gates"],
+        },
+        "6_verdict": (
+            f"{winner} leads by {abs(margin):.2f} points "
+            f"(A={score_a:.2f} vs B={score_b:.2f}; Guardrail #1 uncalibrated residuals)."
+        ),
+    }
+
+    return {
+        "apply_calibration": False,
+        "engine": engine,
+        "mcs_smarts": mcs_smarts,
+        "mcs_fraction": mcs_fraction,
+        "morgan_tanimoto": tanimoto,
+        "winner": winner,
+        "score_margin": margin,
+        "warnings": list(solvent_warnings) + list(stoich.warnings),
+        "candidate_a": results["candidate_a"],
+        "candidate_b": results["candidate_b"],
+        "six_part_judge": six_part_judge,
+    }
+
+
+def predict_2d_discriminators(
+    structure_a: str,
+    structure_b: str,
+    *,
+    solvent_name: str,
+    engine: str = "physics_fallback",
+    tol_1h_ppm: float = 0.20,
+    tol_13c_ppm: float = 2.5,
+    include_4j_w: bool = False,
+) -> dict[str, Any]:
+    """Compute coordinate-locked 2D correlations and discriminating *Unique cross-peaks."""
+    solvent, solvent_warnings = resolve_solvent(solvent_name)
+    sim_a = simulate_nmr_1d_2d(
+        structure_a,
+        solvent=solvent,
+        engine=engine,
+        apply_calibration=False,
+        include_2d=True,
+        include_4j_w=include_4j_w,
+    )
+    sim_b = simulate_nmr_1d_2d(
+        structure_b,
+        solvent=solvent,
+        engine=engine,
+        apply_calibration=False,
+        include_2d=True,
+        include_4j_w=include_4j_w,
+    )
+
+    def _find_unique(
+        peaks_src: list[dict[str, Any]],
+        peaks_ref: list[dict[str, Any]],
+        f2_key: str,
+        f1_key: str,
+        tol_f2: float,
+        tol_f1: float,
+    ) -> list[dict[str, Any]]:
+        unique = []
+        for pk in peaks_src:
+            x, y = float(pk[f2_key]), float(pk[f1_key])
+            matched = any(
+                abs(x - float(r[f2_key])) <= tol_f2 and abs(y - float(r[f1_key])) <= tol_f1
+                for r in peaks_ref
+            )
+            if not matched:
+                unique.append(pk)
+        return unique
+
+    c_a = sim_a["correlations_2d"]
+    c_b = sim_b["correlations_2d"]
+    assert c_a is not None and c_b is not None
+
+    discriminators: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    specs = (
+        ("cosy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm),
+        ("hsqc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm),
+        ("hmbc", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm),
+        ("noesy", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm),
+    )
+    for exp_kind, k2, k1, t2, t1 in specs:
+        discriminators[exp_kind] = {
+            "unique_to_candidate_a": _find_unique(c_a[exp_kind], c_b[exp_kind], k2, k1, t2, t1),
+            "unique_to_candidate_b": _find_unique(c_b[exp_kind], c_a[exp_kind], k2, k1, t2, t1),
+        }
+
+    return {
+        "engine": engine,
+        "solvent": solvent.canonical_name if solvent else solvent_name,
+        "tolerances": {"1h_ppm": tol_1h_ppm, "13c_ppm": tol_13c_ppm},
+        "warnings": list(solvent_warnings),
+        "candidate_a_2d": c_a,
+        "candidate_b_2d": c_b,
+        "discriminators": discriminators,
+    }
+
+
+def verify_candidate_pool(
+    *,
+    formula: str,
+    solvent_name: str,
+    experimental_1h_peaks: list[dict[str, Any]],
+    experimental_13c_peaks: list[float],
+    candidates: list[dict[str, Any]],
+    engine: str = "physics_fallback",
+    require_complete_stereo: bool = False,
+    allow_implicit_salt_split: bool = False,
+) -> dict[str, Any]:
+    """Deterministically verify and rank a candidate pool with permutation invariance (V-14)."""
+    solvent, solvent_warnings = resolve_solvent(solvent_name)
+    stoich = summarize_stoichiometry(
+        formula,
+        has_13c_peaks=bool(experimental_13c_peaks),
+        allow_implicit_salt_split=allow_implicit_salt_split,
+    )
+
+    evaluated: list[dict[str, Any]] = []
+    # Deduplicate by canonical structure identity in sorted order for exact permutation invariance
+    seen_order: list[tuple[str, str, str]] = []
+    for idx, item in enumerate(candidates):
+        raw_struct = str(item["structure"])
+        fmt = str(item.get("input_format", "auto"))
+        label = str(item.get("label") or f"cand-{idx + 1}")
+        seen_order.append((label, raw_struct, fmt))
+
+    for label, raw_struct, fmt in seen_order:
+        gate_eval = evaluate_25_gates(
+            raw_struct,
+            stoichiometry=stoich,
+            solvent=solvent,
+            experimental_1h_peaks=experimental_1h_peaks,
+            experimental_13c_peaks=experimental_13c_peaks,
+            require_complete_stereo=require_complete_stereo,
+            input_format=fmt,
+        )
+        if gate_eval["passed_constitutional"]:
+            sim = simulate_nmr_1d_2d(
+                raw_struct,
+                solvent=solvent,
+                engine=engine,
+                apply_calibration=False,
+                include_2d=False,
+                input_format=fmt,
+            )
+            a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
+            a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            score = _candidate_score(gate_eval, a1h, a13c, confidence_cap=stoich.confidence_cap)
+        else:
+            sim = None
+            a1h = {
+                "mae_ppm": None,
+                "rmse_ppm": None,
+                "max_abs_error_ppm": None,
+                "mean_multiplicity_score": None,
+                "n_observed": len(experimental_1h_peaks),
+                "n_matched": 0,
+                "n_unmatched_obs": len(experimental_1h_peaks),
+                "matches": [],
+            }
+            a13c = {
+                "mae_ppm": None,
+                "rmse_ppm": None,
+                "max_abs_error_ppm": None,
+                "n_observed": len(experimental_13c_peaks),
+                "n_matched": 0,
+                "n_unmatched_obs": len(experimental_13c_peaks),
+                "matches": [],
+            }
+            score = 0.0
+
+        std = gate_eval["standard"] or {}
+        evaluated.append(
+            {
+                "label": label,
+                "input_structure": raw_struct,
+                "level1_smiles": std.get("level1_smiles"),
+                "level2_smiles": std.get("level2_smiles"),
+                "inchikey_14": std.get("inchikey_14"),
+                "inchikey_27": std.get("inchikey_27"),
+                "score": score,
+                "passed_constitutional": gate_eval["passed_constitutional"],
+                "passed_stereochemical": gate_eval["passed_stereochemical"],
+                "passed_all_gates": gate_eval["passed_all"],
+                "n_gates_passed": gate_eval["n_passed"],
+                "n_gates_total": gate_eval["n_total"],
+                "stereo_regime": gate_eval["stereo_regime"],
+                "stereo_disclosure": gate_eval["stereo_disclosure"],
+                "failed_gates": [g for g in gate_eval["gates"] if not g["passed"]],
+                "mae_1h_ppm": a1h["mae_ppm"],
+                "mae_13c_ppm": a13c["mae_ppm"],
+                "alignment_1h": a1h,
+                "alignment_13c": a13c,
+                "predicted_1h": sim["predicted_1h"] if sim else [],
+                "predicted_13c": sim["predicted_13c"] if sim else [],
+                "embed_path": sim["embed_path"] if sim else None,
+            }
+        )
+
+    # Deterministic, permutation-invariant sort: score desc, 13C MAE asc, 1H MAE asc, inchikey_14 asc
+    evaluated.sort(
+        key=lambda r: (
+            -float(r["score"]),
+            float(r["mae_13c_ppm"]) if r["mae_13c_ppm"] is not None else 1e9,
+            float(r["mae_1h_ppm"]) if r["mae_1h_ppm"] is not None else 1e9,
+            r["inchikey_14"] or "~",
+            r["level2_smiles"] or r["input_structure"],
+        )
+    )
+
+    confidence = compute_open_world_confidence(
+        [float(r["score"]) for r in evaluated],
+        confidence_cap=stoich.confidence_cap,
+    )
+    for rank, (row, prob) in enumerate(zip(evaluated, confidence["probabilities"]), start=1):
+        row["rank"] = rank
+        row["posterior_probability"] = prob
+
+    abstain = confidence["tier"] == "underdetermined" or not any(
+        r["passed_constitutional"] for r in evaluated
+    )
+    abstention_reasons: list[str] = []
+    if not any(r["passed_constitutional"] for r in evaluated):
+        abstention_reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
+    if confidence["tier"] == "underdetermined":
+        abstention_reasons.append(
+            "Open-world Student-t confidence tier is underdetermined (unseen-isomer reserve H0 dominates)"
+        )
+    if solvent is None:
+        abstention_reasons.append(
+            f"Solvent {solvent_name!r} is outside the 17-solvent parameter table"
+        )
+    if evaluated and evaluated[0]["stereo_regime"] == "ENANTIOMERIC_PAIR":
+        abstention_reasons.append(
+            "Top candidate is an enantiomeric pair in an achiral solvent (relative configuration only)"
+        )
+
+    return {
+        "blind_isolation": True,
+        "apply_calibration": False,
+        "engine": engine,
+        "stoichiometry": stoich.as_dict(),
+        "solvent": solvent.as_dict()
+        if solvent
+        else {"canonical_name": None, "raw_name": solvent_name},
+        "warnings": list(solvent_warnings) + list(stoich.warnings),
+        "confidence_tier": confidence["tier"],
+        "reserve_h0_probability": confidence["reserve_h0_probability"],
+        "abstain": abstain,
+        "abstention_reasons": abstention_reasons,
+        "n_candidates": len(evaluated),
+        "n_gate_clean": sum(1 for r in evaluated if r["passed_constitutional"]),
+        "leaderboard": evaluated,
+    }

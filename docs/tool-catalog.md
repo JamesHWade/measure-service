@@ -14,6 +14,7 @@ assigns each registered tool to exactly one stable group. MCP
 | `dad` | Read a native time–wavelength array and its source rows |
 | `ms` | Native acquisitions, centroid XIC extraction and retained scan evidence |
 | `sec` | Relative SEC analysis and comparison |
+| `nmr` | Chemically grounded NMR structure verification, parity and prospective 2D prediction |
 | `batches` | Declared analytical batches, execution, recovery, quantitation and snapshots |
 | `evidence` | Exact source, result-table and analysis evidence pages |
 | `experiments` | Experiment designs, attempts, results and mapped result tables |

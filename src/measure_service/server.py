@@ -40,6 +40,7 @@ from . import (
     gaussian_producer,
     method_registry,
     ms_trace_evidence,
+    nmr_sessions,
     observations,
     result_tables,
     retention,
@@ -1940,6 +1941,55 @@ def measurement_read_analysis_data(
     """Read up to 1,000 rows and 48,000 compact UTF-8 JSON bytes of stored analysis data; continue from the returned next_offset."""
     record = analysis_for(identity(ctx), analysis_id)
     return analysis_pages.page_analysis_data(analysis_id, kind, record["result"], offset, limit)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_capabilities(ctx: Context) -> dict[str, Any]:
+    """Report the optional isolated NMR verification sidecar runtime, supported forward engines, blind isolation audit and 17-solvent registry without R."""
+    identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.nmr_capabilities)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_validate_candidates(
+    request: nmr_sessions.NMRValidateRequest, ctx: Context
+) -> dict[str, Any]:
+    """Run deterministic 25-gate RDKit constitutional/stereochemical checks, topicity perception and structure standardization via the isolated NMR sidecar."""
+    identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.validate_nmr_candidates, request)
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_nmr_verify_candidates(
+    request: nmr_sessions.NMRVerifyRequest, ctx: Context
+) -> dict[str, Any]:
+    """Run zero-offset forward NMR simulation, Hungarian peak alignment and open-world Student-t ranking via the isolated sidecar and persist simulated evidence in SQLite."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.verify_and_record_nmr_session, owner, request)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_nmr_get_session(session_id: RecordId, ctx: Context) -> dict[str, Any]:
+    """Retrieve an owner-scoped persisted NMR verification session, ranked evaluations, pairwise isomer comparisons and provenance digests."""
+    return nmr_sessions.get_nmr_session(identity(ctx), session_id)
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_nmr_compare_isomers(
+    request: nmr_sessions.NMRCompareRequest, ctx: Context
+) -> dict[str, Any]:
+    """Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3) and six-part spectroscopic evidence summary between two candidate isomers."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.compare_and_record_nmr_isomers, owner, request)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_predict_2d_discriminators(
+    request: nmr_sessions.NMRPredict2DRequest, ctx: Context
+) -> dict[str, Any]:
+    """Predict coordinate-locked 2D COSY, edited HSQC, HMBC and NOESY correlations and discriminating cross-peak windows separating two candidate isomers."""
+    identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.predict_nmr_2d_discriminators, request)
 
 
 mcp.validate_tool_catalog()

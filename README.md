@@ -8,7 +8,7 @@ MCP server connecting AI assistants and automated workflows to reproducible anal
 
 ![The measure Analytical Ecosystem](assets/ecosystem-architecture.png)
 
-Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 87-tool reference).
+Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 93-tool reference).
 
 **Status: research prototype.** Local analytical workflows and a bounded
 synthetic method-optimization loop are tested. BO-MCP execution uses an optional separate
@@ -49,6 +49,7 @@ temporary store before you connect real measurements.
 | Peak quantitation | Linear response calibration from supplied standards | Caller assigns the peak; no automatic dilution, LOD or uncertainty |
 | [Batch quantitation](docs/chromatogram-batches.md#quantify-the-batch) | One analyte calibrated from a batch's standards, with blank, QC and dilution handling | Peaks assigned by retention window; no internal standard, uncertainty or stored result |
 | Relative SEC | Calibration, molecular-weight averages and distributions | Requires corrected `measure.sec`; results are relative to supplied standards |
+| [NMR verification](docs/nmr-verification.md) | 25 RDKit chemistry/stereo gates, zero-offset 1D simulation, `rdFMCS` isomer parity, prospective 2D discriminators and persisted sessions | Optional `measure-service[nmr]` sidecar; peak lists only (no raw FID or experimental 2D yet); `sota_5fold` requires external checkpoints |
 | Comparison | SEC deltas and method/backend/unit comparability flags | No statistical equivalence claim |
 | Method declarations | Isocratic/linear gradients, explicit units, flow/solvent use, declared feasibility and immutable method identities | No optimizer-domain sampling, pressure model or acquisition |
 | Experiment tracking | Immutable design replacements, intended/actual conditions, attempt revisions and evidence-linked corrections | Reported records; no execution or optimizer state machine |
@@ -72,6 +73,7 @@ broader BO policies and instrument adapters are [roadmap work](docs/roadmap.md).
 - [Reproducible local alpha installation](docs/local-alpha-install.md)
 - [MCP client setup and installed checks](docs/mcp-clients.md)
 - [Inspect an extracted-ion chromatogram](docs/ms-trace-evidence.md)
+- [Chemically grounded NMR structure verification](docs/nmr-verification.md)
 - [Input formats and limits](docs/inputs.md)
 - [Scientific methods and interpretation](docs/analysis.md)
 - [Choose peak thresholds and inspect ALS sampling sensitivity](docs/peak-settings.md)

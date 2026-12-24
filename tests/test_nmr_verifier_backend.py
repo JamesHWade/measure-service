@@ -1,0 +1,303 @@
+"""RDKit/SciPy verification matrix (V-04..V-18) and live sidecar integration tests."""
+
+from __future__ import annotations
+
+import pytest
+
+pytestmark = pytest.mark.nmr_backend
+
+
+def _has_nmr_deps() -> bool:
+    try:
+        __import__("rdkit")
+        __import__("numpy")
+        __import__("scipy")
+        return True
+    except ImportError:
+        return False
+
+
+if not _has_nmr_deps():
+    pytest.skip(
+        "optional measure_nmr dependencies (rdkit, numpy, scipy) are not installed",
+        allow_module_level=True,
+    )
+
+from measure_nmr.forward import generate_boltzmann_conformers, simulate_nmr_1d_2d  # noqa: E402
+from measure_nmr.gates import (  # noqa: E402
+    detect_intramolecular_chelate_hydrogens,
+    evaluate_25_gates,
+    parse_structure_input,
+    perceive_topicity,
+    standardize_structure,
+)
+from measure_nmr.scoring import (  # noqa: E402
+    UNMATCHED_1H_PENALTY_PPM,
+    UNMATCHED_13C_PENALTY_PPM,
+    align_1h_hungarian,
+    align_13c_hungarian,
+    compare_isomers_mcs_parity,
+    predict_2d_discriminators,
+    verify_candidate_pool,
+)
+from measure_nmr.solvents import resolve_solvent  # noqa: E402
+from measure_nmr.stoichiometry import summarize_stoichiometry  # noqa: E402
+from measure_service import nmr_backend, nmr_sessions  # noqa: E402
+
+
+def test_v04_guarded_explicit_h_topicity():
+    cdcl3, _ = resolve_solvent("CDCl3")
+    cd3od, _ = resolve_solvent("CD3OD")
+
+    # Adamantane: 12 equivalent CH2 protons + 4 equivalent CH protons -> 2 groups
+    adam = perceive_topicity(parse_structure_input("C1C2CC3CC1CC(C2)C3"), solvent=cdcl3)
+    assert sorted(g["n_protons"] for g in adam["h_groups"]) == [4, 12]
+
+    # Parent norbornane: C-7 bridge CH2 is a 2H homotopic pair (not split)
+    norb = perceive_topicity(parse_structure_input("C1CC2CCC1C2"), solvent=cdcl3)
+    assert any(g["n_protons"] == 2 and not g["diastereotopic"] for g in norb["h_groups"])
+
+    # D-Camphor: diastereotopic CH2 protons split into distinct 1H groups
+    camphor = perceive_topicity(
+        parse_structure_input("CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2"), solvent=cdcl3
+    )
+    assert any(g["diastereotopic"] for g in camphor["h_groups"])
+
+    # Salicylaldehyde: chelated phenolic OH detected and preserved in CDCl3
+    sal = perceive_topicity(parse_structure_input("O=Cc1ccccc1O"), solvent=cdcl3)
+    assert sal["n_chelated_h"] == 1
+    assert sal["n_exchanged_h"] == 0
+
+    # Ethanol in CD3OD: non-chelated OH exchanged
+    etoh = perceive_topicity(parse_structure_input("CCO"), solvent=cd3od)
+    assert etoh["n_labile_h"] == 1
+    assert etoh["n_exchanged_h"] == 1
+
+
+def test_v05_25_hard_rdkit_gates_bredt_trans_cycloalkene_and_stereo():
+    cdcl3, _ = resolve_solvent("CDCl3")
+
+    # Valid Target 1 (verbenone oxime, 3D stereo specified) passes all 25 gates
+    t1_st = summarize_stoichiometry("C16H23NO2")
+    t1_res = evaluate_25_gates(
+        "CC1=C/C(=N/OC(=O)C2CCCC2)[C@H]2C[C@@H]1C2(C)C",
+        stoichiometry=t1_st,
+        solvent=cdcl3,
+        require_complete_stereo=True,
+    )
+    assert t1_res["passed_all"] is True
+    assert t1_res["n_passed"] == 25
+
+    # Unassigned chiral center fails STEREO_GATE_1 when require_complete_stereo=True
+    flat_chiral = evaluate_25_gates("CC(O)CC", require_complete_stereo=True)
+    failed_ids = {g["gate_id"] for g in flat_chiral["gates"] if not g["passed"]}
+    assert "STEREO_GATE_1" in failed_ids
+
+    # Bredt bridgehead alkene (bicyclo[2.2.1]hept-1-ene) fails RDKIT_GATE_12 & STEREO_GATE_3
+    bredt = evaluate_25_gates("C1=C2CCC(C1)C2")
+    bredt_failed = {g["gate_id"] for g in bredt["gates"] if not g["passed"]}
+    assert "RDKIT_GATE_12" in bredt_failed
+    assert "STEREO_GATE_3" in bredt_failed
+
+    # trans-Cyclohexene fails RDKIT_GATE_13 & STEREO_GATE_2
+    trans_cyh = evaluate_25_gates("C1/C=C/CCC1")
+    trans_failed = {g["gate_id"] for g in trans_cyh["gates"] if not g["passed"]}
+    assert "RDKIT_GATE_13" in trans_failed
+    assert "STEREO_GATE_2" in trans_failed
+
+    # Perfluoroalkyl -CF2CF3 passes constitutional gates cleanly
+    pf_st = summarize_stoichiometry("C4H5F5O")
+    pf = evaluate_25_gates("CCOC(F)(F)C(F)(F)F", stoichiometry=pf_st, solvent=cdcl3)
+    assert pf["passed_constitutional"] is True
+
+
+def test_v06_conformers_90deg_rotor_syn_chelate_and_strained_cages():
+    dmso, _ = resolve_solvent("DMSO-d6")
+    cdcl3, _ = resolve_solvent("CDCl3")
+
+    # Paracetamol: post-minimization 90 deg reset keeps ortho Ar-H symmetry pooled cleanly
+    sim_para = simulate_nmr_1d_2d("CC(=O)Nc1ccc(O)cc1", solvent=dmso, include_2d=False)
+    ar_h = [g for g in sim_para["predicted_1h"] if not g["is_labile"] and g["n_protons"] == 2]
+    assert len(ar_h) == 2
+
+    # Salicylaldehyde: syn-chelate preserved
+    mol_h, _, _ = generate_boltzmann_conformers(
+        parse_structure_input("O=Cc1ccccc1O"), n_conformers=2
+    )
+    chel = detect_intramolecular_chelate_hydrogens(mol_h)
+    assert len(chel) == 1
+
+    # Strained cage (quadricyclane) and cyclopentane embed cleanly with embed_path logged
+    for smi in ("C1CCCC1", "C1C2C3C1C4C2C34"):
+        _, confs, embed_path = generate_boltzmann_conformers(
+            parse_structure_input(smi), n_conformers=2
+        )
+        assert len(confs) >= 1
+        assert embed_path
+
+
+def test_v08_zero_drift_1d_to_2d_correlations_and_solvent_exchange():
+    cdcl3, _ = resolve_solvent("CDCl3")
+    dmso, _ = resolve_solvent("DMSO-d6")
+    cd3od, _ = resolve_solvent("CD3OD")
+
+    # Ethyl acetate in CDCl3: 0.0 ppm 1D-to-2D drift, 0 quaternary carbons in HSQC, 0 1-bond HMBC
+    sim = simulate_nmr_1d_2d("CCOC(=O)C", solvent=cdcl3, include_2d=True)
+    h_map = {g["group_id"]: g["shift_ppm"] for g in sim["predicted_1h"]}
+    c_map = {g["group_id"]: g["shift_ppm"] for g in sim["predicted_13c"]}
+    c_dept = {g["group_id"]: g["dept_type"] for g in sim["predicted_13c"]}
+    corr = sim["correlations_2d"]
+    assert corr is not None
+
+    for pk in corr["hsqc"]:
+        assert abs(pk["f2_1h_ppm"] - h_map[pk["h_group"]]) < 1e-6
+        assert abs(pk["f1_13c_ppm"] - c_map[pk["c_group"]]) < 1e-6
+        assert c_dept[pk["c_group"]] != "C"
+        assert pk["phase"] == (-1 if pk["dept_type"] == "CH2" else 1)
+
+    for pk in corr["hmbc"]:
+        assert pk["n_bonds"] in {2, 3}
+        assert abs(pk["f2_1h_ppm"] - h_map[pk["h_group"]]) < 1e-6
+        assert abs(pk["f1_13c_ppm"] - c_map[pk["c_group"]]) < 1e-6
+
+    # Ethanol: DMSO-d6 activates 3J_HCOH COSY cross-peak; CD3OD suppresses exchanged OH
+    etoh_dmso = simulate_nmr_1d_2d("CCO", solvent=dmso, include_2d=True)
+    etoh_meod = simulate_nmr_1d_2d("CCO", solvent=cd3od, include_2d=True)
+    assert len(etoh_dmso["correlations_2d"]["cosy"]) > len(etoh_meod["correlations_2d"]["cosy"])
+
+
+def test_v10_stoichiometry_bounded_hungarian_alignment_and_penalties():
+    # 1-carbon group facing 2 peaks: second peak must remain unmatched with +25.0 ppm penalty
+    preds_13c = [
+        {
+            "group_id": "C1",
+            "shift_ppm": 50.0,
+            "n_carbons": 1,
+            "dept_type": "CH3",
+            "atom_indices": [0],
+        }
+    ]
+    aligned = align_13c_hungarian([50.2, 51.0], preds_13c)
+    assert aligned["n_matched"] == 1
+    assert aligned["n_unmatched_obs"] == 1
+    assert any(
+        m["unmatched"] and m["abs_error_ppm"] == UNMATCHED_13C_PENALTY_PPM
+        for m in aligned["matches"]
+    )
+
+    # DEPT mismatch incurs +25.0 ppm
+    dept_align = align_13c_hungarian([50.0], preds_13c, observed_dept={50.0: "CH2"})
+    assert dept_align["mae_ppm"] >= 25.0
+
+    # 1H unmatched penalty and bare t vs q multiplicity score == 0.0
+    preds_1h = [
+        {
+            "group_id": "H1",
+            "shift_ppm": 1.25,
+            "n_protons": 1,
+            "multiplicity": "t",
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [0],
+        }
+    ]
+    a1h = align_1h_hungarian(
+        [{"shift_ppm": 1.25, "multiplicity": "q"}, {"shift_ppm": 4.10, "multiplicity": "s"}],
+        preds_1h,
+    )
+    assert a1h["n_unmatched_obs"] == 1
+    matched_m = [m for m in a1h["matches"] if not m["unmatched"]][0]
+    unmatched_m = [m for m in a1h["matches"] if m["unmatched"]][0]
+    assert matched_m["multiplicity_score"] == 0.0
+    assert unmatched_m["abs_error_ppm"] == UNMATCHED_1H_PENALTY_PPM
+
+
+def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
+    # V-18: SMILES / InChI / MolBlock standardize to identical inchikey_14
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles("CCOC(=O)C")
+    s1 = standardize_structure("CCOC(=O)C", "smiles")
+    s2 = standardize_structure(Chem.MolToInchi(mol), "inchi")
+    s3 = standardize_structure(Chem.MolToMolBlock(mol), "molblock")
+    assert s1["inchikey_14"] == s2["inchikey_14"] == s3["inchikey_14"] == "XEKOWRVHYACXOJ"
+
+    # V-17: single chiral center in achiral CDCl3 -> ENANTIOMERIC_PAIR disclosure
+    en = evaluate_25_gates("C[C@H](O)CC", solvent=resolve_solvent("CDCl3")[0])
+    assert en["stereo_regime"] == "ENANTIOMERIC_PAIR"
+    assert "0.000 ppm" in (en["stereo_disclosure"] or "")
+
+    # V-11 / V-12: Guardrail #1 (apply_calibration=False) & rdFMCS divergence on C4H8O2 isomers
+    h_peaks = [
+        {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0, "j_hz": [7.1]},
+        {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 3.0},
+        {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0, "j_hz": [7.1]},
+    ]
+    c_peaks = [171.1, 60.4, 21.0, 14.2]
+    cmp = compare_isomers_mcs_parity(
+        "CCOC(=O)C",
+        "CCC(=O)OC",
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h_peaks,
+        experimental_13c_peaks=c_peaks,
+    )
+    assert cmp["apply_calibration"] is False
+    assert cmp["winner"] == "candidate_a"
+    assert (
+        cmp["candidate_a"]["diagnostic_13c"]["mae_diagnostic_ppm"]
+        < cmp["candidate_b"]["diagnostic_13c"]["mae_diagnostic_ppm"]
+    )
+
+    # V-14: permutation invariance across shuffled candidate orderings
+    cands = [
+        {"label": "ethyl_acetate", "structure": "CCOC(=O)C"},
+        {"label": "methyl_propionate", "structure": "CCC(=O)OC"},
+        {"label": "butyric_acid", "structure": "CCCC(=O)O"},
+    ]
+    r1 = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h_peaks,
+        experimental_13c_peaks=c_peaks,
+        candidates=cands,
+    )
+    r2 = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h_peaks,
+        experimental_13c_peaks=c_peaks,
+        candidates=list(reversed(cands)),
+    )
+    assert [x["inchikey_14"] for x in r1["leaderboard"]] == [
+        x["inchikey_14"] for x in r2["leaderboard"]
+    ]
+    for a, b in zip(r1["leaderboard"], r2["leaderboard"]):
+        assert abs(a["score"] - b["score"]) < 1e-6
+
+    # Prospective 2D discriminators separate ethyl acetate vs methyl propionate
+    pred_2d = predict_2d_discriminators("CCOC(=O)C", "CCC(=O)OC", solvent_name="CDCl3")
+    assert len(pred_2d["discriminators"]["hmbc"]["unique_to_candidate_a"]) >= 1
+
+
+def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("MEASURE_NMR_CHECKPOINT_DIR", raising=False)
+
+    caps = nmr_sessions.nmr_capabilities()
+    assert caps["capabilities"]["blind_isolation_audit_clean"] is True
+    assert caps["capabilities"]["packages"]["rdkit"] is not None
+    assert caps["capabilities"]["sota_5fold_available"] is False
+
+    # Requesting sota_5fold without checkpoints must fail closed (no silent fallback)
+    with pytest.raises(nmr_backend.NMRBackendError, match="sota_5fold"):
+        nmr_sessions.verify_and_record_nmr_session(
+            "local",
+            nmr_sessions.NMRVerifyRequest(
+                formula="C4H8O2",
+                solvent="CDCl3",
+                experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CCOC(=O)C")],
+                engine="sota_5fold",
+            ),
+        )

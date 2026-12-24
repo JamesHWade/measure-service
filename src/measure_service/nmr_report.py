@@ -1,0 +1,300 @@
+"""Self-contained zero-dependency offline HTML report for NMR verification evidence.
+
+Renders mirror 1D stick spectra (experimental vs zero-offset forward simulation),
+diagonal parity plots (delta_pred vs delta_exp with tolerance bands and highlighted
+rdFMCS diagnostic outliers), candidate leaderboard, 25-gate badges, abstention
+disclosures, and SHA-256 provenance digests without external scripts or CDNs.
+"""
+
+from __future__ import annotations
+
+import html
+from pathlib import Path
+from typing import Any
+
+
+def _esc(text: object) -> str:
+    return html.escape(str(text), quote=True)
+
+
+def _svg_diagonal_parity(
+    matches: list[dict[str, Any]],
+    *,
+    title: str,
+    tolerance_ppm: float,
+    diagnostic_atoms: set[int] | None = None,
+    atom_key: str = "atom_indices",
+) -> str:
+    pts = [m for m in matches if m.get("obs_ppm") is not None and m.get("pred_ppm") is not None]
+    if not pts:
+        return f'<div class="empty-plot">No matched peaks for {_esc(title)}</div>'
+
+    vals = [float(p["obs_ppm"]) for p in pts] + [float(p["pred_ppm"]) for p in pts]
+    lo = min(vals) - tolerance_ppm * 1.5
+    hi = max(vals) + tolerance_ppm * 1.5
+    span = max(hi - lo, 1e-6)
+
+    w, h = 420.0, 320.0
+    ml, mr, mt, mb = 56.0, 20.0, 34.0, 44.0
+    pw, ph = w - ml - mr, h - mt - mb
+
+    def sx(v: float) -> float:
+        return ml + (v - lo) / span * pw
+
+    def sy(v: float) -> float:
+        return mt + ph - (v - lo) / span * ph
+
+    # Shaded +/- tolerance diagonal band
+    band_pts = [
+        (sx(lo), sy(min(hi, lo + tolerance_ppm))),
+        (sx(max(lo, hi - tolerance_ppm)), sy(hi)),
+        (sx(hi), sy(hi)),
+        (sx(hi), sy(max(lo, hi - tolerance_ppm))),
+        (sx(min(hi, lo + tolerance_ppm)), sy(lo)),
+        (sx(lo), sy(lo)),
+    ]
+    band_poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in band_pts)
+
+    circles = []
+    for p in pts:
+        ox, py = float(p["obs_ppm"]), float(p["pred_ppm"])
+        atoms = set(p.get(atom_key, []))
+        is_diag = bool(diagnostic_atoms and (atoms & diagnostic_atoms))
+        color = "#AA4619" if is_diag else "#006A78"
+        radius = 4.5 if is_diag else 3.5
+        err = py - ox
+        tip = f"obs={ox:.2f}, pred={py:.2f}, diff={err:+.2f} ppm"
+        circles.append(
+            f'<circle cx="{sx(ox):.1f}" cy="{sy(py):.1f}" r="{radius}" '
+            f'fill="{color}" fill-opacity="0.88" stroke="#ffffff" stroke-width="0.8">'
+            f"<title>{_esc(tip)}</title></circle>"
+        )
+
+    return (
+        f'<svg viewBox="0 0 {w:.0f} {h:.0f}" class="plot" role="img" '
+        f'aria-label="{_esc(title)} diagonal parity plot">'
+        f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#fafbfc" stroke="#d0d7de"/>'
+        f'<polygon points="{band_poly}" fill="#b8dcd8" fill-opacity="0.38"/>'
+        f'<line x1="{sx(lo):.1f}" y1="{sy(lo):.1f}" x2="{sx(hi):.1f}" y2="{sy(hi):.1f}" '
+        f'stroke="#57606a" stroke-dasharray="4 3" stroke-width="1"/>'
+        f"{''.join(circles)}"
+        f'<text x="{ml + pw / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">{_esc(title)}</text>'
+        f'<text x="{ml + pw / 2:.1f}" y="{h - 10:.1f}" text-anchor="middle" font-size="11" fill="#57606a">Experimental (ppm)</text>'
+        f'<text x="16" y="{mt + ph / 2:.1f}" text-anchor="middle" font-size="11" fill="#57606a" '
+        f'transform="rotate(-90 16 {mt + ph / 2:.1f})">Predicted (ppm)</text>'
+        f'<text x="{ml}" y="{mt + ph + 14:.1f}" font-size="10" fill="#57606a">{lo:.1f}</text>'
+        f'<text x="{ml + pw:.1f}" y="{mt + ph + 14:.1f}" text-anchor="end" font-size="10" fill="#57606a">{hi:.1f}</text>'
+        f"</svg>"
+    )
+
+
+def _svg_mirror_sticks(
+    matches: list[dict[str, Any]],
+    *,
+    title: str,
+) -> str:
+    obs_vals = [float(m["obs_ppm"]) for m in matches if m.get("obs_ppm") is not None]
+    pred_vals = [float(m["pred_ppm"]) for m in matches if m.get("pred_ppm") is not None]
+    all_vals = obs_vals + pred_vals
+    if not all_vals:
+        return f'<div class="empty-plot">No stick peaks for {_esc(title)}</div>'
+
+    lo = min(all_vals) - max(0.5, 0.05 * (max(all_vals) - min(all_vals)))
+    hi = max(all_vals) + max(0.5, 0.05 * (max(all_vals) - min(all_vals)))
+    span = max(hi - lo, 1e-6)
+
+    w, h = 640.0, 190.0
+    ml, mr, mt, mb = 44.0, 20.0, 28.0, 36.0
+    pw, ph = w - ml - mr, h - mt - mb
+    mid_y = mt + ph / 2.0
+
+    # Reversed NMR ppm axis (high ppm on left, low ppm on right)
+    def sx(v: float) -> float:
+        return ml + (hi - v) / span * pw
+
+    sticks = []
+    for v in obs_vals:
+        x = sx(v)
+        sticks.append(
+            f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + 10:.1f}" '
+            f'stroke="#006A78" stroke-width="1.6"><title>Exp {v:.2f} ppm</title></line>'
+        )
+    for v in pred_vals:
+        x = sx(v)
+        sticks.append(
+            f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + ph - 10:.1f}" '
+            f'stroke="#AA4619" stroke-width="1.6"><title>Pred {v:.2f} ppm</title></line>'
+        )
+
+    return (
+        f'<svg viewBox="0 0 {w:.0f} {h:.0f}" class="plot wide" role="img" '
+        f'aria-label="{_esc(title)} mirror stick spectrum">'
+        f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#fafbfc" stroke="#d0d7de"/>'
+        f'<line x1="{ml}" y1="{mid_y:.1f}" x2="{ml + pw:.1f}" y2="{mid_y:.1f}" stroke="#57606a" stroke-width="1"/>'
+        f"{''.join(sticks)}"
+        f'<text x="{ml + pw / 2:.1f}" y="18" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">{_esc(title)}</text>'
+        f'<text x="{ml + 6}" y="{mt + 14}" font-size="10" fill="#006A78">Experimental (up)</text>'
+        f'<text x="{ml + 6}" y="{mt + ph - 6}" font-size="10" fill="#AA4619">Forward simulated (down)</text>'
+        f'<text x="{ml}" y="{mt + ph + 14:.1f}" font-size="10" fill="#57606a">{hi:.1f} ppm</text>'
+        f'<text x="{ml + pw:.1f}" y="{mt + ph + 14:.1f}" text-anchor="end" font-size="10" fill="#57606a">{lo:.1f} ppm</text>'
+        f"</svg>"
+    )
+
+
+def render_nmr_report_html(
+    evaluation_record: dict[str, Any],
+    *,
+    comparison_record: dict[str, Any] | None = None,
+    title: str = "NMR Structure Verification Report",
+) -> str:
+    """Render a self-contained offline HTML report from persisted verification evidence."""
+    result = evaluation_record["result"]
+    provenance = evaluation_record["provenance"]
+    leaderboard = result.get("leaderboard", [])
+    top = leaderboard[0] if leaderboard else None
+
+    rows_html = []
+    for cand in leaderboard:
+        gate_badge = "PASS" if cand.get("passed_all_gates") else "FAIL"
+        badge_cls = "badge-pass" if cand.get("passed_all_gates") else "badge-fail"
+        rows_html.append(
+            "<tr>"
+            f"<td>#{_esc(cand.get('rank'))}</td>"
+            f"<td>{_esc(cand.get('label'))}</td>"
+            f"<td><code>{_esc(cand.get('inchikey_14') or 'invalid')}</code></td>"
+            f"<td><code>{_esc(cand.get('level1_smiles') or cand.get('input_structure'))}</code></td>"
+            f"<td>{_esc(cand.get('score'))}</td>"
+            f"<td>{_esc(cand.get('posterior_probability'))}</td>"
+            f"<td>{_esc(cand.get('mae_13c_ppm'))}</td>"
+            f"<td>{_esc(cand.get('mae_1h_ppm'))}</td>"
+            f'<td><span class="badge {badge_cls}">{_esc(cand.get("n_gates_passed"))}/{_esc(cand.get("n_gates_total"))} {gate_badge}</span></td>'
+            f"<td>{_esc(cand.get('stereo_regime'))}</td>"
+            "</tr>"
+        )
+
+    abstention_html = ""
+    if result.get("abstain") or result.get("abstention_reasons"):
+        reasons = "".join(f"<li>{_esc(r)}</li>" for r in result.get("abstention_reasons", []))
+        abstention_html = (
+            '<section class="banner-warn">'
+            f"<strong>Confidence tier: {_esc(result.get('confidence_tier'))} "
+            f"(abstain={_esc(result.get('abstain'))}, H0 reserve={_esc(result.get('reserve_h0_probability'))})</strong>"
+            f"<ul>{reasons}</ul></section>"
+        )
+
+    plots_html = ""
+    if top is not None:
+        m13 = top.get("alignment_13c", {}).get("matches", [])
+        m1h = top.get("alignment_1h", {}).get("matches", [])
+        diag_atoms: set[int] | None = None
+        if comparison_record is not None:
+            cmp_res = comparison_record.get("result", {})
+            diag_atoms = set(
+                cmp_res.get("candidate_a", {}).get("diagnostic_heavy_atom_indices", [])
+            )
+        plots_html = (
+            '<section class="plots">'
+            f"{_svg_mirror_sticks(m13, title='Rank #1 13C Mirror Spectrum (zero-offset)')}"
+            f"{_svg_mirror_sticks(m1h, title='Rank #1 1H Mirror Spectrum (zero-offset)')}"
+            '<div class="parity-grid">'
+            f"{_svg_diagonal_parity(m13, title='Rank #1 13C Diagonal Parity (+/- 3.0 ppm)', tolerance_ppm=3.0, diagnostic_atoms=diag_atoms, atom_key='atom_indices')}"
+            f"{_svg_diagonal_parity(m1h, title='Rank #1 1H Diagonal Parity (+/- 0.25 ppm)', tolerance_ppm=0.25, diagnostic_atoms=diag_atoms, atom_key='parent_atom_indices')}"
+            "</div></section>"
+        )
+
+    cmp_html = ""
+    if comparison_record is not None:
+        cmp_res = comparison_record["result"]
+        judge = cmp_res.get("six_part_judge", {})
+        cmp_html = (
+            "<section><h2>Pairwise rdFMCS Localized Divergence Audit</h2>"
+            f"<p><strong>Winner:</strong> {_esc(cmp_res.get('winner'))} "
+            f"(margin {_esc(cmp_res.get('score_margin'))} pts; "
+            f"MCS {_esc(round(float(cmp_res.get('mcs_fraction', 0.0)) * 100, 1))}%, "
+            f"Morgan Tanimoto {_esc(cmp_res.get('morgan_tanimoto'))})</p>"
+            "<ul>"
+            f"<li><strong>Divergence mapping:</strong> {_esc(judge.get('1_divergence_mapping'))}</li>"
+            f"<li><strong>Electronic/steric trends:</strong> {_esc(judge.get('2_electronic_steric_trends'))}</li>"
+            f"<li><strong>Coupling topology:</strong> {_esc(judge.get('3_coupling_topology'))}</li>"
+            f"<li><strong>Verdict:</strong> {_esc(judge.get('6_verdict'))}</li>"
+            "</ul></section>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{_esc(title)}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 24px auto; max-width: 1040px; color: #1f2328; line-height: 1.45; padding: 0 16px; }}
+  h1, h2 {{ border-bottom: 1px solid #d0d7de; padding-bottom: 6px; }}
+  .notice {{ background: #f6f8fa; border-left: 4px solid #006A78; padding: 10px 14px; margin: 12px 0; }}
+  .banner-warn {{ background: #fff8c5; border-left: 4px solid #d97706; padding: 10px 14px; margin: 12px 0; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }}
+  th, td {{ border: 1px solid #d0d7de; padding: 6px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f6f8fa; }}
+  code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
+  .badge {{ padding: 2px 6px; border-radius: 4px; font-weight: 600; font-size: 11px; }}
+  .badge-pass {{ background: #dafbe1; color: #116329; }}
+  .badge-fail {{ background: #ffebe9; color: #cf222e; }}
+  .parity-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-top: 12px; }}
+  .plot {{ width: 100%; height: auto; }}
+  .plot.wide {{ max-width: 720px; display: block; margin: 10px 0; }}
+  .empty-plot {{ padding: 16px; background: #f6f8fa; border: 1px dashed #d0d7de; color: #57606a; }}
+</style>
+</head>
+<body>
+<h1>{_esc(title)}</h1>
+<div class="notice">
+  <strong>Simulated verification evidence (not an observed physical measurement).</strong>
+  Engine: <code>{_esc(result.get("engine"))}</code> |
+  Blind isolation: <code>{_esc(result.get("blind_isolation"))}</code> |
+  Calibration applied: <code>{_esc(result.get("apply_calibration"))}</code> |
+  Formula: <code>{_esc(result.get("stoichiometry", {}).get("normalized_formula"))}</code> |
+  Solvent: <code>{_esc(result.get("solvent", {}).get("canonical_name") or result.get("solvent", {}).get("raw_name"))}</code>
+</div>
+{abstention_html}
+<section>
+<h2>Ranked Candidate Leaderboard</h2>
+<table>
+  <thead>
+    <tr><th>Rank</th><th>Label</th><th>InChIKey-14</th><th>Level-1 SMILES</th><th>Score</th><th>Posterior</th><th>13C MAE</th><th>1H MAE</th><th>25 Gates</th><th>Stereo Regime</th></tr>
+  </thead>
+  <tbody>{"".join(rows_html)}</tbody>
+</table>
+</section>
+{plots_html}
+{cmp_html}
+<section>
+<h2>Provenance</h2>
+<table>
+  <tr><th>Session ID</th><td><code>{_esc(evaluation_record.get("session_id"))}</code></td></tr>
+  <tr><th>Evaluation ID</th><td><code>{_esc(evaluation_record.get("evaluation_id"))}</code></td></tr>
+  <tr><th>Request SHA-256</th><td><code>{_esc(provenance.get("request_sha256"))}</code></td></tr>
+  <tr><th>Response SHA-256</th><td><code>{_esc(provenance.get("response_sha256"))}</code></td></tr>
+  <tr><th>Sidecar elapsed (s)</th><td>{_esc(provenance.get("subprocess_elapsed_seconds"))}</td></tr>
+</table>
+</section>
+</body>
+</html>
+"""
+
+
+def write_nmr_report(
+    output_path: str | Path,
+    evaluation_record: dict[str, Any],
+    *,
+    comparison_record: dict[str, Any] | None = None,
+    title: str = "NMR Structure Verification Report",
+) -> Path:
+    dest = Path(output_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        render_nmr_report_html(
+            evaluation_record,
+            comparison_record=comparison_record,
+            title=title,
+        ),
+        encoding="utf-8",
+    )
+    return dest

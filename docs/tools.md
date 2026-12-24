@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 87 tools.
+The current catalog contains 93 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -66,6 +66,12 @@ The current catalog contains 87 tools.
 | `measurement_list_results` | `experiments` | `attempt_id` | read | idempotent |
 | `measurement_lookup_by_term` | `discovery` | `vocabulary`, `term_id` | read | idempotent |
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
+| `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
+| `measurement_nmr_compare_isomers` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_get_session` | `nmr` | `session_id` | read | idempotent |
+| `measurement_nmr_predict_2d_discriminators` | `nmr` | `request` | read | idempotent |
+| `measurement_nmr_validate_candidates` | `nmr` | `request` | read | idempotent |
+| `measurement_nmr_verify_candidates` | `nmr` | `request` | write | creates new record |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
 | `measurement_preview_result_table` | `experiments` | `spec` | read | idempotent |
 | `measurement_quantify_chromatogram_batch` | `batches` | `batch_id`, `method` | read | idempotent |
@@ -308,6 +314,30 @@ Find caller-owned records carrying an exact declared vocabulary term. Returns a 
 ### `measurement_method_capabilities`
 
 Describe executable LC method validation and storage without an R backend.
+
+### `measurement_nmr_capabilities`
+
+Report the optional isolated NMR verification sidecar runtime, supported forward engines, blind isolation audit and 17-solvent registry without R.
+
+### `measurement_nmr_compare_isomers`
+
+Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3) and six-part spectroscopic evidence summary between two candidate isomers.
+
+### `measurement_nmr_get_session`
+
+Retrieve an owner-scoped persisted NMR verification session, ranked evaluations, pairwise isomer comparisons and provenance digests.
+
+### `measurement_nmr_predict_2d_discriminators`
+
+Predict coordinate-locked 2D COSY, edited HSQC, HMBC and NOESY correlations and discriminating cross-peak windows separating two candidate isomers.
+
+### `measurement_nmr_validate_candidates`
+
+Run deterministic 25-gate RDKit constitutional/stereochemical checks, topicity perception and structure standardization via the isolated NMR sidecar.
+
+### `measurement_nmr_verify_candidates`
+
+Run zero-offset forward NMR simulation, Hungarian peak alignment and open-world Student-t ranking via the isolated sidecar and persist simulated evidence in SQLite.
 
 ### `measurement_predict_retention`
 
