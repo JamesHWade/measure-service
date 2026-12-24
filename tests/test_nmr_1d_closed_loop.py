@@ -455,7 +455,10 @@ def test_nonuniform_ppm_separation_and_small_scale_area_fractions():
     assert fit_tiny["r_squared"] == pytest.approx(fit_unit["r_squared"], abs=1e-3)
 
 
+@pytest.mark.nmr_backend
 def test_mixture_warning_forces_abstain_even_with_high_candidate_score():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
     # Well-matched larger-molecule peaks dilute 1 extra unmatched 13C resonance so
     # confidence_tier stays non-underdetermined; mixture evidence MUST still flip
     # abstain=True consistently with abstention_reasons.
