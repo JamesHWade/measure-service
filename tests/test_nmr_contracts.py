@@ -62,6 +62,13 @@ def test_v02_gated_salt_separation_and_boron_aware_ihd():
     c_bh4, q_bh4 = parse_formula("[BH4]-")
     assert compute_ihd(c_bh4, q_bh4) == 0.0
 
+    # Unbracketed unit charges preserve trailing element counts (e.g. tropylium C7H7+)
+    c_trop, q_trop = parse_formula("C7H7+")
+    assert c_trop == {"C": 7, "H": 7} and q_trop == 1
+    assert compute_ihd(c_trop, q_trop) == 5.0
+    c_so4, q_so4 = parse_formula("[SO4]2-")
+    assert c_so4 == {"S": 1, "O": 4} and q_so4 == -2
+
 
 def test_v03_automatic_1h_only_mode_and_heteronuclear_flags():
     s = summarize_stoichiometry("C6H5FO", has_13c_peaks=False)
@@ -70,7 +77,7 @@ def test_v03_automatic_1h_only_mode_and_heteronuclear_flags():
     assert s.has_fluorine is True
     assert s.has_phosphorus is False
     assert any("1H-only" in w for w in s.warnings)
-    assert any("19F" in w for w in s.warnings)
+    assert any("19F" in w and "not modeled" in w for w in s.warnings)
 
 
 def test_v09_17_solvent_table_and_no_silent_coercion():

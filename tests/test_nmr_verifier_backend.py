@@ -298,6 +298,34 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     for a, b in zip(r1["leaderboard"], r2["leaderboard"]):
         assert abs(a["score"] - b["score"]) < 1e-6
 
+    # Duplicate canonical structures are deduplicated before Student-t confidence so
+    # repeated copies never dilute posterior probability
+    r_single = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h_peaks,
+        experimental_13c_peaks=c_peaks,
+        candidates=[{"label": "ea_1", "structure": "CCOC(=O)C"}],
+    )
+    r_dups = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h_peaks,
+        experimental_13c_peaks=c_peaks,
+        candidates=[
+            {"label": "ea_1", "structure": "CCOC(=O)C"},
+            {"label": "ea_2", "structure": "CC(=O)OCC"},
+            {"label": "ea_3", "structure": "O=C(C)OCC"},
+        ],
+    )
+    assert r_dups["n_input_candidates"] == 3
+    assert r_dups["n_candidates"] == 1
+    assert r_dups["leaderboard"][0]["aliases"] == ["ea_1", "ea_2", "ea_3"]
+    assert (
+        r_dups["leaderboard"][0]["posterior_probability"]
+        == r_single["leaderboard"][0]["posterior_probability"]
+    )
+
     # Prospective 2D discriminators separate ethyl acetate vs methyl propionate
     pred_2d = predict_2d_discriminators("CCOC(=O)C", "CCC(=O)OC", solvent_name="CDCl3")
     assert len(pred_2d["discriminators"]["hmbc"]["unique_to_candidate_a"]) >= 1

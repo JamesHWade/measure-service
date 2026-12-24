@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 _ELEMENT_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
-_CHARGE_SUFFIX_RE = re.compile(r"^(.*?)(\d*[+-])$")
+_UNBRACKETED_UNIT_CHARGE_RE = re.compile(r"^(.*?)([+-])$")
+_CARET_CHARGE_RE = re.compile(r"^(.*?)\^(\d*)([+-])$")
 
 # Standard neutral covalent valences for exact IHD = 1 + 0.5 * sum(n_i * (v_i - 2))
 # Includes boron (v = 3), silicon (v = 4), phosphorus (v = 3 default), sulfur (v = 2).
@@ -94,12 +95,18 @@ def _parse_charge(text: str) -> tuple[str, int]:
             raise ValueError(f"Invalid formal charge suffix in formula: {text!r}")
         mag = int(m.group(1)) if m.group(1) else 1
         return body, mag if m.group(2) == "+" else -mag
-    m = _CHARGE_SUFFIX_RE.match(cleaned)
-    if m and m.group(1):
-        mag_str = m.group(2)[:-1]
-        sign = 1 if m.group(2)[-1] == "+" else -1
-        mag = int(mag_str) if mag_str else 1
-        return m.group(1).strip(), sign * mag
+    m_caret = _CARET_CHARGE_RE.match(cleaned)
+    if m_caret and m_caret.group(1):
+        mag = int(m_caret.group(2)) if m_caret.group(2) else 1
+        sign = 1 if m_caret.group(3) == "+" else -1
+        return m_caret.group(1).strip(), sign * mag
+    # Unbracketed trailing '+' or '-' is strictly a unit charge (+1 / -1) so
+    # trailing atom counts like C7H7+ keep H=7 and charge=+1 (use brackets like
+    # [SO4]2- or caret notation SO4^2- for multi-unit charges).
+    m_unit = _UNBRACKETED_UNIT_CHARGE_RE.match(cleaned)
+    if m_unit and m_unit.group(1):
+        sign = 1 if m_unit.group(2) == "+" else -1
+        return m_unit.group(1).strip(), sign
     return cleaned, 0
 
 
@@ -252,7 +259,9 @@ def summarize_stoichiometry(
     if has_f or has_p:
         nuclei = "/".join(n for n, present in (("19F", has_f), ("31P", has_p)) if present)
         warnings.append(
-            f"Heteronuclear {nuclei} coupling enabled for 1H/13C multiplet reconciliation"
+            f"Formula contains {nuclei}: heteronuclear J(C,X)/J(H,X) splitting is not modeled "
+            "in forward shift alignment (only Gate 16 allows extra split 13C lines); "
+            "treat 13C/1H residuals near fluorinated or phosphorylated carbons with caution"
         )
 
     return StoichiometrySummary(

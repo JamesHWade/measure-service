@@ -647,15 +647,13 @@ def verify_candidate_pool(
     )
 
     evaluated: list[dict[str, Any]] = []
-    # Deduplicate by canonical structure identity in sorted order for exact permutation invariance
-    seen_order: list[tuple[str, str, str]] = []
+    # Deduplicate by canonical stereochemical identity before computing open-world
+    # confidence so repeated identical candidates cannot dilute posterior probabilities.
+    dedup_by_key: dict[str, dict[str, Any]] = {}
     for idx, item in enumerate(candidates):
         raw_struct = str(item["structure"])
         fmt = str(item.get("input_format", "auto"))
         label = str(item.get("label") or f"cand-{idx + 1}")
-        seen_order.append((label, raw_struct, fmt))
-
-    for label, raw_struct, fmt in seen_order:
         gate_eval = evaluate_25_gates(
             raw_struct,
             stoichiometry=stoich,
@@ -665,6 +663,18 @@ def verify_candidate_pool(
             require_complete_stereo=require_complete_stereo,
             input_format=fmt,
         )
+        std = gate_eval["standard"] or {}
+        dedup_key = (
+            f"valid:{std['inchikey_27']}:{std['level2_smiles']}"
+            if std.get("inchikey_27") and std.get("level2_smiles")
+            else f"invalid:{raw_struct.strip()}"
+        )
+        if dedup_key in dedup_by_key:
+            existing = dedup_by_key[dedup_key]
+            if label not in existing["aliases"]:
+                existing["aliases"].append(label)
+            continue
+
         if gate_eval["passed_constitutional"]:
             sim = simulate_nmr_1d_2d(
                 raw_struct,
@@ -700,33 +710,37 @@ def verify_candidate_pool(
             }
             score = 0.0
 
-        std = gate_eval["standard"] or {}
-        evaluated.append(
-            {
-                "label": label,
-                "input_structure": raw_struct,
-                "level1_smiles": std.get("level1_smiles"),
-                "level2_smiles": std.get("level2_smiles"),
-                "inchikey_14": std.get("inchikey_14"),
-                "inchikey_27": std.get("inchikey_27"),
-                "score": score,
-                "passed_constitutional": gate_eval["passed_constitutional"],
-                "passed_stereochemical": gate_eval["passed_stereochemical"],
-                "passed_all_gates": gate_eval["passed_all"],
-                "n_gates_passed": gate_eval["n_passed"],
-                "n_gates_total": gate_eval["n_total"],
-                "stereo_regime": gate_eval["stereo_regime"],
-                "stereo_disclosure": gate_eval["stereo_disclosure"],
-                "failed_gates": [g for g in gate_eval["gates"] if not g["passed"]],
-                "mae_1h_ppm": a1h["mae_ppm"],
-                "mae_13c_ppm": a13c["mae_ppm"],
-                "alignment_1h": a1h,
-                "alignment_13c": a13c,
-                "predicted_1h": sim["predicted_1h"] if sim else [],
-                "predicted_13c": sim["predicted_13c"] if sim else [],
-                "embed_path": sim["embed_path"] if sim else None,
-            }
-        )
+        row_entry = {
+            "label": label,
+            "aliases": [label],
+            "input_structure": raw_struct,
+            "level1_smiles": std.get("level1_smiles"),
+            "level2_smiles": std.get("level2_smiles"),
+            "inchikey_14": std.get("inchikey_14"),
+            "inchikey_27": std.get("inchikey_27"),
+            "score": score,
+            "passed_constitutional": gate_eval["passed_constitutional"],
+            "passed_stereochemical": gate_eval["passed_stereochemical"],
+            "passed_all_gates": gate_eval["passed_all"],
+            "n_gates_passed": gate_eval["n_passed"],
+            "n_gates_total": gate_eval["n_total"],
+            "stereo_regime": gate_eval["stereo_regime"],
+            "stereo_disclosure": gate_eval["stereo_disclosure"],
+            "failed_gates": [g for g in gate_eval["gates"] if not g["passed"]],
+            "mae_1h_ppm": a1h["mae_ppm"],
+            "mae_13c_ppm": a13c["mae_ppm"],
+            "alignment_1h": a1h,
+            "alignment_13c": a13c,
+            "predicted_1h": sim["predicted_1h"] if sim else [],
+            "predicted_13c": sim["predicted_13c"] if sim else [],
+            "embed_path": sim["embed_path"] if sim else None,
+        }
+        dedup_by_key[dedup_key] = row_entry
+        evaluated.append(row_entry)
+
+    for row in evaluated:
+        row["aliases"] = sorted(row["aliases"])
+        row["label"] = row["aliases"][0]
 
     # Deterministic, permutation-invariant sort: score desc, 13C MAE asc, 1H MAE asc, inchikey_14 asc
     evaluated.sort(
@@ -786,6 +800,7 @@ def verify_candidate_pool(
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": abstention_reasons,
+        "n_input_candidates": len(candidates),
         "n_candidates": len(evaluated),
         "n_gate_clean": sum(1 for r in evaluated if r["passed_constitutional"]),
         "leaderboard": evaluated,
