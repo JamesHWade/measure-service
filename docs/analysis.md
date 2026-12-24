@@ -43,6 +43,9 @@ range. Extrapolation produces a warning. Internal-standard correction,
 dilution factors, LOD/LOQ calculations and uncertainty intervals are not
 applied by this tool, even where an R backend has other validation functions.
 
+To calibrate from a whole batch, with its blanks, QCs and dilution factors,
+[quantify the batch](chromatogram-batches.md#quantify-the-batch).
+
 ## Relative SEC
 
 `measurement_analyze_sec` requires a trace marked `SEC` with time in `min` or

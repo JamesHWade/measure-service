@@ -8,7 +8,7 @@ MCP server connecting AI assistants and automated workflows to reproducible anal
 
 ![The measure Analytical Ecosystem](assets/ecosystem-architecture.png)
 
-Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 86-tool reference).
+Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 87-tool reference).
 
 **Status: research prototype.** Local analytical workflows and a bounded
 synthetic method-optimization loop are tested. BO-MCP execution uses an optional separate
@@ -47,6 +47,7 @@ temporary store before you connect real measurements.
 | Chromatograms | Baseline correction, smoothing, peak detection and area integration | No compound identification or overlapping-peak deconvolution |
 | Analytical batches | Frozen owned inputs, bounded parallel processing, retained history, portable source/result snapshots and new-store import | Single-trace processing; historical execution authority and instrument execution are not imported |
 | Peak quantitation | Linear response calibration from supplied standards | Caller assigns the peak; no automatic dilution, LOD or uncertainty |
+| [Batch quantitation](docs/chromatogram-batches.md#quantify-the-batch) | One analyte calibrated from a batch's standards, with blank, QC and dilution handling | Peaks assigned by retention window; no internal standard, uncertainty or stored result |
 | Relative SEC | Calibration, molecular-weight averages and distributions | Requires corrected `measure.sec`; results are relative to supplied standards |
 | Comparison | SEC deltas and method/backend/unit comparability flags | No statistical equivalence claim |
 | Method declarations | Isocratic/linear gradients, explicit units, flow/solvent use, declared feasibility and immutable method identities | No optimizer-domain sampling, pressure model or acquisition |
@@ -76,7 +77,7 @@ broader BO policies and instrument adapters are [roadmap work](docs/roadmap.md).
 - [Choose peak thresholds and inspect ALS sampling sensitivity](docs/peak-settings.md)
 - [Peak boundaries, backend compatibility and historical overlap warnings](docs/peak-boundaries.md)
 - [Inspect linked chromatogram evidence and export a local report](docs/chromatogram-evidence.md)
-- [Run and resume declared chromatogram batches](docs/chromatogram-batches.md)
+- [Run, resume and quantify declared chromatogram batches](docs/chromatogram-batches.md)
 - [Export batch evidence and import into a new local store](docs/batch-snapshots.md)
 - [Reproduce the source-to-archive-to-fresh-execution workflow](docs/batch-snapshot-example.md)
 - [Inspect the checked archived-to-fresh results](docs/chromatogram-snapshot-results.md)

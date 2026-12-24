@@ -681,6 +681,40 @@ def get_batch(owner: str, batch_id: str) -> dict[str, Any]:
         return _batch_public(con, owner, _batch_row(con, owner, batch_id))
 
 
+def read_frozen_inputs(owner: str, batch_id: str) -> dict[str, Any]:
+    """Return every stored trace in a batch after rechecking its frozen digests.
+
+    This is an internal read for calculations that need the whole batch at
+    once. Public item reads stay bounded and never include raw arrays.
+    """
+    owner = _owner(owner)
+    batch_id = _identifier(batch_id, "batch_id")
+    with registry_connection(write=False) as con:
+        con.row_factory = sqlite3.Row
+        batch = _batch_row(con, owner, batch_id)
+        method, manifest = _stored_batch_spec(batch)
+        items = []
+        for ordinal in range(batch["item_count"]):
+            row = _item_row(con, owner, batch_id, ordinal)
+            _validate_item_binding(row, manifest)
+            dataset, digest, _source = _live_dataset_and_source(con, owner, row)
+            items.append(
+                {
+                    "ordinal": ordinal,
+                    "role": row["role"],
+                    "dataset_id": row["dataset_id"],
+                    "trace_id": row["trace_id"],
+                    "dataset_sha256": digest,
+                    "source_sha256": row["source_sha256"],
+                    "analysis_id": row["analysis_id"],
+                    "trace": next(
+                        trace for trace in dataset["traces"] if trace["trace_id"] == row["trace_id"]
+                    ),
+                }
+            )
+    return {"manifest_sha256": batch["manifest_digest"], "method": method, "items": items}
+
+
 def read_items(owner: str, batch_id: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
     owner = _owner(owner)
     batch_id = _identifier(batch_id, "batch_id")

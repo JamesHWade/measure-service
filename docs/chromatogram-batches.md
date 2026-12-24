@@ -184,6 +184,77 @@ committed result. The service guarantees one retained successful analysis per
 item, not exactly-once computation. Independent processes or orphaned children
 after a crash are outside the process-local concurrency bound.
 
+## Quantify the batch
+
+`measurement_quantify_chromatogram_batch` calibrates one analyte from the
+batch's standards and calculates its unknown, blank and QC injections. It works
+from the frozen inputs, so you don't have to run the batch first. From an
+installed environment with the `measure` and `recipes` backends, try:
+
+```sh
+MEASURE_MCP_R="$(command -v R)" python examples/quantify_batch.py
+```
+
+The simulated batch has a known concentration in every vial:
+
+```text
+item role          area  reported  outcome
+0    standard      3.01      1.00  calibrated
+1    standard      6.02      2.00  calibrated
+2    standard     15.04      5.00  calibrated
+3    standard     30.08     10.00  calibrated
+4    blank            -         -  blank_ok
+5    qc           12.03      4.00  qc_pass
+6    unknown       9.02      3.00  ok
+7    unknown      18.05    120.00  ok
+8    unknown      42.11         -  above_uloq
+```
+
+Item 7 was diluted 20-fold, so 6 mg/L in the vial is reported as 120. Item 8 is
+above the highest standard, so it has an area but no reported concentration.
+
+The batch supplies the roles and integration settings. The call adds:
+
+- the analyte, concentration unit and a label for the calibration
+- the retention window that holds the analyte's peak
+- a nominal concentration for every standard and QC, by batch item number
+- a dilution factor for any diluted QC or unknown
+- optional `1/x` or `1/x2` weighting, reporting limits and acceptance limits
+
+| Outcome | Meaning |
+| --- | --- |
+| `calibrated` | Standard used in the fit |
+| `qc_pass`, `qc_fail` | QC within or outside `acceptance_percent` of nominal |
+| `blank_ok`, `blank_interference` | Blank peak area within or above the blank limit |
+| `ok` | Unknown reported within the limits |
+| `below_lloq`, `above_uloq` | Unknown outside the reporting limits; not reported |
+| `missing_peak` | No peak found in the window; not a zero concentration |
+| `interfered_peak` | More than one peak in the window; none is chosen |
+
+Read `acceptance` as well as `outcome`: a standard can be used in the fit and
+still miss `acceptance_percent`. A failed standard, QC or blank adds a warning.
+It does not withhold the unknowns. QCs are not checked against the reporting
+limits.
+
+The call is refused when its answer could mislead:
+
+- The batch applies an ALS baseline or smoothing. This calculation integrates
+  the stored signal and would skip them.
+- Traces differ in separation, channel, detector or units, or are SEC.
+- The window extends beyond a recorded signal.
+- There are fewer than three standard concentrations, or a reporting limit is
+  outside them.
+- A batch item has the role `reference`.
+
+The retention window is the only evidence that a peak is the analyte. The tool
+applies no internal-standard correction or uncertainty interval, and its limits
+are not validated quantitation limits. It does not check for detector
+saturation, which flattens peaks and makes their areas too small.
+
+The result is returned, not stored. It includes the batch and source digests,
+the R package versions and its own digest, so save the response if you need it
+later.
+
 ## Interpret runtime evidence
 
 Each attempt records its pre-execution service/worker fingerprints. Successful

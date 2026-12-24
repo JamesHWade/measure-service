@@ -142,6 +142,7 @@ mcp:
       - measurement_cancel_chromatogram_batch
       - measurement_recover_chromatogram_batch
       - measurement_retry_chromatogram_batch_items
+      - measurement_quantify_chromatogram_batch
       - measurement_export_chromatogram_batch
       - measurement_read_chromatogram_batch_export
       - measurement_get_analytical_import
@@ -258,6 +259,8 @@ skill:
       use: "measurement_analyze_chromatogram / measurement_quantify_peak / measurement_analyze_sec"
     - need: "Run resumable parallel chromatogram batches and export snapshots"
       use: "measurement_create_chromatogram_batch -> measurement_run_chromatogram_batch -> measurement_export_chromatogram_batch"
+    - need: "Calibrate one analyte across a batch of standards, blanks, QCs and unknowns"
+      use: "measurement_create_chromatogram_batch -> measurement_quantify_chromatogram_batch"
     - need: "Validate LC gradient timing, constraints and solvent use"
       use: "measurement_validate_method / measurement_register_method"
     - need: "Track designs, revisions, mapped outcome tables and evidence-linked results"

@@ -773,6 +773,129 @@ peak_ranges_overlap <- function(peaks) {
   FALSE
 }
 
+# The service checks roles, units and window coverage first. Item numbers stand
+# in for sample and injection IDs, which are unique only within a dataset.
+batch_quantitation <- function(input) {
+  if (!"measure_quantify_batch" %in% getNamespaceExports("measure")) {
+    stop("The installed measure does not provide measure_quantify_batch().")
+  }
+  method <- input$method
+  integration <- input$integration
+  injections <- method$injections
+  number <- function(x) if (is.null(x)) NA_real_ else as.numeric(x)
+  ordinal <- vapply(injections, function(x) as.integer(x$ordinal), integer(1))
+  item <- paste0("item-", ordinal)
+
+  record <- measure::measure_record(
+    samples = tibble::tibble(sample_id = item),
+    injections = tibble::tibble(injection_id = item, sample_id = item),
+    channels = tibble::tibble(channel_id = "signal", channel_name = "signal"),
+    curves = tibble::tibble(
+      curve_id = item,
+      injection_id = item,
+      channel_id = "signal",
+      .measures = lapply(input$traces, function(x) {
+        measure::new_measure_tbl(as_num(x$axis), as_num(x$signal))
+      })
+    )
+  )
+  batch <- measure::measure_quantify_batch(
+    record,
+    manifest = tibble::tibble(
+      injection_id = item,
+      injection_type = vapply(injections, function(x) x$role, character(1)),
+      nominal_conc = vapply(
+        injections,
+        function(x) number(x$nominal_concentration),
+        numeric(1)
+      ),
+      dilution_factor = vapply(
+        injections,
+        function(x) number(x$dilution_factor),
+        numeric(1)
+      )
+    ),
+    window = as_num(method$retention_window),
+    analyte = method$analyte,
+    conc_unit = method$concentration_unit,
+    calibration_revision = method$calibration_revision,
+    peak_algorithm = "prominence",
+    min_height = integration$min_height,
+    min_prominence = integration$min_prominence,
+    min_distance = integration$min_distance,
+    integration_method = "trapezoid",
+    baseline = integration$integration_baseline,
+    model = "linear",
+    weights = method$weighting,
+    lloq = method$lower_limit,
+    uloq = method$upper_limit,
+    qc_acceptance_pct = method$acceptance_percent,
+    blank_max_pct_lloq = method$blank_percent_of_lower_limit
+  )
+
+  fit <- batch$calibration$model
+  coefficients <- stats::coef(fit)
+  slope <- unname(coefficients["nominal_conc"])
+  if (!is.finite(slope) || slope <= 0) {
+    stop("The fitted calibration slope must be positive and finite.")
+  }
+  if (fit$df.residual <= 0) {
+    warning(
+      "Calibration has no residual degrees of freedom; too few standards had one usable peak."
+    )
+  }
+  rows <- batch$results
+  fitted <- stats::model.frame(fit)$nominal_conc
+  list(
+    kind = "batch_quantitation",
+    calibration = list(
+      response = "peak_area",
+      model = "linear",
+      weighting = method$weighting,
+      slope = slope,
+      intercept = unname(coefficients["(Intercept)"]),
+      r_squared = batch$calibration$diagnostics$r_squared,
+      residual_standard_error = batch$calibration$diagnostics$sigma,
+      residual_degrees_of_freedom = fit$df.residual,
+      standards_fitted = stats::nobs(fit),
+      standards_declared = sum(rows$injection_type == "standard"),
+      lowest_standard = min(fitted),
+      highest_standard = max(fitted),
+      lower_limit = batch$method$lloq,
+      upper_limit = batch$method$uloq,
+      blank_area_limit = batch$method$blank_max_area
+    ),
+    injections = data.frame(
+      ordinal = ordinal,
+      outcome = rows$outcome,
+      acceptance = ifelse(
+        rows$qc_status %in% c("pass", "fail"),
+        rows$qc_status,
+        NA
+      ),
+      peaks_in_window = rows$peak_count,
+      peak_location = rows$peak_location,
+      peak_height = rows$peak_height,
+      left_base = rows$left_base,
+      right_base = rows$right_base,
+      peak_area = rows$area,
+      injected_concentration = rows$estimated_conc,
+      reported_concentration = rows$reported_conc,
+      deviation_percent = rows$deviation_pct
+    ),
+    notes = c(
+      "Peaks are assigned by retention window only. This does not verify compound identity or purity.",
+      "The reporting limits come from the standards or the caller. They are not validated quantitation limits.",
+      "Detector saturation is not checked. It flattens peaks and makes their areas too small.",
+      "No internal-standard correction or uncertainty interval is applied.",
+      "The service does not store this result. The batch inputs are frozen, so the same call can be repeated."
+    ),
+    packages = package_versions(),
+    installed_r_code_md5 = package_code_fingerprints(),
+    r_version = as.character(getRversion())
+  )
+}
+
 analyze <- function(input) {
   if (identical(input$operation, "capabilities")) {
     return(list(
@@ -941,6 +1064,10 @@ analyze <- function(input) {
       installed_r_code_md5 = package_code_fingerprints(),
       r_version = as.character(getRversion())
     ))
+  }
+
+  if (identical(input$operation, "batch_quantitation")) {
+    return(batch_quantitation(input))
   }
 
   x <- as_num(input$trace$axis)

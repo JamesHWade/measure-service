@@ -30,6 +30,22 @@ python examples/chromatogram_batch.py \
   --data-dir /tmp/chromatogram-batch-store
 ```
 
+## Quantify the batch
+
+[`measurement_quantify_chromatogram_batch`](../reference/mcp/measurement_quantify_chromatogram_batch.qmd) calibrates one analyte from the batch's standards and calculates its unknown, blank, and QC injections. It works from the frozen inputs, so you don't have to run the batch first. You supply the retention window, a nominal concentration for each standard and QC, and any dilution factors.
+
+Each injection returns its peak area, its concentration when that can be reported, and an outcome such as `ok`, `qc_fail`, `blank_interference`, `above_uloq`, or `missing_peak`. A missing peak is never reported as a zero concentration.
+
+::: {.callout-warning title="What the result doesn't show"}
+The retention window is the only evidence that a peak is the analyte. The tool applies no internal-standard correction or uncertainty interval, doesn't check for detector saturation, and doesn't store the result.
+:::
+
+Run the simulated example from the checkout:
+
+```sh
+MEASURE_MCP_R="$(command -v R)" python examples/quantify_batch.py
+```
+
 ## Portable batch snapshots and new-store import
 
 Export a quiescent batch at an exact revision with [`measurement_export_chromatogram_batch`](../reference/mcp/measurement_export_chromatogram_batch.qmd), choosing explicitly between:
