@@ -64,26 +64,23 @@ def align_13c_hungarian(
             "n_observed": 0,
             "n_matched": 0,
             "n_unmatched_obs": 0,
+            "n_predicted": len(predicted_13c),
+            "n_missing_pred": 0,
+            "pred_coverage": 1.0,
             "matches": [],
         }
     obs = sorted(float(v) for v in observed_13c)
-    # Build prediction slots: never duplicate a 1-carbon group; expand multi-carbon
-    # equivalence groups only when len(obs) > len(predicted_13c).
-    slots: list[dict[str, Any]] = []
-    if len(obs) <= len(predicted_13c):
-        slots = list(predicted_13c)
-    else:
-        slots = list(predicted_13c)
-        needed = len(obs) - len(slots)
-        for grp in sorted(predicted_13c, key=lambda g: (-g["n_carbons"], -g["shift_ppm"])):
-            extra = min(needed, max(0, int(grp["n_carbons"]) - 1))
-            for _ in range(extra):
-                slots.append(grp)
-                needed -= 1
-            if needed <= 0:
-                break
-
     n_obs = len(obs)
+    # Build all stoichiometrically permitted slots up front so the Hungarian
+    # assignment itself optimizes which multi-carbon equivalence groups split
+    # when observations outnumber predicted equivalence groups.
+    slots: list[tuple[dict[str, Any], bool]] = []
+    for grp in predicted_13c:
+        slots.append((grp, False))
+        extra_cap = min(n_obs, max(0, int(grp.get("n_carbons", 1)) - 1))
+        for _ in range(extra_cap):
+            slots.append((grp, True))
+
     n_slots = len(slots)
     if n_slots == 0:
         return {
@@ -93,24 +90,31 @@ def align_13c_hungarian(
             "n_observed": n_obs,
             "n_matched": 0,
             "n_unmatched_obs": n_obs,
+            "n_predicted": 0,
+            "n_missing_pred": 0,
+            "pred_coverage": 1.0,
             "matches": [],
         }
 
     # Pad columns with dummy unmatched slots if n_obs > n_slots
     n_cols = max(n_slots, n_obs)
     cost = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
+    raw_err = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
     for i, o_ppm in enumerate(obs):
         obs_d = observed_dept.get(o_ppm) if observed_dept else None
-        for j, slot in enumerate(slots):
+        for j, (slot, is_extra) in enumerate(slots):
             c = abs(o_ppm - float(slot["shift_ppm"]))
             if obs_d and slot.get("dept_type") and obs_d.upper() != str(slot["dept_type"]).upper():
                 c += DEPT_MISMATCH_PENALTY_PPM
-            cost[i, j] = c
+            raw_err[i, j] = c
+            # Tiny deterministic tie-breaker prefers distinct primary groups before splitting
+            cost[i, j] = c + (1e-4 if is_extra else 0.0)
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
     n_unmatched = 0
+    matched_gids: set[str] = set()
     for i, j in zip(row_ind, col_ind):
         o_ppm = obs[int(i)]
         if int(j) >= n_slots:
@@ -128,11 +132,12 @@ def align_13c_hungarian(
                 }
             )
         else:
-            slot = slots[int(j)]
+            slot, _is_extra = slots[int(j)]
             p_ppm = float(slot["shift_ppm"])
             res = p_ppm - o_ppm
-            err = float(cost[int(i), int(j)])
+            err = float(raw_err[int(i), int(j)])
             abs_errs.append(err)
+            matched_gids.add(str(slot["group_id"]))
             matches.append(
                 {
                     "obs_ppm": round(o_ppm, 3),
@@ -146,6 +151,19 @@ def align_13c_hungarian(
                 }
             )
 
+    # Account for well-separated predicted 13C resonances missing from the experimental
+    # spectrum while allowing legitimate accidental overlap within 2.5 ppm.
+    n_missing_pred = 0
+    for grp in predicted_13c:
+        gid = str(grp["group_id"])
+        if gid in matched_gids:
+            continue
+        p_ppm = float(grp["shift_ppm"])
+        if min(abs(p_ppm - o_ppm) for o_ppm in obs) > 2.5:
+            n_missing_pred += 1
+    n_pred = len(predicted_13c)
+    pred_cov = 1.0 - (n_missing_pred / n_pred) if n_pred > 0 else 1.0
+
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     return {
@@ -155,6 +173,9 @@ def align_13c_hungarian(
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
         "n_unmatched_obs": n_unmatched,
+        "n_predicted": n_pred,
+        "n_missing_pred": n_missing_pred,
+        "pred_coverage": round(pred_cov, 4),
         "matches": sorted(matches, key=lambda r: -r["obs_ppm"]),
     }
 
@@ -174,6 +195,9 @@ def align_1h_hungarian(
             "n_observed": 0,
             "n_matched": 0,
             "n_unmatched_obs": 0,
+            "n_predicted": len(predicted_1h),
+            "n_missing_pred": 0,
+            "pred_coverage": 1.0,
             "matches": [],
         }
 
@@ -183,39 +207,33 @@ def align_1h_hungarian(
     if not active_preds:
         active_preds = list(predicted_1h)
 
-    slots: list[dict[str, Any]] = list(active_preds)
-    if len(obs) > len(slots):
-        needed = len(obs) - len(slots)
-        for grp in sorted(
-            active_preds, key=lambda g: (-int(g["n_protons"]), -float(g["shift_ppm"]))
-        ):
-            # Never split a para-aryl 4H singlet-like symmetric group into 4 slots unless stoichiometry requires
-            max_extra = max(0, int(grp["n_protons"]) - 1)
-            extra = min(needed, max_extra)
-            for _ in range(extra):
-                slots.append(grp)
-                needed -= 1
-            if needed <= 0:
-                break
-
     n_obs = len(obs)
+    # Expose all stoichiometrically permitted split slots to the Hungarian optimizer
+    slots: list[tuple[dict[str, Any], bool]] = []
+    for grp in active_preds:
+        slots.append((grp, False))
+        extra_cap = min(n_obs, max(0, int(grp.get("n_protons", 1)) - 1))
+        for _ in range(extra_cap):
+            slots.append((grp, True))
+
     n_slots = len(slots)
     n_cols = max(n_slots, n_obs)
     cost = np.full((n_obs, n_cols), UNMATCHED_1H_PENALTY_PPM, dtype=float)
     for i, pk in enumerate(obs):
         o_ppm = float(pk["shift_ppm"])
         o_mult = pk.get("multiplicity")
-        for j, slot in enumerate(slots):
+        for j, (slot, is_extra) in enumerate(slots):
             p_ppm = float(slot["shift_ppm"])
             m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
             # Small multiplicity mismatch cost (up to 0.35 ppm) breaks shift ties without overriding large shift errors
-            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score)
+            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + (1e-4 if is_extra else 0.0)
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
     mult_scores: list[float] = []
     n_unmatched = 0
+    matched_gids: set[str] = set()
     for i, j in zip(row_ind, col_ind):
         pk = obs[int(i)]
         o_ppm = float(pk["shift_ppm"])
@@ -240,13 +258,14 @@ def align_1h_hungarian(
                 }
             )
         else:
-            slot = slots[int(j)]
+            slot, _is_extra = slots[int(j)]
             p_ppm = float(slot["shift_ppm"])
             res = p_ppm - o_ppm
             err = abs(res)
             m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
             abs_errs.append(err)
             mult_scores.append(m_score)
+            matched_gids.add(str(slot["group_id"]))
             matches.append(
                 {
                     "obs_ppm": round(o_ppm, 4),
@@ -264,6 +283,21 @@ def align_1h_hungarian(
                 }
             )
 
+    # Check coverage of non-labile predicted 1H resonances (labile OH/NH/COOH may broaden
+    # or exchange in solution; legitimate accidental overlap within 0.35 ppm is permitted).
+    non_labile_preds = [g for g in active_preds if not g.get("is_labile", False)]
+    obs_shifts = [float(pk["shift_ppm"]) for pk in obs]
+    n_missing_pred = 0
+    for grp in non_labile_preds:
+        gid = str(grp["group_id"])
+        if gid in matched_gids:
+            continue
+        p_ppm = float(grp["shift_ppm"])
+        if min(abs(p_ppm - o_ppm) for o_ppm in obs_shifts) > 0.35:
+            n_missing_pred += 1
+    n_non_labile = len(non_labile_preds)
+    pred_cov = 1.0 - (n_missing_pred / n_non_labile) if n_non_labile > 0 else 1.0
+
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     return {
@@ -274,6 +308,9 @@ def align_1h_hungarian(
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
         "n_unmatched_obs": n_unmatched,
+        "n_predicted": n_non_labile,
+        "n_missing_pred": n_missing_pred,
+        "pred_coverage": round(pred_cov, 4),
         "matches": sorted(matches, key=lambda r: -r["obs_ppm"]),
     }
 
@@ -284,25 +321,34 @@ def _candidate_score(
     align_13c: dict[str, Any],
     *,
     confidence_cap: float = 100.0,
+    require_complete_stereo: bool = False,
 ) -> float:
     """Deterministic zero-offset composite verification score (0..confidence_cap)."""
     if not gate_eval["passed_constitutional"]:
+        return 0.0
+    if require_complete_stereo and not gate_eval["passed_stereochemical"]:
         return 0.0
     mae_1h = align_1h["mae_ppm"]
     mae_13c = align_13c["mae_ppm"]
     if mae_1h is None and mae_13c is None:
         return 0.0
-    score = 100.0
+    score = float(confidence_cap)
     if mae_13c is not None:
         # 13C MAE: 1.5 ppm -> ~6 pt penalty; 5 ppm -> ~20 pt penalty
         score -= min(55.0, 4.0 * mae_13c)
         if align_13c["max_abs_error_ppm"] is not None and align_13c["max_abs_error_ppm"] > 6.0:
             score -= min(18.0, 1.2 * (align_13c["max_abs_error_ppm"] - 6.0))
+        cov_13c = float(align_13c.get("pred_coverage", 1.0))
+        if cov_13c < 1.0:
+            score -= min(45.0, 45.0 * (1.0 - cov_13c))
     if mae_1h is not None:
         score -= min(40.0, 18.0 * mae_1h)
         m_score = align_1h.get("mean_multiplicity_score")
         if m_score is not None:
             score -= 8.0 * (1.0 - m_score)
+        cov_1h = float(align_1h.get("pred_coverage", 1.0))
+        if cov_1h < 1.0:
+            score -= min(35.0, 35.0 * (1.0 - cov_1h))
     if not gate_eval["passed_stereochemical"]:
         score -= 10.0
     return round(float(max(0.0, min(confidence_cap, score))), 4)
@@ -689,7 +735,13 @@ def verify_candidate_pool(
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
-            score = _candidate_score(gate_eval, a1h, a13c, confidence_cap=stoich.confidence_cap)
+            score = _candidate_score(
+                gate_eval,
+                a1h,
+                a13c,
+                confidence_cap=stoich.confidence_cap,
+                require_complete_stereo=require_complete_stereo,
+            )
         else:
             sim = None
             a1h = {
@@ -772,10 +824,14 @@ def verify_candidate_pool(
         row["posterior_probability"] = prob
 
     has_spectral_evidence = bool(experimental_1h_peaks) or bool(experimental_13c_peaks)
+    n_eligible = sum(
+        1
+        for r in evaluated
+        if r["passed_constitutional"]
+        and (not require_complete_stereo or r["passed_stereochemical"])
+    )
     abstain = (
-        (not has_spectral_evidence)
-        or confidence["tier"] == "underdetermined"
-        or not any(r["passed_constitutional"] for r in evaluated)
+        (not has_spectral_evidence) or confidence["tier"] == "underdetermined" or n_eligible == 0
     )
     abstention_reasons: list[str] = []
     if not has_spectral_evidence:
@@ -784,6 +840,10 @@ def verify_candidate_pool(
         )
     if not any(r["passed_constitutional"] for r in evaluated):
         abstention_reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
+    elif require_complete_stereo and n_eligible == 0:
+        abstention_reasons.append(
+            "No candidate passed the required stereochemical completeness gate (require_complete_stereo=true)"
+        )
     if confidence["tier"] == "underdetermined":
         abstention_reasons.append(
             "Open-world Student-t confidence tier is underdetermined (unseen-isomer reserve H0 dominates)"
@@ -828,12 +888,12 @@ def verify_candidate_pool(
         "warnings": pool_warnings,
         "mixture_or_impurity_warning": bool(top_unexplained.get("mixture_or_impurity_warning")),
         "unexplained_resonances": top_unexplained,
-        "confidence_tier": confidence["tier"],
+        "confidence_tier": "underdetermined" if n_eligible == 0 else confidence["tier"],
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": abstention_reasons,
         "n_input_candidates": len(candidates),
         "n_candidates": len(evaluated),
-        "n_gate_clean": sum(1 for r in evaluated if r["passed_constitutional"]),
+        "n_gate_clean": n_eligible,
         "leaderboard": evaluated,
     }
