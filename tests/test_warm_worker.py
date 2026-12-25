@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from measure_service import analysis_runtime as runtime
-from measure_service.warm_worker import STANDBY_ENV, Standby
+from measure_service.warm_worker import STANDBY_ENV, Standby, WarmProcess
 
 # Stands in for R: reports its process id and the request, one request per process.
 LAUNCHER = """#!{python}
@@ -205,3 +205,23 @@ def test_warm_and_cold_results_are_identical(standby, monkeypatch):
     cold = runtime.process_chromatogram(trace, {})
     warm = runtime.process_chromatogram(trace, {})
     assert json.dumps(cold, sort_keys=True) == json.dumps(warm, sort_keys=True)
+
+
+@pytest.mark.r_backend
+def test_package_installed_ahead_of_the_loaded_one_is_noticed(tmp_path):
+    binary = os.environ.get("MEASURE_MCP_TEST_R")
+    if not binary:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    library = tmp_path / "library"
+    library.mkdir()
+    environment = runtime._worker_environment() | {"R_LIBS": str(library)}
+    source = (runtime.ROOT / "worker.R").read_bytes()
+    request = json.dumps({"operation": "capabilities"})
+
+    assert WarmProcess(binary, source, environment).run(request, 60).returncode == 0
+    waiting = WarmProcess(binary, source, environment)
+    time.sleep(8)  # Long enough to load the packages from the usual library.
+    package = library / "recipes"
+    (package / "Meta").mkdir(parents=True)
+    (package / "DESCRIPTION").write_text("Package: recipes\nVersion: 99.0\n")
+    assert waiting.run(request, 60).returncode == runtime.STALE_EXIT_STATUS

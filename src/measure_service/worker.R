@@ -11,14 +11,22 @@ for (name in c("Matrix", "recipes", "measure", "measure.sec")) {
 }
 sink()
 
-# Size and time of the installed code of every loaded package.
+# Size and time of the installed code of every loaded package, and where a new
+# R session would find that package now.
 loaded_code_state <- function(packages) {
   files <- file.path(
     vapply(packages, getNamespaceInfo, character(1), which = "path"),
     "Meta",
     "package.rds"
   )
-  file.info(files, extra_cols = FALSE)[c("size", "mtime")]
+  list(
+    code = file.info(files, extra_cols = FALSE)[c("size", "mtime")],
+    found = vapply(
+      packages,
+      function(name) system.file(package = name, lib.loc = .libPaths()),
+      character(1)
+    )
+  )
 }
 preloaded <- setdiff(loadedNamespaces(), "base")
 preloaded_state <- loaded_code_state(preloaded)
