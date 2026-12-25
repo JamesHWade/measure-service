@@ -404,6 +404,35 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     assert stereo_req["abstain"] is True
     assert stereo_req["confidence_tier"] == "underdetermined"
 
+    # Per-peak proton-integral mismatch (1H/4H instead of 3H/2H with same total 5H) reduces score
+    from measure_methods.nmr.scoring import _candidate_score
+
+    preds_int = [
+        {"group_id": "H_ch2", "shift_ppm": 3.70, "n_protons": 2, "multiplicity": "q"},
+        {"group_id": "H_ch3", "shift_ppm": 1.24, "n_protons": 3, "multiplicity": "t"},
+    ]
+    good_int = align_1h_hungarian(
+        [
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        preds_int,
+    )
+    bad_int = align_1h_hungarian(
+        [
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 4.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 1.0},
+        ],
+        preds_int,
+    )
+    assert good_int["mean_integral_rel_error"] == pytest.approx(0.0)
+    assert bad_int["mean_integral_rel_error"] > 0.5
+    g_ok = {"passed_constitutional": True, "passed_stereochemical": True}
+    empty_c = {"mae_ppm": None, "max_abs_error_ppm": None, "pred_coverage": 1.0}
+    assert _candidate_score(g_ok, bad_int, empty_c, confidence_cap=85.0) < (
+        _candidate_score(g_ok, good_int, empty_c, confidence_cap=85.0) - 8.0
+    )
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
