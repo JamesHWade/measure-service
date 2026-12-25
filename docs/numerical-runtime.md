@@ -24,7 +24,8 @@ A standby serves one request and exits, so every analysis still runs in a clean
 R session. It is used only if the worker source, R executable, environment and
 working directory are those it was started with. If a loaded package has been
 reinstalled since, it steps aside and the analysis runs in a new process. The
-worker digest, 90-second limit and two-permit bound are unchanged.
+worker digest and 90-second limit are unchanged. The idle process counts toward
+the limit of two R processes: an analysis that needs its place uses or stops it.
 
 The idle process holds R's memory for up to 15 minutes. Set
 `MEASURE_MCP_R_STANDBY=0` to turn it off. The HTTP server does not use it.
