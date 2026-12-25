@@ -872,6 +872,8 @@ def verify_multimodal_candidate_pool(
             "mae_13c_ppm": a13c["mae_ppm"],
             "alignment_1h": a1h,
             "alignment_13c": a13c,
+            "predicted_1h": sim["predicted_1h"] if sim else [],
+            "predicted_13c": sim["predicted_13c"] if sim else [],
             "unexplained_resonances": unexplained,
             "evidence_2d": res_2d,
             "evidence_ms": res_ms,
