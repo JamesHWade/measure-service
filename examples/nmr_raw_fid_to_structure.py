@@ -188,7 +188,7 @@ def _extract_measured_1h_multiplets(
         hi_i = min(len(ppm) - 1, max(cl) + 3)
         seg_p = ppm[lo_i : hi_i + 1]
         seg_y = y_pos[lo_i : hi_i + 1]
-        area = float(np.trapezoid(seg_y, x=np.abs(seg_p - seg_p[0])))
+        area = float(np.sum(0.5 * (seg_y[:-1] + seg_y[1:]) * np.abs(np.diff(seg_p))))
         if area <= 0.0:
             continue
         centroid = float(np.sum(seg_p * seg_y) / max(float(np.sum(seg_y)), 1e-12))
