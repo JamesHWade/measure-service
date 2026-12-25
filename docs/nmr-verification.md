@@ -225,7 +225,7 @@ positional isomers, using 13C shifts and the `physics_fallback` engine:
 | 6–22 heavy atoms | 681 | 27% | 39% | 52% |
 | 23–40 heavy atoms, not used in tuning | 133 | 24% | 22% | 43% |
 | 23–40, one line removed from each | 133 | 24% | 23% | 41% |
-| 23–40, one impurity line added to each | 100 | 25% | 28% | 41% |
+| 23–40, one impurity line added to each | 100 | 25% | 27% | 41% |
 
 The penalty was chosen on half of the first row. More than half of the positional
 isomers are still ranked wrongly, so treat a first place from 13C shifts alone as

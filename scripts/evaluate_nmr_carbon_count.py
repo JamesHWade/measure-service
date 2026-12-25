@@ -122,9 +122,10 @@ def score(job: tuple[list[str], list[float]]) -> list[tuple[float, float]] | Non
 
 
 def credit(rows: list[tuple[float, float]], column: int) -> float:
-    """1 if the true structure wins, 0.5 for a tie."""
-    true, best = rows[0][column], max(row[column] for row in rows[1:])
-    return 1.0 if true > best else 0.5 if true == best else 0.0
+    """1 if the true structure wins, shared equally when it ties for first place."""
+    scores = [row[column] for row in rows]
+    best = max(scores)
+    return 1 / scores.count(best) if scores[0] == best else 0.0
 
 
 def main() -> None:
