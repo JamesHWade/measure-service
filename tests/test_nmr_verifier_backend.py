@@ -433,6 +433,72 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
         _candidate_score(g_ok, good_int, empty_c, confidence_cap=85.0) - 8.0
     )
 
+    # Stereochemical divergences (E/Z alkenes and diastereomers) must populate diagnostic loci
+    cmp_ez = compare_isomers_mcs_parity(
+        "C/C=C/C(=O)OC",
+        "C/C=C\\C(=O)OC",
+        formula="C5H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 6.95, "multiplicity": "dq", "integral_h": 1.0},
+            {"shift_ppm": 5.84, "multiplicity": "dq", "integral_h": 1.0},
+            {"shift_ppm": 3.72, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.88, "multiplicity": "dd", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[167.0, 144.8, 122.4, 51.3, 17.9],
+    )
+    assert len(cmp_ez["candidate_a"]["diagnostic_heavy_atom_indices"]) >= 2
+    assert cmp_ez["candidate_a"]["diagnostic_13c"]["n_diagnostic_nuclei"] >= 1
+    assert cmp_ez["candidate_a"]["diagnostic_13c"]["mae_diagnostic_ppm"] is not None
+
+    cmp_diast = compare_isomers_mcs_parity(
+        "C[C@@H](O)[C@@H](Cl)C",
+        "C[C@@H](O)[C@H](Cl)C",
+        formula="C4H9ClO",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 3.85, "multiplicity": "m", "integral_h": 2.0}],
+        experimental_13c_peaks=[71.5, 62.0, 21.0, 19.5],
+    )
+    assert len(cmp_diast["candidate_a"]["diagnostic_heavy_atom_indices"]) >= 2
+    assert cmp_diast["candidate_a"]["diagnostic_13c"]["n_diagnostic_nuclei"] >= 1
+
+    # Mirror stick spectrum renders unmatched predicted resonances from predicted_groups
+    from measure_service.nmr_report import render_nmr_report_html
+
+    eval_rec = {
+        "result": partial_res,
+        "provenance": {
+            "request_sha256": "a" * 64,
+            "response_sha256": "b" * 64,
+            "sidecar_version": "0.1.0",
+        },
+    }
+    html_unmatched = render_nmr_report_html(eval_rec)
+    assert "Pred (unmatched)" in html_unmatched
+
+    # Passing a comparison with DIFFERENT experimental peaks/solvent must NOT replace
+    # the primary evaluation's plotted peaks or residuals
+    eval_ea = {
+        "result": r1,
+        "provenance": {
+            "request_sha256": "c" * 64,
+            "response_sha256": "d" * 64,
+            "sidecar_version": "0.1.0",
+        },
+    }
+    cmp_other_peaks = compare_isomers_mcs_parity(
+        "CCOC(=O)C",
+        "CCC(=O)OC",
+        formula="C4H8O2",
+        solvent_name="DMSO-d6",
+        experimental_1h_peaks=[{"shift_ppm": 9.99, "multiplicity": "s", "integral_h": 1.0}],
+        experimental_13c_peaks=[199.9],
+    )
+    html_preserved = render_nmr_report_html(eval_ea, comparison_record={"result": cmp_other_peaks})
+    assert "Exp 171.10 ppm" in html_preserved
+    assert "Exp 199.90 ppm" not in html_preserved
+    assert "primary evaluation plots above were preserved unchanged" in html_preserved
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))

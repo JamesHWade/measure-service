@@ -92,10 +92,40 @@ def _svg_mirror_sticks(
     matches: list[dict[str, Any]],
     *,
     title: str,
+    predicted_groups: list[dict[str, Any]] | None = None,
 ) -> str:
     obs_vals = [float(m["obs_ppm"]) for m in matches if m.get("obs_ppm") is not None]
-    pred_vals = [float(m["pred_ppm"]) for m in matches if m.get("pred_ppm") is not None]
-    all_vals = obs_vals + pred_vals
+    pred_entries: list[tuple[float, bool]] = []
+    if predicted_groups:
+        matched_gids = {
+            str(m["group_id"])
+            for m in matches
+            if not m.get("unmatched") and m.get("group_id") is not None
+        }
+        matched_shifts = [
+            float(m["pred_ppm"])
+            for m in matches
+            if not m.get("unmatched") and m.get("pred_ppm") is not None
+        ]
+        for grp in predicted_groups:
+            if grp.get("exchanged_in_solvent"):
+                continue
+            shift = grp.get("shift_ppm")
+            if shift is None:
+                continue
+            s_val = float(shift)
+            gid = grp.get("group_id")
+            if gid is not None and matched_gids:
+                is_matched = str(gid) in matched_gids
+            else:
+                is_matched = any(abs(s_val - ms) <= 1e-3 for ms in matched_shifts)
+            pred_entries.append((s_val, is_matched))
+    else:
+        pred_entries = [
+            (float(m["pred_ppm"]), True) for m in matches if m.get("pred_ppm") is not None
+        ]
+
+    all_vals = obs_vals + [v for v, _ in pred_entries]
     if not all_vals:
         return f'<div class="empty-plot">No stick peaks for {_esc(title)}</div>'
 
@@ -119,12 +149,19 @@ def _svg_mirror_sticks(
             f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + 10:.1f}" '
             f'stroke="#006A78" stroke-width="1.6"><title>Exp {v:.2f} ppm</title></line>'
         )
-    for v in pred_vals:
+    for v, is_matched in pred_entries:
         x = sx(v)
-        sticks.append(
-            f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + ph - 10:.1f}" '
-            f'stroke="#AA4619" stroke-width="1.6"><title>Pred {v:.2f} ppm</title></line>'
-        )
+        if is_matched:
+            sticks.append(
+                f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + ph - 10:.1f}" '
+                f'stroke="#AA4619" stroke-width="1.6"><title>Pred {v:.2f} ppm</title></line>'
+            )
+        else:
+            sticks.append(
+                f'<line x1="{x:.1f}" y1="{mid_y:.1f}" x2="{x:.1f}" y2="{mt + ph - 10:.1f}" '
+                f'stroke="#d97706" stroke-dasharray="3 2" stroke-width="1.6">'
+                f"<title>Pred (unmatched) {v:.2f} ppm</title></line>"
+            )
 
     return (
         f'<svg viewBox="0 0 {w:.0f} {h:.0f}" class="plot wide" role="img" '
@@ -291,10 +328,41 @@ def render_nmr_report_html(
             f"<ul>{reasons}</ul></section>"
         )
 
+    def _solvent_token(obj: Any) -> str | None:
+        if isinstance(obj, dict):
+            val = obj.get("canonical_name") or obj.get("raw_name")
+            return str(val).strip().lower() if val else None
+        if isinstance(obj, str) and obj.strip():
+            return obj.strip().lower()
+        return None
+
+    def _obs_13c_sig(match_list: list[dict[str, Any]]) -> list[float]:
+        return sorted(
+            round(float(m["obs_ppm"]), 4) for m in match_list if m.get("obs_ppm") is not None
+        )
+
+    def _obs_1h_sig(
+        match_list: list[dict[str, Any]],
+    ) -> list[tuple[float, str | None, float | None]]:
+        return sorted(
+            (
+                round(float(m["obs_ppm"]), 4),
+                m.get("obs_multiplicity"),
+                round(float(m["obs_integral_h"]), 4)
+                if m.get("obs_integral_h") is not None
+                else None,
+            )
+            for m in match_list
+            if m.get("obs_ppm") is not None
+        )
+
     plots_html = ""
+    comparison_evidence_mismatch = False
     if top is not None:
         m13 = top.get("alignment_13c", {}).get("matches", [])
         m1h = top.get("alignment_1h", {}).get("matches", [])
+        pred_13c = top.get("predicted_13c") or []
+        pred_1h = top.get("predicted_1h") or []
         diag_atoms: set[int] | None = None
         if comparison_record is not None:
             cmp_res = comparison_record.get("result", {})
@@ -310,19 +378,29 @@ def render_nmr_report_html(
                     matched_cmp = c_block
                     break
             if matched_cmp is not None:
-                diag_atoms = set(matched_cmp.get("diagnostic_heavy_atom_indices", []))
-                # Use the matched comparison candidate's own alignment so atom indices
-                # are guaranteed to correspond to the exact same molecular graph.
-                cmp_m13 = (matched_cmp.get("alignment_13c") or {}).get("matches")
-                cmp_m1h = (matched_cmp.get("alignment_1h") or {}).get("matches")
-                if cmp_m13:
-                    m13 = cmp_m13
-                if cmp_m1h:
-                    m1h = cmp_m1h
+                cmp_m13 = (matched_cmp.get("alignment_13c") or {}).get("matches") or []
+                cmp_m1h = (matched_cmp.get("alignment_1h") or {}).get("matches") or []
+                same_engine = cmp_res.get("engine") == result.get("engine")
+                cmp_solv = _solvent_token(cmp_res.get("solvent"))
+                eval_solv = _solvent_token(result.get("solvent"))
+                same_solvent = cmp_solv is not None and cmp_solv == eval_solv
+                same_obs = _obs_13c_sig(cmp_m13) == _obs_13c_sig(m13) and _obs_1h_sig(
+                    cmp_m1h
+                ) == _obs_1h_sig(m1h)
+                if same_engine and same_solvent and same_obs:
+                    diag_atoms = set(matched_cmp.get("diagnostic_heavy_atom_indices", []))
+                    # Evidence and simulation conditions match identically; use the matched
+                    # comparison candidate's alignment so atom indices match diag_atoms.
+                    if cmp_m13:
+                        m13 = cmp_m13
+                    if cmp_m1h:
+                        m1h = cmp_m1h
+                else:
+                    comparison_evidence_mismatch = True
         plots_html = (
             '<section class="plots">'
-            f"{_svg_mirror_sticks(m13, title='Rank #1 13C Mirror Spectrum (zero-offset)')}"
-            f"{_svg_mirror_sticks(m1h, title='Rank #1 1H Mirror Spectrum (zero-offset)')}"
+            f"{_svg_mirror_sticks(m13, title='Rank #1 13C Mirror Spectrum (zero-offset)', predicted_groups=pred_13c)}"
+            f"{_svg_mirror_sticks(m1h, title='Rank #1 1H Mirror Spectrum (zero-offset)', predicted_groups=pred_1h)}"
             '<div class="parity-grid">'
             f"{_svg_diagonal_parity(m13, title='Rank #1 13C Diagonal Parity (+/- 3.0 ppm)', tolerance_ppm=3.0, diagnostic_atoms=diag_atoms, atom_key='atom_indices')}"
             f"{_svg_diagonal_parity(m1h, title='Rank #1 1H Diagonal Parity (+/- 0.25 ppm)', tolerance_ppm=0.25, diagnostic_atoms=diag_atoms, atom_key='parent_atom_indices')}"
@@ -333,8 +411,16 @@ def render_nmr_report_html(
     if comparison_record is not None:
         cmp_res = comparison_record["result"]
         judge = cmp_res.get("six_part_judge", {})
+        mismatch_note = (
+            '<p class="notice"><strong>Note:</strong> Comparison record used different '
+            "experimental peaks or simulation conditions from the primary evaluation; "
+            "the primary evaluation plots above were preserved unchanged.</p>"
+            if comparison_evidence_mismatch
+            else ""
+        )
         cmp_html = (
             "<section><h2>Pairwise rdFMCS Localized Divergence Audit</h2>"
+            f"{mismatch_note}"
             f"<p><strong>Winner:</strong> {_esc(cmp_res.get('winner'))} "
             f"(margin {_esc(cmp_res.get('score_margin'))} pts; "
             f"MCS {_esc(round(float(cmp_res.get('mcs_fraction', 0.0)) * 100, 1))}%, "

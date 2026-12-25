@@ -479,6 +479,8 @@ def compare_isomers_mcs_parity(
 
     mol_a = Chem.RemoveHs(parse_structure_input(structure_a))
     mol_b = Chem.RemoveHs(parse_structure_input(structure_b))
+    Chem.AssignStereochemistry(mol_a, cleanIt=True, force=True)
+    Chem.AssignStereochemistry(mol_b, cleanIt=True, force=True)
     tanimoto = _morgan_tanimoto(mol_a, mol_b)
 
     mcs = rdFMCS.FindMCS(
@@ -492,19 +494,91 @@ def compare_isomers_mcs_parity(
     mcs_smarts = mcs.smartsString if mcs and mcs.numAtoms > 0 else ""
     mcs_pat = Chem.MolFromSmarts(mcs_smarts) if mcs_smarts else None
 
-    def _diagnostic_heavy_atoms(mol: Any) -> tuple[set[int], set[int]]:
+    def _mapped_stereo_divergences(
+        m_a: Any,
+        m_b: Any,
+        pat: Any,
+    ) -> tuple[set[int], set[int], set[int], set[int]]:
+        if pat is None:
+            return set(), set(), set(), set()
+        match_a = m_a.GetSubstructMatch(pat)
+        matches_b = m_b.GetSubstructMatches(pat, uniquify=False)
+        if not match_a or not matches_b:
+            return set(match_a), set(matches_b[0]) if matches_b else set(), set(), set()
+
+        def _atom_stereo_sig(mol: Any, idx: int) -> tuple[str | None, bool]:
+            atom = mol.GetAtomWithIdx(idx)
+            cip = atom.GetProp("_CIPCode") if atom.HasProp("_CIPCode") else None
+            has_tag = atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+            return (cip, has_tag)
+
+        def _bond_stereo_sig(mol: Any, u: int, v: int) -> Any:
+            bond = mol.GetBondBetweenAtoms(u, v)
+            if bond is None or bond.GetBondType() != Chem.BondType.DOUBLE:
+                return None
+            return bond.GetStereo()
+
+        pat_bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in pat.GetBonds()]
+        best_diff_a: set[int] | None = None
+        best_diff_b: set[int] | None = None
+        best_match_b: tuple[int, ...] = matches_b[0]
+        for cand_b in matches_b[:64]:
+            diff_a: set[int] = set()
+            diff_b: set[int] = set()
+            for ia, ib in zip(match_a, cand_b):
+                if _atom_stereo_sig(m_a, ia) != _atom_stereo_sig(m_b, ib):
+                    diff_a.add(ia)
+                    diff_b.add(ib)
+            for u, v in pat_bonds:
+                sa = _bond_stereo_sig(m_a, match_a[u], match_a[v])
+                sb = _bond_stereo_sig(m_b, cand_b[u], cand_b[v])
+                if sa != sb:
+                    diff_a.update((match_a[u], match_a[v]))
+                    diff_b.update((cand_b[u], cand_b[v]))
+            if best_diff_a is None or len(diff_a) < len(best_diff_a):
+                best_diff_a = diff_a
+                best_diff_b = diff_b
+                best_match_b = cand_b
+                if not diff_a:
+                    break
+
+        stereo_a = best_diff_a or set()
+        stereo_b = best_diff_b or set()
+        # Handle symmetric relative-stereo diastereomers (e.g., cis/trans 1,4-disubstituted rings)
+        # where CIP labels are absent on both isomers even though isomeric SMILES differ.
+        if (
+            not stereo_a
+            and len(match_a) == m_a.GetNumHeavyAtoms()
+            and len(best_match_b) == m_b.GetNumHeavyAtoms()
+            and Chem.MolToSmiles(m_a, isomericSmiles=True)
+            != Chem.MolToSmiles(m_b, isomericSmiles=True)
+        ):
+            for mol, target in ((m_a, stereo_a), (m_b, stereo_b)):
+                for atom in mol.GetAtoms():
+                    if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+                        target.add(atom.GetIdx())
+                for bond in mol.GetBonds():
+                    if (
+                        bond.GetBondType() == Chem.BondType.DOUBLE
+                        and bond.GetStereo() != Chem.BondStereo.STEREONONE
+                    ):
+                        target.update((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
+
+        return set(match_a), set(best_match_b), stereo_a, stereo_b
+
+    def _expand_diagnostic_locus(mol: Any, mcs_atoms: set[int], stereo_diff: set[int]) -> set[int]:
         n_heavy = mol.GetNumHeavyAtoms()
-        mcs_atoms = set(mol.GetSubstructMatch(mcs_pat)) if mcs_pat is not None else set()
-        non_mcs = set(range(n_heavy)) - mcs_atoms
-        # Expand by 1-bond neighbor shell around non-MCS atoms (Guardrail #2)
-        diag = set(non_mcs)
-        for idx in non_mcs:
+        core_div = (set(range(n_heavy)) - mcs_atoms) | set(stereo_diff)
+        # Expand by 1-bond neighbor shell around constitutional and stereochemical divergences (Guardrail #2)
+        diag = set(core_div)
+        for idx in core_div:
             for nb in mol.GetAtomWithIdx(idx).GetNeighbors():
                 diag.add(nb.GetIdx())
-        return mcs_atoms, diag
+        return diag
 
-    mcs_a, diag_a = _diagnostic_heavy_atoms(mol_a)
-    mcs_b, diag_b = _diagnostic_heavy_atoms(mol_b)
+    mcs_a, mcs_b, stereo_diff_a, stereo_diff_b = _mapped_stereo_divergences(mol_a, mol_b, mcs_pat)
+    diag_a = _expand_diagnostic_locus(mol_a, mcs_a, stereo_diff_a)
+    diag_b = _expand_diagnostic_locus(mol_b, mcs_b, stereo_diff_b)
     mcs_fraction = round(
         float(len(mcs_a)) / max(1, max(mol_a.GetNumHeavyAtoms(), mol_b.GetNumHeavyAtoms())), 4
     )
@@ -618,6 +692,9 @@ def compare_isomers_mcs_parity(
     return {
         "apply_calibration": False,
         "engine": engine,
+        "solvent": solvent.as_dict()
+        if solvent
+        else {"canonical_name": None, "raw_name": solvent_name},
         "mcs_smarts": mcs_smarts,
         "mcs_fraction": mcs_fraction,
         "morgan_tanimoto": tanimoto,
