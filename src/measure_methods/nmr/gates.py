@@ -608,18 +608,27 @@ def evaluate_25_gates(
 
     # G17: Proton stoichiometry & exchange bound (Guardrail #3: accounts for protic exchange)
     if experimental_1h_peaks:
-        obs_h = sum(float(p.get("integral_h", 0.0) or 0.0) for p in experimental_1h_peaks)
+        provided_integrals = [
+            float(p["integral_h"]) for p in experimental_1h_peaks if p.get("integral_h") is not None
+        ]
+        obs_h = sum(provided_integrals)
         non_labile_h = topicity["n_explicit_h"] - topicity["n_labile_h"]
         total_h = topicity["n_explicit_h"]
-        if obs_h > 0:
-            # Observed integrals should lie within [non_labile - 1, total_h + 1] (allowing exchange)
-            h_ok = (non_labile_h - 1.5) <= obs_h <= (total_h + 1.5)
-            add(
-                "RDKIT_GATE_17",
-                "constitutional",
-                h_ok,
-                f"Observed {obs_h:g}H vs {non_labile_h} non-labile / {total_h} total H",
-            )
+        if provided_integrals and obs_h > 0:
+            all_integrated = len(provided_integrals) == len(experimental_1h_peaks)
+            if all_integrated:
+                # Complete integral list should lie within [non_labile - 1.5, total_h + 1.5]
+                h_ok = (non_labile_h - 1.5) <= obs_h <= (total_h + 1.5)
+                msg = f"Observed {obs_h:g}H vs {non_labile_h} non-labile / {total_h} total H"
+            else:
+                # Partial integrals omit unintegrated resonances; enforce only the upper bound
+                h_ok = obs_h <= (total_h + 1.5)
+                msg = (
+                    f"Partial 1H integrals sum to {obs_h:g}H "
+                    f"({len(provided_integrals)}/{len(experimental_1h_peaks)} peaks integrated) "
+                    f"vs {total_h} total H upper bound"
+                )
+            add("RDKIT_GATE_17", "constitutional", h_ok, msg)
         else:
             add("RDKIT_GATE_17", "constitutional", True, "No 1H integral sum supplied")
     else:
