@@ -305,22 +305,50 @@ def deconvolve_lorentzian_window(
     # Initial baseline & component parameters: [b0, b1, (amp_k, center_k, gamma_k)...]
     b0_init = 0.5 * (ys[0] + ys[-1])
     b1_init = (ys[-1] - ys[0]) / span
-    lb_gamma = max(step * 0.5, 1e-7)
-    ub_gamma = max(0.35 * span, 0.02, lb_gamma * 4.0)
-    default_gamma = max(
-        lb_gamma,
-        min(ub_gamma, max(step * 2.0, min(0.015, span / (8.0 * max(1, k_comp))))),
-    )
 
     init_params: list[float] = [b0_init, b1_init]
     lb: list[float] = [y_min - y_span, -10.0 * y_span / span]
     ub: list[float] = [y_max + y_span, 10.0 * y_span / span]
+    comp_init_gammas: list[float] = []
+    comp_center_steps: list[float] = []
     for c0 in init_centers:
         nearest_i = min(range(n), key=lambda idx: abs(xs[idx] - c0))
-        amp0 = max(0.05 * y_span, ys[nearest_i] - (b0_init + b1_init * (c0 - x_mid)))
-        init_params.extend([amp0, c0, default_gamma])
-        lb.extend([0.0, max(xs[0], c0 - 0.15 * span), lb_gamma])
-        ub.extend([3.0 * y_span, min(xs[-1], c0 + 0.15 * span), ub_gamma])
+        base_at_c0 = b0_init + b1_init * (c0 - x_mid)
+        amp0 = max(0.05 * y_span, ys[nearest_i] - base_at_c0)
+        # Derive linewidth bounds and starting HWHM from local grid sampling near each
+        # seed so nonuniform ppm axes never force linewidths above narrow peaks.
+        dx_neighbors = []
+        if nearest_i > 0:
+            dx_neighbors.append(xs[nearest_i] - xs[nearest_i - 1])
+        if nearest_i + 1 < n:
+            dx_neighbors.append(xs[nearest_i + 1] - xs[nearest_i])
+        local_step = min(dx_neighbors) if dx_neighbors else step
+        if local_step <= 0.0:
+            local_step = step
+        comp_lb_gamma = max(local_step * 0.5, 1e-7)
+        comp_ub_gamma = max(0.35 * span, 0.02, comp_lb_gamma * 4.0)
+        half_level = base_at_c0 + 0.5 * amp0
+        left_hw = None
+        for idx_l in range(nearest_i - 1, -1, -1):
+            if ys[idx_l] <= half_level:
+                left_hw = abs(xs[nearest_i] - xs[idx_l])
+                break
+        right_hw = None
+        for idx_r in range(nearest_i + 1, n):
+            if ys[idx_r] <= half_level:
+                right_hw = abs(xs[idx_r] - xs[nearest_i])
+                break
+        hw_estimates = [v for v in (left_hw, right_hw) if v is not None and v > 0.0]
+        if hw_estimates:
+            est_gamma = sum(hw_estimates) / len(hw_estimates)
+        else:
+            est_gamma = max(local_step * 2.0, min(0.015, span / (8.0 * max(1, k_comp))))
+        comp_gamma = max(comp_lb_gamma, min(comp_ub_gamma, est_gamma))
+        comp_init_gammas.append(comp_gamma)
+        comp_center_steps.append(max(local_step, min(0.01 * span, 0.25 * comp_gamma)))
+        init_params.extend([amp0, c0, comp_gamma])
+        lb.extend([0.0, max(xs[0], c0 - 0.15 * span), comp_lb_gamma])
+        ub.extend([3.0 * y_span, min(xs[-1], c0 + 0.15 * span), comp_ub_gamma])
     # Strictly clamp every initial parameter inside [lb, ub] so SciPy TRF never rejects x0
     init_params = [max(lo_v, min(hi_v, p0)) for p0, lo_v, hi_v in zip(init_params, lb, ub)]
 
@@ -394,7 +422,11 @@ def deconvolve_lorentzian_window(
         steps = [
             0.05 * y_span,
             0.05 * y_span / span,
-        ] + [v for _ in range(k_comp) for v in (0.1 * y_span, 0.01 * span, 0.25 * default_gamma)]
+        ] + [
+            v
+            for c_step, c_gam in zip(comp_center_steps, comp_init_gammas)
+            for v in (0.1 * y_span, c_step, 0.25 * c_gam)
+        ]
         for _ in range(18):
             improved = False
             for j in range(len(best_p)):
