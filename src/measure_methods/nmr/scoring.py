@@ -8,7 +8,11 @@ from typing import Any
 from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .solvents import resolve_solvent
-from .spectra_1d import detect_unexplained_resonances
+from .spectra_1d import (
+    detect_unexplained_resonances,
+    filter_1h_peaks_by_exclusions,
+    filter_13c_peaks_by_exclusions,
+)
 from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
@@ -208,10 +212,10 @@ def align_1h_hungarian(
         }
 
     obs = sorted(observed_1h, key=lambda p: -float(p["shift_ppm"]))
-    # Active (non-exchanged) predicted groups
+    # Active (non-exchanged) predicted groups: if every proton is exchanged in the
+    # declared solvent (e.g., oxalic acid in D2O), keep active_preds empty so any
+    # supplied 1H observations remain unmatched rather than undoing solvent exchange.
     active_preds = [g for g in predicted_1h if not g.get("exchanged_in_solvent", False)]
-    if not active_preds:
-        active_preds = list(predicted_1h)
 
     n_obs = len(obs)
     # Never split equivalence groups when len(obs) <= len(active_preds); when
@@ -921,9 +925,15 @@ def verify_candidate_pool(
 ) -> dict[str, Any]:
     """Deterministically verify and rank a candidate pool with permutation invariance (V-14)."""
     solvent, solvent_warnings = resolve_solvent(solvent_name)
+    eff_1h_peaks, n_excluded_1h = filter_1h_peaks_by_exclusions(
+        experimental_1h_peaks, excluded_1h_intervals or ()
+    )
+    eff_13c_peaks, n_excluded_13c = filter_13c_peaks_by_exclusions(
+        experimental_13c_peaks, excluded_13c_intervals or ()
+    )
     stoich = summarize_stoichiometry(
         formula,
-        has_13c_peaks=bool(experimental_13c_peaks),
+        has_13c_peaks=bool(eff_13c_peaks),
         allow_implicit_salt_split=allow_implicit_salt_split,
     )
 
@@ -940,8 +950,8 @@ def verify_candidate_pool(
             raw_struct,
             stoichiometry=stoich,
             solvent=solvent,
-            experimental_1h_peaks=experimental_1h_peaks,
-            experimental_13c_peaks=experimental_13c_peaks,
+            experimental_1h_peaks=eff_1h_peaks,
+            experimental_13c_peaks=eff_13c_peaks,
             require_complete_stereo=require_complete_stereo,
             input_format=fmt,
         )
@@ -969,8 +979,8 @@ def verify_candidate_pool(
             neural_provenance = _merge_neural_metadata(
                 neural_provenance, sim.get("neural_metadata")
             )
-            a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
-            a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
+            a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
             score = _candidate_score(
                 gate_eval,
                 a1h,
@@ -985,18 +995,18 @@ def verify_candidate_pool(
                 "rmse_ppm": None,
                 "max_abs_error_ppm": None,
                 "mean_multiplicity_score": None,
-                "n_observed": len(experimental_1h_peaks),
+                "n_observed": len(eff_1h_peaks),
                 "n_matched": 0,
-                "n_unmatched_obs": len(experimental_1h_peaks),
+                "n_unmatched_obs": len(eff_1h_peaks),
                 "matches": [],
             }
             a13c = {
                 "mae_ppm": None,
                 "rmse_ppm": None,
                 "max_abs_error_ppm": None,
-                "n_observed": len(experimental_13c_peaks),
+                "n_observed": len(eff_13c_peaks),
                 "n_matched": 0,
-                "n_unmatched_obs": len(experimental_13c_peaks),
+                "n_unmatched_obs": len(eff_13c_peaks),
                 "matches": [],
             }
             score = 0.0
@@ -1016,7 +1026,7 @@ def verify_candidate_pool(
             a13c,
             excluded_1h_intervals=excluded_1h_intervals or (),
             excluded_13c_intervals=excluded_13c_intervals or (),
-            observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
+            observed_13c_peaks=eff_13c_peaks if gate16_failed else (),
             candidate_total_carbons=cand_total_c,
             allowed_extra_13c_lines=het_13c_allowance,
         )
@@ -1072,7 +1082,7 @@ def verify_candidate_pool(
         row["rank"] = rank
         row["posterior_probability"] = prob
 
-    has_spectral_evidence = bool(experimental_1h_peaks) or bool(experimental_13c_peaks)
+    has_spectral_evidence = bool(eff_1h_peaks) or bool(eff_13c_peaks)
     n_eligible = sum(
         1
         for r in evaluated
@@ -1118,6 +1128,14 @@ def verify_candidate_pool(
         }
     )
     pool_warnings = list(solvent_warnings) + list(stoich.warnings)
+    if n_excluded_1h > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_1h} 1H peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
+    if n_excluded_13c > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_13c} 13C peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
     if top_unexplained.get("warning"):
         pool_warnings.append(str(top_unexplained["warning"]))
     if top_unexplained.get("mixture_or_impurity_warning"):

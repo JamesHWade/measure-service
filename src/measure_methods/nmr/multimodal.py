@@ -22,7 +22,11 @@ from .scoring import (
     compute_open_world_confidence,
 )
 from .solvents import resolve_solvent
-from .spectra_1d import detect_unexplained_resonances
+from .spectra_1d import (
+    detect_unexplained_resonances,
+    filter_1h_peaks_by_exclusions,
+    filter_13c_peaks_by_exclusions,
+)
 from .stoichiometry import parse_formula, summarize_stoichiometry
 
 # Exact IUPAC monoisotopic atomic masses (Da) for common organic / main-group elements
@@ -697,9 +701,18 @@ def verify_multimodal_candidate_pool(
     from rdkit.Chem import Descriptors
 
     solvent, solvent_warnings = resolve_solvent(solvent_name)
-    has_13c = bool(experimental_13c_peaks)
-    has_1h = bool(experimental_1h_peaks)
     has_2d_input = bool(measured_2d_planes)
+    if not (bool(experimental_1h_peaks) or bool(experimental_13c_peaks) or has_2d_input):
+        raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
+
+    eff_1h_peaks, n_excluded_1h = filter_1h_peaks_by_exclusions(
+        experimental_1h_peaks, excluded_1h_intervals
+    )
+    eff_13c_peaks, n_excluded_13c = filter_13c_peaks_by_exclusions(
+        experimental_13c_peaks, excluded_13c_intervals
+    )
+    has_13c = bool(eff_13c_peaks)
+    has_1h = bool(eff_1h_peaks)
     has_usable_2d = any(
         str(pl.get("status", "acquired")).lower() == "acquired"
         and any(not pk.get("flag_t1_noise", False) for pk in pl.get("cross_peaks", []))
@@ -712,9 +725,6 @@ def verify_multimodal_candidate_pool(
     has_ir = (
         ir_evidence is not None and str(ir_evidence.get("status", "acquired")).lower() == "acquired"
     )
-
-    if not (has_1h or has_13c or has_2d_input):
-        raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
 
     stoich = (
         summarize_stoichiometry(
@@ -742,8 +752,8 @@ def verify_multimodal_candidate_pool(
             raw_struct,
             stoichiometry=stoich,
             solvent=solvent,
-            experimental_1h_peaks=experimental_1h_peaks,
-            experimental_13c_peaks=experimental_13c_peaks,
+            experimental_1h_peaks=eff_1h_peaks,
+            experimental_13c_peaks=eff_13c_peaks,
             require_complete_stereo=require_complete_stereo,
             input_format=fmt,
         )
@@ -782,8 +792,8 @@ def verify_multimodal_candidate_pool(
             neural_provenance = _merge_neural_metadata(
                 neural_provenance, sim.get("neural_metadata")
             )
-            a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
-            a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
+            a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
             het_13c_allowance = 4 * (int(counts.get("F", 0)) + int(counts.get("P", 0)))
             unexplained = detect_unexplained_resonances(
                 a1h,
@@ -848,8 +858,8 @@ def verify_multimodal_candidate_pool(
                     )
         else:
             sim = None
-            a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
-            a13c = {"mae_ppm": None, "n_observed": len(experimental_13c_peaks), "matches": []}
+            a1h = {"mae_ppm": None, "n_observed": len(eff_1h_peaks), "matches": []}
+            a13c = {"mae_ppm": None, "n_observed": len(eff_13c_peaks), "matches": []}
             gate16_failed = any(
                 g["gate_id"] == "RDKIT_GATE_16" and not g["passed"] for g in gate_eval["gates"]
             )
@@ -876,7 +886,7 @@ def verify_multimodal_candidate_pool(
                 a13c,
                 excluded_1h_intervals=excluded_1h_intervals,
                 excluded_13c_intervals=excluded_13c_intervals,
-                observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
+                observed_13c_peaks=eff_13c_peaks if gate16_failed else (),
                 candidate_total_carbons=cand_total_c,
                 allowed_extra_13c_lines=het_13c_allowance,
             )
@@ -988,6 +998,14 @@ def verify_multimodal_candidate_pool(
         }
     )
     pool_warnings = list(solvent_warnings) + (list(stoich.warnings) if stoich else [])
+    if n_excluded_1h > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_1h} 1H peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
+    if n_excluded_13c > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_13c} 13C peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
     if top_unexplained.get("warning"):
         pool_warnings.append(str(top_unexplained["warning"]))
     if top_unexplained.get("mixture_or_impurity_warning"):

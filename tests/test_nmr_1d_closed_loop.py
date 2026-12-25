@@ -647,3 +647,116 @@ def test_heteronuclear_19f_13c_splitting_does_not_trigger_false_mixture_abstenti
     )
     assert res_excess["abstain"] is True
     assert res_excess["mixture_or_impurity_warning"] is True
+
+
+@pytest.mark.nmr_backend
+def test_resolved_1h_multiplets_group_and_solvent_exclusions_filter_before_gates(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+
+    # 1. Synthetic 300 MHz ethanol 1H trace with resolved 7 Hz quartet (3.70 ppm, 1:3:3:1)
+    #    and 7 Hz triplet (1.24 ppm, 1:2:1) — 7 raw lines total, exceeding ethanol's 6 H slots
+    #    if left ungrouped. Auto-extraction must collapse them to 2 multiplets (q, t; J=7 Hz)
+    #    so linked verification passes cleanly without spurious mixture abstention.
+    freq_mhz = 300.0
+    j_ppm = 7.0 / freq_mhz
+    ppm = [round(4.5 - i * 0.001, 4) for i in range(4001)]
+    gam = 0.0025
+    lines = [
+        (3.70 - 1.5 * j_ppm, 1.0),
+        (3.70 - 0.5 * j_ppm, 3.0),
+        (3.70 + 0.5 * j_ppm, 3.0),
+        (3.70 + 1.5 * j_ppm, 1.0),
+        (1.24 - 1.0 * j_ppm, 1.5),
+        (1.24, 3.0),
+        (1.24 + 1.0 * j_ppm, 1.5),
+    ]
+    ys = [sum(amp * (gam**2) / ((x - cen) ** 2 + gam**2) for cen, amp in lines) for x in ppm]
+
+    reg_1h = nmr_sessions.register_1d_nmr_spectrum(
+        "alice",
+        nmr_sessions.NMRRegister1DSpectrumRequest(
+            title="300 MHz Ethanol 1H resolved multiplets",
+            nucleus="1H",
+            solvent="CDCl3",
+            frequency_mhz=freq_mhz,
+            ppm=ppm,
+            intensity=ys,
+        ),
+    )
+    init_peaks = reg_1h["initial_revision"]["peaks"]
+    assert len(init_peaks) == 2
+    assert init_peaks[0]["shift_ppm"] == pytest.approx(3.70, abs=0.005)
+    assert init_peaks[0]["multiplicity"] == "q"
+    assert init_peaks[0]["j_hz"][0] == pytest.approx(7.0, abs=0.5)
+    assert init_peaks[1]["shift_ppm"] == pytest.approx(1.24, abs=0.005)
+    assert init_peaks[1]["multiplicity"] == "t"
+    assert init_peaks[1]["j_hz"][0] == pytest.approx(7.0, abs=0.5)
+
+    # 2. Linked 13C spectrum whose caller-supplied peak list includes the 77.0 ppm CDCl3
+    #    solvent peak inside a declared excluded interval [76.5, 77.5] must pass Gate 16
+    #    and align cleanly on the 2 effective analyte carbons [58.3, 18.4] while retaining
+    #    the original 3-peak revision digest in provenance.
+    ppm_c = [round(100.0 - i * 0.5, 2) for i in range(201)]
+    ys_c = [0.0 for _ in ppm_c]
+    reg_13c = nmr_sessions.register_1d_nmr_spectrum(
+        "alice",
+        nmr_sessions.NMRRegister1DSpectrumRequest(
+            title="Ethanol 13C with CDCl3 excluded peak",
+            nucleus="13C",
+            solvent="CDCl3",
+            frequency_mhz=75.47,
+            ppm=ppm_c,
+            intensity=ys_c,
+            excluded_intervals=[
+                nmr_sessions.NMRExcludedInterval(lo_ppm=76.5, hi_ppm=77.5, label="CDCl3_triplet")
+            ],
+            initial_13c_peaks=[77.0, 58.3, 18.4],
+        ),
+    )
+    ev_1h_only = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            formula="C2H6O",
+            solvent="CDCl3",
+            spectrum_1h_id=reg_1h["spectrum_id"],
+            candidates=[
+                nmr_sessions.NMRCandidateInput(label="ethanol", structure="CCO"),
+                nmr_sessions.NMRCandidateInput(label="dme", structure="COC"),
+            ],
+        ),
+    )
+    assert ev_1h_only["result"]["leaderboard"][0]["label"] == "ethanol"
+    assert ev_1h_only["result"]["leaderboard"][0]["alignment_1h"]["n_unmatched_obs"] == 0
+    assert ev_1h_only["result"]["mixture_or_impurity_warning"] is False
+    assert ev_1h_only["result"]["abstain"] is False
+
+    ev = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            formula="C2H6O",
+            solvent="CDCl3",
+            spectrum_1h_id=reg_1h["spectrum_id"],
+            spectrum_13c_id=reg_13c["spectrum_id"],
+            candidates=[
+                nmr_sessions.NMRCandidateInput(label="ethanol", structure="CCO"),
+                nmr_sessions.NMRCandidateInput(label="dme", structure="COC"),
+            ],
+        ),
+    )
+    top = ev["result"]["leaderboard"][0]
+    assert top["label"] == "ethanol"
+    assert top["passed_constitutional"] is True
+    assert top["alignment_1h"]["n_unmatched_obs"] == 0
+    assert top["alignment_13c"]["n_observed"] == 2
+    assert top["alignment_13c"]["n_unmatched_obs"] == 0
+    assert ev["result"]["mixture_or_impurity_warning"] is False
+    assert not any("mixture or impurity" in r for r in ev["result"]["abstention_reasons"])
+    assert (
+        ev["provenance"]["linked_spectra"]["13C"]["peaks_sha256"]
+        == reg_13c["initial_revision"]["peaks_sha256"]
+    )
