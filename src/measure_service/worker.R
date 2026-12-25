@@ -59,6 +59,11 @@ package_code_fingerprints <- function() {
   )
 }
 
+sec_window_supported <- function() {
+  requireNamespace("measure.sec", quietly = TRUE) &&
+    "scope" %in% names(formals(measure.sec::step_sec_integration_window))
+}
+
 as_num <- function(x) as.numeric(unlist(x, use.names = FALSE))
 
 # Native acquisition inputs are passed as exact UTF-8 members rather than
@@ -927,6 +932,7 @@ analyze <- function(input) {
           c("mw_col", "mw_scale", "integration_range") %in%
             names(formals(measure.sec::step_sec_mw_distribution))
         ),
+      sec_automatic_window = sec_window_supported(),
       native_acquisition_support = requireNamespace(
         "measure",
         quietly = TRUE
@@ -1258,10 +1264,7 @@ analyze <- function(input) {
     # older measure.sec has no noise-aware detector, so it uses the whole trace.
     window_source <- if (!is.null(limits)) {
       "declared"
-    } else if (
-      "scope" %in%
-        names(formals(measure.sec::step_sec_integration_window))
-    ) {
+    } else if (sec_window_supported()) {
       rec <- measure.sec::step_sec_integration_window(rec, measures = "signal")
       "automatic"
     } else {
