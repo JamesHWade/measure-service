@@ -99,7 +99,6 @@ def test_traces_are_selected_and_compared_before_r_starts():
         {"method": "als"},
         {"method": "airpls"},
         {"method": "arpls"},
-        {"method": "iarpls"},
         {"method": "snip", "iterations": 100},
         {"method": "polynomial", "degree": 1},
     ],
@@ -151,13 +150,17 @@ def test_msc_removes_offset_and_gain_between_samples(r_worker):
 
 @pytest.mark.r_backend
 def test_recorded_r_code_reproduces_the_result(r_worker, tmp_path):
+    support = server.run_worker({"operation": "capabilities"})
+    smooth = {"window": 9}
+    if not support["savitzky_golay_support"]:
+        smooth["method"] = "moving_average"
     raw = [_peak(t) + 0.4 + 0.03 * t + (0.8 if index == 100 else 0) for index, t in enumerate(AXIS)]
     dataset, source, summary = _apply(
         [_trace("a", raw)],
         _recipe(
             {"kind": "despike"},
             {"kind": "baseline", "method": "arpls", "stiffness": 1e6},
-            {"kind": "smooth", "window": 9},
+            {"kind": "smooth", **smooth},
             {"kind": "normalize", "method": "max"},
         ),
     )

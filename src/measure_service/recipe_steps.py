@@ -69,12 +69,11 @@ class Baseline(StrictModel):
     """Subtract a baseline.
 
     `ends` joins the averaged first and last parts of the trace and suits SEC.
-    `als`, `airpls`, `arpls` and `iarpls` fit a smooth curve whose stiffness is
-    `stiffness`. `snip` clips peaks over `iterations`. `polynomial` uses `degree`.
+    `als`, `airpls` and `arpls` fit a smooth curve whose stiffness is `stiffness`. `snip` clips peaks over `iterations`. `polynomial` uses `degree`.
     """
 
     kind: Literal["baseline"]
-    method: Literal["ends", "als", "airpls", "arpls", "iarpls", "snip", "polynomial"]
+    method: Literal["ends", "als", "airpls", "arpls", "snip", "polynomial"]
     stiffness: float | None = Field(default=None, gt=0, le=1e12)
     asymmetry: float | None = Field(default=None, gt=0, lt=1)
     iterations: int | None = Field(default=None, ge=1, le=1000)
@@ -88,7 +87,6 @@ class Baseline(StrictModel):
             "als": {"stiffness", "asymmetry"},
             "airpls": {"stiffness"},
             "arpls": {"stiffness"},
-            "iarpls": {"stiffness"},
             "snip": {"iterations"},
             "polynomial": {"degree"},
         }[self.method]
@@ -103,7 +101,10 @@ class Baseline(StrictModel):
 
 
 class Smooth(StrictModel):
-    """Smooth with a Savitzky-Golay filter, moving average or median. The window is odd."""
+    """Smooth with a Savitzky-Golay filter, moving average or median. The window is odd.
+
+    Savitzky-Golay needs the R package prospectr.
+    """
 
     kind: Literal["smooth"]
     method: Literal["savitzky_golay", "moving_average", "median"] = "savitzky_golay"

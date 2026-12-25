@@ -15,8 +15,8 @@ with any analysis tool.
 | --- | --- |
 | `trim`, `resample` | Keep an axis range; interpolate onto an even grid |
 | `despike` | Replace isolated spikes |
-| `baseline` | Subtract `ends`, `als`, `airpls`, `arpls`, `iarpls`, `snip` or `polynomial` |
-| `smooth` | Savitzky–Golay, moving average or median |
+| `baseline` | Subtract `ends`, `als`, `airpls`, `arpls`, `snip` or `polynomial` |
+| `smooth` | Savitzky–Golay (needs the R package prospectr), moving average or median |
 | `derivative` | First or second derivative by the axis |
 | `normalize` | `area`, `sum`, `max`, `vector`, `snv` or `msc` |
 
