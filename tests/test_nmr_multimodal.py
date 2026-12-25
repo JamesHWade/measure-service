@@ -950,6 +950,41 @@ def test_vibrational_scorer_requires_explicit_absence_for_omitted_bands():
     assert res_complete["score_delta"] <= -18.0
     assert res_complete["consistent"] is False
 
+    # Partial scan window (1700-1800 cm^-1 overlaps carbonyl_co 1640-1830 cm^-1):
+    # 1. Observed band at 1720 cm^-1 inside the overlap gives +3 support to carbonyl candidate
+    #    and -16 contradiction to carbonyl-free candidate (ethanol).
+    partial_ir_with_band = {
+        "status": "acquired",
+        "modality": "ftir",
+        "range_min_cm1": 1700.0,
+        "range_max_cm1": 1800.0,
+        "bands": [{"wavenumber_cm1": 1720.0, "intensity": "strong"}],
+    }
+    res_partial_pos = score_vibrational_constraints(mol, partial_ir_with_band)
+    assert res_partial_pos["score_delta"] == pytest.approx(3.0)
+    assert res_partial_pos["consistent"] is True
+
+    mol_no_co = Chem.MolFromSmiles("CCO")
+    res_partial_neg = score_vibrational_constraints(mol_no_co, partial_ir_with_band)
+    assert res_partial_neg["score_delta"] == pytest.approx(-16.0)
+    assert res_partial_neg["consistent"] is False
+
+    # 2. Even with complete_band_list=True, an empty partial scan (1700-1800 cm^-1) must NOT
+    #    infer absence of carbonyl_co because 1640-1700 cm^-1 (e.g. amide C=O) was not scanned.
+    res_partial_empty = score_vibrational_constraints(
+        mol,
+        {
+            "status": "acquired",
+            "modality": "ftir",
+            "range_min_cm1": 1700.0,
+            "range_max_cm1": 1800.0,
+            "bands": [],
+            "complete_band_list": True,
+        },
+    )
+    assert res_partial_empty["score_delta"] == pytest.approx(0.0)
+    assert res_partial_empty["consistent"] is True
+
 
 @pytest.mark.nmr_backend
 def test_selenium_isotope_ratio_and_skipped_charge_coeluting_impurity_warning():

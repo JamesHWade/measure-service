@@ -357,18 +357,29 @@ def score_vibrational_constraints(
 
     for rule in IR_BAND_RULES:
         lo_cm, hi_cm = rule["range_cm1"]
-        # Skip bands outside the acquired spectrometer scan window!
-        if lo_cm < spectral_min or hi_cm > spectral_max:
+        overlap_lo = max(lo_cm, spectral_min)
+        overlap_hi = min(hi_cm, spectral_max)
+        window_has_overlap = overlap_lo <= overlap_hi
+        window_fully_covered = lo_cm >= spectral_min and hi_cm <= spectral_max
+
+        # Skip rules that do not overlap the acquired spectrometer scan window at all.
+        if not window_has_overlap:
             continue
         pat = Chem.MolFromSmarts(rule["smarts"])
         has_group = bool(pat is not None and mol.HasSubstructMatch(pat))
-        matched_bands = [w for w in band_wavenumbers if lo_cm <= w <= hi_cm]
+        # Retain explicitly observed bands within the acquired overlap even when the scan
+        # only partially covers the diagnostic interval.
+        matched_bands = [w for w in band_wavenumbers if overlap_lo <= w <= overlap_hi]
         observed_present = len(matched_bands) > 0
-        # Never convert omitted bands from a partial or empty band list into confirmed
-        # negative evidence unless the caller explicitly declared confirmed_absent_groups
-        # or supplied a validated complete_band_list.
+        # Never convert omitted bands from a partial band list (or a partial scan window)
+        # into confirmed negative evidence unless the caller explicitly declared
+        # confirmed_absent_groups or supplied a validated complete_band_list covering the
+        # entire diagnostic window.
         confirmed_absent = rule["group_id"] in explicit_absent or (
-            complete_band_list and not observed_present and rule["strong_expected"]
+            complete_band_list
+            and window_fully_covered
+            and not observed_present
+            and rule["strong_expected"]
         )
 
         if has_group and observed_present:
