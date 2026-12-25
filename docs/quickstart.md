@@ -32,15 +32,22 @@ module works from any working directory after installation.
       "command": "/absolute/path/to/.venv/bin/python",
       "args": ["-m", "measure_service"],
       "env": {
-        "MEASURE_MCP_DATA_DIR": "/absolute/path/to/private-measure-data"
+        "MEASURE_MCP_DATA_DIR": "/absolute/path/to/private-measure-data",
+        "MEASURE_MCP_TOOL_GROUPS": "core"
       }
     }
   }
 }
 ```
 
-Call `measurement_registry_capabilities`, then follow the
-[registry example](../examples/registry.py). A stdio client owns the server
+`core` keeps the tool list short. The [tool catalog](tool-catalog.md) lists the
+other groups, such as batches, experiments and NMR.
+
+Call `measurement_registry_capabilities` to check the connection. To record
+experiments from the client, as the [registry example](../examples/registry.py)
+does, add the `experiments` group:
+`"[\"discovery\",\"traces\",\"sec\",\"evidence\",\"experiments\"]"`. The example
+script itself starts its own server with every tool. A stdio client owns the server
 process. Starting `measure-service` in a terminal waits for MCP messages;
 it does not open a web interface.
 

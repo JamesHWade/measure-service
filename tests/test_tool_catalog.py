@@ -90,6 +90,8 @@ def test_tool_groups_parse_bounded_known_selection_and_fail_without_values():
     assert parse_selection(None) == frozenset(TOOL_GROUPS)
     assert parse_selection("[]") == frozenset()
     assert parse_selection('["traces", "sec"]') == {"traces", "sec"}
+    assert parse_selection("core") == {"discovery", "traces", "sec", "evidence"}
+    assert parse_selection("all") == frozenset(TOOL_GROUPS)
     assert enabled("measurement_analyze_sec", {"sec"})
     assert not enabled("measurement_analyze_sec", {"traces"})
 
@@ -106,6 +108,16 @@ def test_tool_groups_parse_bounded_known_selection_and_fail_without_values():
 
     with pytest.raises(KeyError, match="not present"):
         enabled("measurement_not_registered", set())
+
+
+def test_catalog_names_the_groups_that_are_turned_off(monkeypatch):
+    from measure_service.server import mcp
+
+    monkeypatch.setattr(mcp, "_selected_groups", parse_selection("core"))
+    catalog = mcp.catalog_configuration()
+    assert set(catalog["groups"]) | set(catalog["disabled_groups"]) == set(TOOL_GROUPS)
+    assert "nmr" in catalog["disabled_groups"]
+    assert "measurement_analyze_sec" in {t.name for t in asyncio.run(mcp.list_tools())}
 
 
 def test_configured_selection_is_read_once_by_server_startup_caller(monkeypatch):
