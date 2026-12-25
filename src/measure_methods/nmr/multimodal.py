@@ -825,13 +825,23 @@ def verify_multimodal_candidate_pool(
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
             a13c = {"mae_ppm": None, "n_observed": len(experimental_13c_peaks), "matches": []}
-            unexplained = {
-                "mixture_or_impurity_warning": False,
-                "has_unexplained_resonances": False,
-                "n_flagged": 0,
-                "warning": None,
-                "flagged_resonances": [],
-            }
+            gate16_failed = any(
+                g["gate_id"] == "RDKIT_GATE_16" and not g["passed"] for g in gate_eval["gates"]
+            )
+            topicity_info = gate_eval.get("topicity") or {}
+            cand_total_c = (
+                sum(int(g.get("n_carbons", 1)) for g in topicity_info.get("c_groups", []))
+                if gate16_failed and topicity_info
+                else None
+            )
+            unexplained = detect_unexplained_resonances(
+                a1h,
+                a13c,
+                excluded_1h_intervals=excluded_1h_intervals,
+                excluded_13c_intervals=excluded_13c_intervals,
+                observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
+                candidate_total_carbons=cand_total_c,
+            )
             base_1d_score = 0.0
             res_2d = {
                 "applied": False,

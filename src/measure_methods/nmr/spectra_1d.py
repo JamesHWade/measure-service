@@ -646,6 +646,8 @@ def detect_unexplained_resonances(
     excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     h1_residual_threshold_ppm: float = 0.80,
     c13_residual_threshold_ppm: float = 12.0,
+    observed_13c_peaks: list[float] | tuple[float, ...] = (),
+    candidate_total_carbons: int | None = None,
 ) -> dict[str, Any]:
     """Surface unexplained extra resonances as explicit mixture/impurity ambiguity warnings."""
     excl_1h = _normalize_excluded_intervals(excluded_1h_intervals)
@@ -674,7 +676,8 @@ def detect_unexplained_resonances(
                 }
             )
 
-    for m in alignment_13c.get("matches", []):
+    c13_matches = alignment_13c.get("matches", [])
+    for m in c13_matches:
         obs = m.get("obs_ppm")
         if obs is None or _in_any_interval(float(obs), excl_13c):
             continue
@@ -692,6 +695,31 @@ def detect_unexplained_resonances(
                         "Unmatched extra 13C resonance outside candidate carbon stoichiometry"
                         if unmatched
                         else f"Large unexplained 13C residual ({err:.2f} ppm >= {c13_residual_threshold_ppm:.1f} ppm)"
+                    ),
+                }
+            )
+
+    # When RDKIT_GATE_16 rejects a candidate before alignment because observed 13C peaks
+    # exceed the candidate's carbon count, preserve the count-derived mixture diagnostic.
+    if not c13_matches and observed_13c_peaks and candidate_total_carbons is not None:
+        active_13c = [
+            float(v) for v in observed_13c_peaks if not _in_any_interval(float(v), excl_13c)
+        ]
+        if len(active_13c) > int(candidate_total_carbons):
+            n_excess = len(active_13c) - int(candidate_total_carbons)
+            flagged.append(
+                {
+                    "nucleus": "13C",
+                    "obs_ppm": None,
+                    "pred_ppm": None,
+                    "abs_error_ppm": None,
+                    "unmatched": True,
+                    "n_observed_13c": len(active_13c),
+                    "candidate_total_carbons": int(candidate_total_carbons),
+                    "n_excess": n_excess,
+                    "reason": (
+                        f"Observed {len(active_13c)} non-excluded 13C resonance(s) exceed "
+                        f"candidate carbon count ({int(candidate_total_carbons)}) by {n_excess}"
                     ),
                 }
             )
