@@ -107,6 +107,7 @@ from .result_table_parser import preview_result_table
 from .retention import RetentionModelSpec
 from .storage import canonical, connect, db_path, now, registry_connection, sha256
 from .tool_server import ServiceMCP
+from .warm_worker import standby
 
 ROOT = Path(__file__).resolve().parent
 MAX_PAYLOAD_BYTES = 4_000_000
@@ -2141,6 +2142,7 @@ app = wrap_http(
 
 def main() -> None:
     """Run the local MCP server over stdio."""
+    standby.enable()
     mcp.run(transport="stdio")
 
 

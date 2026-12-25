@@ -3,10 +3,36 @@
 # from the service, which has already confined them to operator-approved folders.
 suppressPackageStartupMessages(library(jsonlite))
 
-input <- fromJSON(
-  paste(readLines(file("stdin"), warn = FALSE), collapse = "\n"),
-  simplifyVector = FALSE
-)
+# Load the backends before waiting for a request, so that a process started ahead
+# of time answers at once. Packages may print; only JSON belongs on stdout.
+sink(stderr())
+for (name in c("Matrix", "recipes", "measure", "measure.sec")) {
+  requireNamespace(name, quietly = TRUE)
+}
+sink()
+
+# Size and time of the installed code of every loaded package.
+loaded_code_state <- function(packages) {
+  files <- file.path(
+    vapply(packages, getNamespaceInfo, character(1), which = "path"),
+    "Meta",
+    "package.rds"
+  )
+  file.info(files, extra_cols = FALSE)[c("size", "mtime")]
+}
+preloaded <- setdiff(loadedNamespaces(), "base")
+preloaded_state <- loaded_code_state(preloaded)
+
+request <- readLines(file("stdin"), warn = FALSE)
+if (length(request) == 0L) {
+  # The service stopped without sending a request.
+  quit(save = "no", status = 0L)
+}
+if (!identical(loaded_code_state(preloaded), preloaded_state)) {
+  # Results would come from code that is no longer the installed code.
+  quit(save = "no", status = 75L)
+}
+input <- fromJSON(paste(request, collapse = "\n"), simplifyVector = FALSE)
 warning_state <- new.env(parent = emptyenv())
 warning_state$seen <- character()
 

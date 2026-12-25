@@ -17,10 +17,14 @@ from typing import Any, Callable
 from .analysis_models import ChromatogramMethod, Trace
 from .analysis_pages import bound_backend_warnings
 from .storage import canonical, now, sha256
+from .warm_worker import standby
 
 ROOT = Path(__file__).resolve().parent
 PROCESSING_PROFILE = "measure-chromatogram/1"
 MAX_R_WORKERS = 2
+WORKER_TIMEOUT_SECONDS = 90
+# Set by worker.R when a loaded package changed on disk before the request came.
+STALE_EXIT_STATUS = 75
 _R_WORKER_SLOTS = threading.BoundedSemaphore(MAX_R_WORKERS)
 
 
@@ -106,27 +110,45 @@ def _worker_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name != "R_HOME"}
 
 
+def _run_cold(
+    command: str, source: bytes, environment: dict[str, str], request: str
+) -> subprocess.CompletedProcess[str]:
+    # R must open exactly the bytes identified by the retained digest,
+    # even if an installed worker is upgraded and restored during the call.
+    with tempfile.TemporaryDirectory(prefix="measure-r-worker-") as directory:
+        snapshot = Path(directory) / "worker.R"
+        snapshot.write_bytes(source)
+        snapshot.chmod(0o400)
+        return subprocess.run(
+            [command, "--vanilla", "--slave", "-f", str(snapshot)],
+            env=environment,
+            input=request,
+            text=True,
+            capture_output=True,
+            timeout=WORKER_TIMEOUT_SECONDS,
+            check=False,
+        )
+
+
 def _execute_worker(payload: dict, *, worker_path: Path | None = None) -> dict[str, Any]:
     command = os.environ.get("MEASURE_MCP_R", "R")
     path = ROOT / "worker.R" if worker_path is None else worker_path
     worker_bytes = path.read_bytes()
     worker_digest = hashlib.sha256(worker_bytes).hexdigest()
+    environment = _worker_environment()
+    request = canonical(payload)
     try:
-        # R must open exactly the bytes identified by the retained digest,
-        # even if an installed worker is upgraded and restored during the call.
-        with tempfile.TemporaryDirectory(prefix="measure-r-worker-") as directory:
-            snapshot = Path(directory) / "worker.R"
-            snapshot.write_bytes(worker_bytes)
-            snapshot.chmod(0o400)
-            process = subprocess.run(
-                [command, "--vanilla", "--slave", "-f", str(snapshot)],
-                env=_worker_environment(),
-                input=canonical(payload),
-                text=True,
-                capture_output=True,
-                timeout=90,
-                check=False,
-            )
+        warm = standby.take(command, worker_bytes, environment)
+        # Load the next process while this one computes.
+        standby.prepare(command, worker_bytes, environment)
+        if warm is None:
+            process = _run_cold(command, worker_bytes, environment, request)
+        else:
+            process = warm.run(request, WORKER_TIMEOUT_SECONDS)
+            if process.returncode == STALE_EXIT_STATUS:
+                # A package was reinstalled after the standby loaded it.
+                standby.discard()
+                process = _run_cold(command, worker_bytes, environment, request)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("The R analysis worker could not start or timed out") from exc
     if process.returncode != 0:
