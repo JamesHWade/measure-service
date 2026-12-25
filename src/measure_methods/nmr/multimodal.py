@@ -14,6 +14,7 @@ from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .scoring import (
     _candidate_score,
+    _merge_neural_metadata,
     _require_scipy,
     align_1h_hungarian,
     align_13c_hungarian,
@@ -729,6 +730,7 @@ def verify_multimodal_candidate_pool(
 
     dedup_by_key: dict[str, dict[str, Any]] = {}
     evaluated: list[dict[str, Any]] = []
+    neural_provenance: dict[str, Any] | None = None
 
     for idx, item in enumerate(candidates):
         raw_struct = str(item["structure"])
@@ -775,6 +777,9 @@ def verify_multimodal_candidate_pool(
                 apply_calibration=False,
                 include_2d=has_usable_2d,
                 input_format=fmt,
+            )
+            neural_provenance = _merge_neural_metadata(
+                neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
@@ -842,13 +847,23 @@ def verify_multimodal_candidate_pool(
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(experimental_1h_peaks), "matches": []}
             a13c = {"mae_ppm": None, "n_observed": len(experimental_13c_peaks), "matches": []}
-            unexplained = {
-                "mixture_or_impurity_warning": False,
-                "has_unexplained_resonances": False,
-                "n_flagged": 0,
-                "warning": None,
-                "flagged_resonances": [],
-            }
+            gate16_failed = any(
+                g["gate_id"] == "RDKIT_GATE_16" and not g["passed"] for g in gate_eval["gates"]
+            )
+            topicity_info = gate_eval.get("topicity") or {}
+            cand_total_c = (
+                sum(int(g.get("n_carbons", 1)) for g in topicity_info.get("c_groups", []))
+                if gate16_failed and topicity_info
+                else None
+            )
+            unexplained = detect_unexplained_resonances(
+                a1h,
+                a13c,
+                excluded_1h_intervals=excluded_1h_intervals,
+                excluded_13c_intervals=excluded_13c_intervals,
+                observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
+                candidate_total_carbons=cand_total_c,
+            )
             base_1d_score = 0.0
             res_2d = {
                 "applied": False,
@@ -974,6 +989,7 @@ def verify_multimodal_candidate_pool(
         "blind_isolation": True,
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "modalities_applied": {
             "nmr_1h": has_1h,
             "nmr_13c": has_13c,

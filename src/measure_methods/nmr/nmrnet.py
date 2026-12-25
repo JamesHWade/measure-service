@@ -475,11 +475,19 @@ def _build_unimat_module(
 class _LoadedEnsemble:
     """In-memory cache of loaded pure-PyTorch NMRNet folds for one checkpoint directory."""
 
-    def __init__(self, root: Path, manifest: dict[str, Any], device: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        manifest: dict[str, Any],
+        device: str,
+        *,
+        manifest_sha256: str,
+    ) -> None:
         import torch
 
         self.root = root
         self.manifest = manifest
+        self.manifest_sha256 = manifest_sha256
         self.device = device
         self.torch = torch
 
@@ -488,12 +496,14 @@ class _LoadedEnsemble:
         if not dict_path.is_file():
             raise RuntimeError(f"NMRNet dictionary file {dict_rel!r} missing under {root}")
         if "dict_sha256" in manifest:
-            _verify_file_digest(
+            self.dict_sha256 = _verify_file_digest(
                 dict_path,
                 manifest.get("dict_sha256"),
                 f"dictionary {dict_rel!r}",
                 use_cache=False,
             )
+        else:
+            self.dict_sha256 = _sha256_file(dict_path, use_cache=False)
         dict_lines = [
             line.strip().split()[0]
             for line in dict_path.read_text(encoding="utf-8").splitlines()
@@ -510,11 +520,15 @@ class _LoadedEnsemble:
 
         self.models: dict[str, list[Any]] = {}
         self.scalers: dict[str, tuple[float, float]] = {}
+        self.fold_ids: dict[str, list[int]] = {}
+        self.fold_sha256: dict[str, dict[str, str]] = {}
 
         for nuc, ens in manifest.get("ensembles", {}).items():
             mean_val = float(ens["mean"][0])
             scale_val = float(ens["scale"][0])
             fold_models: list[Any] = []
+            fold_nums: list[int] = []
+            fold_digests: dict[str, str] = {}
             for fold_key, fmeta in sorted(ens.get("folds", {}).items(), key=lambda kv: int(kv[0])):
                 rel = str(fmeta["file"])
                 pt_path = _resolve_within_root(root, rel, f"checkpoint {rel!r}")
@@ -522,7 +536,7 @@ class _LoadedEnsemble:
                     raise RuntimeError(
                         f"NMRNet checkpoint {rel!r} listed in manifest.json is missing under {root}"
                     )
-                _verify_file_digest(
+                verified_sha = _verify_file_digest(
                     pt_path, fmeta.get("sha256"), f"checkpoint {rel!r}", use_cache=False
                 )
                 sd = torch.load(pt_path, map_location="cpu", weights_only=True)
@@ -555,9 +569,13 @@ class _LoadedEnsemble:
                 model.eval()
                 model.to(device)
                 fold_models.append(model)
+                fold_nums.append(int(fold_key))
+                fold_digests[str(fold_key)] = verified_sha
             if fold_models:
                 self.models[nuc] = fold_models
                 self.scalers[nuc] = (mean_val, scale_val)
+                self.fold_ids[nuc] = fold_nums
+                self.fold_sha256[nuc] = fold_digests
 
     def predict_conformers(
         self,
@@ -651,7 +669,7 @@ def _get_loaded_ensemble(checkpoint_dir: str | Path | None = None) -> _LoadedEns
     cached = _ENSEMBLE_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    loaded = _LoadedEnsemble(root, manifest, status.device)
+    loaded = _LoadedEnsemble(root, manifest, status.device, manifest_sha256=manifest_sha)
     _ENSEMBLE_CACHE[cache_key] = loaded
     return loaded
 
@@ -689,11 +707,17 @@ def predict_mol_shifts_sota_5fold(
     fold_c_shifts: list[dict[int, float]] = []
     n_folds_h = 0
     n_folds_c = 0
+    folds_h: list[int] = []
+    folds_c: list[int] = []
+    checkpoint_sha256: dict[str, dict[str, str]] = {}
 
     if h_indices:
+        h_key = "H" if "H" in ensemble.models else "All"
         _h_mean, _h_std, n_folds_h, h_per_fold = ensemble.predict_conformers(
             atom_symbols, conformer_coords, conformer_weights, nucleus_key="H"
         )
+        folds_h = list(ensemble.fold_ids.get(h_key, []))
+        checkpoint_sha256[h_key] = dict(ensemble.fold_sha256.get(h_key, {}))
         fold_h_shifts = [{} for _ in range(n_folds_h)]
         for f_idx, fold_vals in enumerate(h_per_fold):
             for i in h_indices:
@@ -715,9 +739,12 @@ def predict_mol_shifts_sota_5fold(
             )
 
     if c_indices:
+        c_key = "C" if "C" in ensemble.models else "All"
         _c_mean, _c_std, n_folds_c, c_per_fold = ensemble.predict_conformers(
             atom_symbols, conformer_coords, conformer_weights, nucleus_key="C"
         )
+        folds_c = list(ensemble.fold_ids.get(c_key, []))
+        checkpoint_sha256[c_key] = dict(ensemble.fold_sha256.get(c_key, {}))
         fold_c_shifts = [{} for _ in range(n_folds_c)]
         for f_idx, fold_vals in enumerate(c_per_fold):
             for i in c_indices:
@@ -747,6 +774,11 @@ def predict_mol_shifts_sota_5fold(
         "fold_c_shifts": fold_c_shifts,
         "n_folds_1h": n_folds_h,
         "n_folds_13c": n_folds_c,
+        "folds_1h": folds_h,
+        "folds_13c": folds_c,
         "device": ensemble.device,
         "zenodo_doi": ensemble.manifest.get("zenodo_doi"),
+        "manifest_sha256": ensemble.manifest_sha256,
+        "dict_sha256": ensemble.dict_sha256,
+        "checkpoint_sha256": checkpoint_sha256,
     }

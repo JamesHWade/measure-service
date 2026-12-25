@@ -433,6 +433,18 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
         _candidate_score(g_ok, good_int, empty_c, confidence_cap=85.0) - 8.0
     )
 
+    # Overlapping predicted proton groups (two 3H groups at 1.0 and 1.2 ppm) represented
+    # by a single 6H multiplet at 1.1 ppm must reconcile to 0.0 integral error (no spurious penalty)
+    overlap_int = align_1h_hungarian(
+        [{"shift_ppm": 1.1, "multiplicity": "m", "integral_h": 6.0}],
+        [
+            {"group_id": "H_a", "shift_ppm": 1.0, "n_protons": 3, "multiplicity": "s"},
+            {"group_id": "H_b", "shift_ppm": 1.2, "n_protons": 3, "multiplicity": "s"},
+        ],
+    )
+    assert overlap_int["pred_coverage"] == pytest.approx(1.0)
+    assert overlap_int["mean_integral_rel_error"] == pytest.approx(0.0)
+
     # Stereochemical divergences (E/Z alkenes and diastereomers) must populate diagnostic loci
     cmp_ez = compare_isomers_mcs_parity(
         "C/C=C/C(=O)OC",

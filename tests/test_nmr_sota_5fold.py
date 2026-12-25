@@ -283,3 +283,118 @@ def test_sota_5fold_verifies_checkpoint_and_dict_sha256_before_loading(tmp_path,
     simulate_nmr_1d_2d("CCCO", engine="sota_5fold", include_2d=False)
     simulate_nmr_1d_2d("CCCCO", engine="sota_5fold", include_2d=False)
     assert hash_calls == []
+
+
+@pytest.mark.nmr_backend
+def test_sota_5fold_persists_neural_checkpoint_identities_in_results_and_provenance(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    pytest.importorskip("torch")
+
+    from measure_methods.nmr.multimodal import verify_multimodal_candidate_pool
+    from measure_methods.nmr.scoring import compare_isomers_mcs_parity, predict_2d_discriminators
+    from measure_service.nmr_report import render_nmr_report_html
+    from measure_service.nmr_sessions import (
+        NMRVerifyRequest,
+        get_nmr_session,
+        verify_and_record_nmr_session,
+    )
+
+    ckpt_dir = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_prov")
+    manifest_raw = (ckpt_dir / "manifest.json").read_text(encoding="utf-8")
+    expected_manifest_sha = hashlib.sha256(manifest_raw.encode("utf-8")).hexdigest()
+    manifest_obj = json.loads(manifest_raw)
+    expected_dict_sha = manifest_obj["dict_sha256"]
+    expected_h0_sha = manifest_obj["ensembles"]["H"]["folds"]["0"]["sha256"]
+    expected_c1_sha = manifest_obj["ensembles"]["C"]["folds"]["1"]["sha256"]
+
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_dir))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "mcp_data"))
+
+    # 1. Direct verification, pairwise comparison, 2D prediction, and multimodal verification
+    verdict = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[
+            {"label": "ethanol", "structure": "CCO"},
+            {"label": "dme", "structure": "COC"},
+        ],
+        engine="sota_5fold",
+    )
+    nprov = verdict["neural_model_provenance"]
+    assert nprov is not None
+    assert nprov["manifest_sha256"] == expected_manifest_sha
+    assert nprov["dict_sha256"] == expected_dict_sha
+    assert nprov["folds_1h"] == [0, 1]
+    assert nprov["folds_13c"] == [0, 1]
+    assert nprov["checkpoint_sha256"]["H"]["0"] == expected_h0_sha
+    assert nprov["checkpoint_sha256"]["C"]["1"] == expected_c1_sha
+
+    cmp_res = compare_isomers_mcs_parity(
+        "CCO",
+        "COC",
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 3.70}, {"shift_ppm": 1.24}],
+        experimental_13c_peaks=[58.3, 18.4],
+        engine="sota_5fold",
+    )
+    assert cmp_res["neural_model_provenance"]["manifest_sha256"] == expected_manifest_sha
+
+    pred2d = predict_2d_discriminators("CCO", "COC", solvent_name="CDCl3", engine="sota_5fold")
+    assert pred2d["neural_model_provenance"]["manifest_sha256"] == expected_manifest_sha
+
+    mm_res = verify_multimodal_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 3.70}, {"shift_ppm": 1.24}],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[{"label": "ethanol", "structure": "CCO"}],
+        engine="sota_5fold",
+    )
+    assert mm_res["neural_model_provenance"]["manifest_sha256"] == expected_manifest_sha
+    assert mm_res["neural_model_provenance"]["checkpoint_sha256"]["H"]["0"] == expected_h0_sha
+
+    # 2. Persisted SQLite session provenance & HTML report include verified checkpoint identities
+    req = NMRVerifyRequest(
+        title="Neural provenance check",
+        formula="C2H6O",
+        solvent="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 3.70}, {"shift_ppm": 1.24}],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[{"label": "ethanol", "structure": "CCO"}],
+        engine="sota_5fold",
+    )
+    rec = verify_and_record_nmr_session("owner-neural", req)
+    assert rec["provenance"]["neural_model"]["manifest_sha256"] == expected_manifest_sha
+    assert rec["provenance"]["neural_model"]["folds_1h"] == [0, 1]
+    assert rec["provenance"]["neural_model"]["checkpoint_sha256"]["C"]["1"] == expected_c1_sha
+
+    loaded = get_nmr_session("owner-neural", rec["session_id"])
+    persisted_nm = loaded["evaluations"][0]["provenance"]["neural_model"]
+    assert persisted_nm["manifest_sha256"] == expected_manifest_sha
+    assert persisted_nm["dict_sha256"] == expected_dict_sha
+    assert persisted_nm["checkpoint_sha256"]["H"]["0"] == expected_h0_sha
+
+    html_doc = render_nmr_report_html(rec)
+    assert expected_manifest_sha[:16] in html_doc
+    assert expected_h0_sha[:12] in html_doc
+
+    # 3. Physics fallback leaves neural_model_provenance unset
+    fb = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 3.70}, {"shift_ppm": 1.24}],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[{"label": "ethanol", "structure": "CCO"}],
+        engine="physics_fallback",
+    )
+    assert fb["neural_model_provenance"] is None

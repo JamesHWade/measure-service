@@ -312,10 +312,12 @@ def align_1h_hungarian(
                 }
             )
 
-    # Reconcile proton integrals at the predicted-group level so a 2H group expanded
-    # across two 1H observations sums to 2H (0.0 error) while incompatible per-peak
-    # integral redistributions (e.g., 1H/4H vs 3H/2H) are penalized cleanly.
-    grouped_obs_ints: dict[str, tuple[int, list[float]]] = {}
+    # Reconcile proton integrals at the predicted-group level so:
+    # (1) a 2H group expanded across two 1H observations sums to 2H (0.0 error),
+    # (2) a single observed multiplet covering overlapping predicted groups within 0.35 ppm
+    #     absorbs their summed proton count when the observed integral reflects overlap, and
+    # (3) incompatible per-peak redistributions (e.g., 1H/4H vs 3H/2H) remain penalized.
+    grouped_obs_ints: dict[str, dict[str, Any]] = {}
     for m in matches:
         if m["unmatched"]:
             continue
@@ -323,11 +325,38 @@ def align_1h_hungarian(
         if obs_h is not None and float(obs_h) > 0.0:
             gid = str(m["group_id"])
             if gid not in grouped_obs_ints:
-                grouped_obs_ints[gid] = (int(m["pred_n_protons"]), [])
-            grouped_obs_ints[gid][1].append(float(obs_h))
-    for pred_h, obs_list in grouped_obs_ints.values():
-        obs_total = sum(obs_list)
-        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, float(pred_h))))
+                grouped_obs_ints[gid] = {
+                    "pred_h": float(m["pred_n_protons"]),
+                    "obs_list": [],
+                    "obs_shifts": [],
+                }
+            grouped_obs_ints[gid]["obs_list"].append(float(obs_h))
+            grouped_obs_ints[gid]["obs_shifts"].append(float(m["obs_ppm"]))
+
+    for grp in active_preds:
+        gid = str(grp["group_id"])
+        if gid in matched_gids:
+            continue
+        p_ppm = float(grp["shift_ppm"])
+        p_h = float(grp.get("n_protons", 1))
+        best_anchor: str | None = None
+        best_dist = 0.35 + 1e-9
+        for anchor_gid, info in grouped_obs_ints.items():
+            obs_total = sum(info["obs_list"])
+            cur_pred = float(info["pred_h"])
+            if abs(obs_total - (cur_pred + p_h)) >= abs(obs_total - cur_pred) - 1e-9:
+                continue
+            d_min = min(abs(p_ppm - o_s) for o_s in info["obs_shifts"])
+            if d_min <= best_dist:
+                best_dist = d_min
+                best_anchor = anchor_gid
+        if best_anchor is not None:
+            grouped_obs_ints[best_anchor]["pred_h"] += p_h
+
+    for info in grouped_obs_ints.values():
+        obs_total = sum(info["obs_list"])
+        pred_h = float(info["pred_h"])
+        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, pred_h)))
 
     # Check coverage of non-labile predicted 1H resonances (labile OH/NH/COOH may broaden
     # or exchange in solution; legitimate accidental overlap within 0.35 ppm is permitted).
@@ -479,6 +508,36 @@ def compute_open_world_confidence(
     }
 
 
+def _merge_neural_metadata(
+    acc: dict[str, Any] | None, meta: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if not meta:
+        return acc
+    if acc is None:
+        return {
+            "device": meta.get("device"),
+            "zenodo_doi": meta.get("zenodo_doi"),
+            "manifest_sha256": meta.get("manifest_sha256"),
+            "dict_sha256": meta.get("dict_sha256"),
+            "n_folds_1h": meta.get("n_folds_1h", 0),
+            "n_folds_13c": meta.get("n_folds_13c", 0),
+            "folds_1h": list(meta.get("folds_1h") or []),
+            "folds_13c": list(meta.get("folds_13c") or []),
+            "checkpoint_sha256": {
+                k: dict(v) for k, v in (meta.get("checkpoint_sha256") or {}).items()
+            },
+        }
+    if int(meta.get("n_folds_1h") or 0) > int(acc.get("n_folds_1h") or 0):
+        acc["n_folds_1h"] = meta["n_folds_1h"]
+        acc["folds_1h"] = list(meta.get("folds_1h") or [])
+    if int(meta.get("n_folds_13c") or 0) > int(acc.get("n_folds_13c") or 0):
+        acc["n_folds_13c"] = meta["n_folds_13c"]
+        acc["folds_13c"] = list(meta.get("folds_13c") or [])
+    for nuc, digests in (meta.get("checkpoint_sha256") or {}).items():
+        acc.setdefault("checkpoint_sha256", {}).setdefault(nuc, {}).update(digests)
+    return acc
+
+
 def _morgan_tanimoto(mol_a: Any, mol_b: Any) -> float:
     from rdkit import DataStructs
     from rdkit.Chem import rdFingerprintGenerator
@@ -619,6 +678,7 @@ def compare_isomers_mcs_parity(
 
     # Guardrail #1: apply_calibration=False strictly enforced for inverse divergence auditing
     results = {}
+    neural_provenance: dict[str, Any] | None = None
     for label, smi, diag_atoms in (
         ("candidate_a", structure_a, diag_a),
         ("candidate_b", structure_b, diag_b),
@@ -637,6 +697,7 @@ def compare_isomers_mcs_parity(
             apply_calibration=False,
             include_2d=False,
         )
+        neural_provenance = _merge_neural_metadata(neural_provenance, sim.get("neural_metadata"))
         a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
         a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
         score = _candidate_score(gates, a1h, a13c, confidence_cap=stoich.confidence_cap)
@@ -726,6 +787,7 @@ def compare_isomers_mcs_parity(
     return {
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "solvent": solvent.as_dict()
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
@@ -817,8 +879,13 @@ def predict_2d_discriminators(
             ),
         }
 
+    neural_provenance = _merge_neural_metadata(
+        sim_a.get("neural_metadata"), sim_b.get("neural_metadata")
+    )
+
     return {
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "solvent": solvent.canonical_name if solvent else solvent_name,
         "tolerances": {"1h_ppm": tol_1h_ppm, "13c_ppm": tol_13c_ppm},
         "warnings": list(solvent_warnings),
@@ -850,6 +917,7 @@ def verify_candidate_pool(
     )
 
     evaluated: list[dict[str, Any]] = []
+    neural_provenance: dict[str, Any] | None = None
     # Deduplicate by canonical stereochemical identity before computing open-world
     # confidence so repeated identical candidates cannot dilute posterior probabilities.
     dedup_by_key: dict[str, dict[str, Any]] = {}
@@ -887,6 +955,9 @@ def verify_candidate_pool(
                 include_2d=False,
                 input_format=fmt,
             )
+            neural_provenance = _merge_neural_metadata(
+                neural_provenance, sim.get("neural_metadata")
+            )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
             score = _candidate_score(
@@ -919,11 +990,22 @@ def verify_candidate_pool(
             }
             score = 0.0
 
+        gate16_failed = any(
+            g["gate_id"] == "RDKIT_GATE_16" and not g["passed"] for g in gate_eval["gates"]
+        )
+        topicity_info = gate_eval.get("topicity") or {}
+        cand_total_c = (
+            sum(int(g.get("n_carbons", 1)) for g in topicity_info.get("c_groups", []))
+            if gate16_failed and topicity_info
+            else None
+        )
         unexplained = detect_unexplained_resonances(
             a1h,
             a13c,
             excluded_1h_intervals=excluded_1h_intervals or (),
             excluded_13c_intervals=excluded_13c_intervals or (),
+            observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
+            candidate_total_carbons=cand_total_c,
         )
         row_entry = {
             "label": label,
@@ -1035,6 +1117,7 @@ def verify_candidate_pool(
         "blind_isolation": True,
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "stoichiometry": stoich.as_dict(),
         "solvent": solvent.as_dict()
         if solvent

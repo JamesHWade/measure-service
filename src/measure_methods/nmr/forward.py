@@ -931,8 +931,15 @@ def simulate_nmr_1d_2d(
         neural_meta = {
             "n_folds_1h": neural_out["n_folds_1h"],
             "n_folds_13c": neural_out["n_folds_13c"],
+            "folds_1h": list(neural_out.get("folds_1h") or []),
+            "folds_13c": list(neural_out.get("folds_13c") or []),
             "device": neural_out["device"],
             "zenodo_doi": neural_out["zenodo_doi"],
+            "manifest_sha256": neural_out.get("manifest_sha256"),
+            "dict_sha256": neural_out.get("dict_sha256"),
+            "checkpoint_sha256": {
+                k: dict(v) for k, v in (neural_out.get("checkpoint_sha256") or {}).items()
+            },
         }
 
     # Fill physics shifts for physics_fallback; fail closed if sota_5fold missed any H/C atom
