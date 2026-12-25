@@ -17,7 +17,7 @@ from typing import Any, Callable
 from .analysis_models import ChromatogramMethod, Trace
 from .analysis_pages import bound_backend_warnings
 from .storage import canonical, now, sha256
-from .warm_worker import standby
+from .warm_worker import Standby
 
 ROOT = Path(__file__).resolve().parent
 PROCESSING_PROFILE = "measure-chromatogram/1"
@@ -25,6 +25,7 @@ MAX_R_WORKERS = 2
 WORKER_TIMEOUT_SECONDS = 90
 # Set by worker.R when a loaded package changed on disk before the request came.
 STALE_EXIT_STATUS = 75
+standby = Standby(MAX_R_WORKERS)
 _R_WORKER_SLOTS = threading.BoundedSemaphore(MAX_R_WORKERS)
 
 
@@ -138,16 +139,13 @@ def _execute_worker(payload: dict, *, worker_path: Path | None = None) -> dict[s
     environment = _worker_environment()
     request = canonical(payload)
     try:
-        warm = standby.take(command, worker_bytes, environment)
-        # Load the next process while this one computes.
-        standby.prepare(command, worker_bytes, environment)
-        if warm is None:
-            process = _run_cold(command, worker_bytes, environment, request)
-        else:
-            process = warm.run(request, WORKER_TIMEOUT_SECONDS)
-            if process.returncode == STALE_EXIT_STATUS:
+        with standby.analysis(command, worker_bytes, environment) as warm:
+            process = None if warm is None else warm.run(request, WORKER_TIMEOUT_SECONDS)
+            if process is not None and process.returncode == STALE_EXIT_STATUS:
                 # A package was reinstalled after the standby loaded it.
                 standby.discard()
+                process = None
+            if process is None:
                 process = _run_cold(command, worker_bytes, environment, request)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("The R analysis worker could not start or timed out") from exc

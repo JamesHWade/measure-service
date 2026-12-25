@@ -922,7 +922,7 @@ def _validate_batch(batch: Any) -> tuple[str, dict[str, Any], dict[int, dict[str
         if source is not None:
             source = _exact(source, _SOURCE_MANIFEST_FIELDS, "manifest source")
             _text(source["kind"], "manifest source kind", maximum=100)
-            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND}:
+            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND, RECIPE_SOURCE_KIND}:
                 _fail("manifest source kind is unsupported")
             if _sha(source["source_sha256"], "manifest source_sha256") != _sha_or_none:
                 _fail("manifest source digest is inconsistent")
@@ -1580,12 +1580,10 @@ def _validate_datasets(
         )
         if mode == "references" and expected_source is not None:
             mapping = expected_source["mapping"]
-            mapped_trace_ids = {
-                entry["trace_id"]
-                for entry in (
-                    mapping["signal_columns"] if "signal_columns" in mapping else mapping["groups"]
-                )
-            }
+            entries = next(
+                mapping[name] for name in ("signal_columns", "groups", "traces") if name in mapping
+            )
+            mapped_trace_ids = {entry["trace_id"] for entry in entries}
             if dataset["trace_count"] != len(mapped_trace_ids):
                 _fail("reference dataset trace_count does not cover its source mapping")
             if dataset["point_count"] < selected_points + 3 * (

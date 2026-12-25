@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from measure_service import batch_snapshot, recipe_steps, server
+from measure_service import batch_capture, batch_snapshot, batches, recipe_steps, server
+from measure_service.batch_models import BatchSpec
 from measure_service.recipe_steps import Recipe
 
 AXIS = [index / 50 for index in range(501)]
@@ -195,6 +196,33 @@ def test_processed_dataset_is_stored_and_accepted_by_snapshots(r_worker, tmp_pat
     changed = retained | {"content": json.dumps({"profile": "measure-recipe/1"})}
     with pytest.raises(ValueError, match="does not match its mapping"):
         batch_snapshot._validate_source_replay(changed, stored)
+
+
+@pytest.mark.parametrize("mode", ["references", "self_contained"])
+def test_batches_of_processed_traces_can_be_exported(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "store"))
+    traces = [_trace(name, AXIS, separation="LC") for name in ("a", "b")]
+    dataset, source, _ = recipe_steps.apply(
+        "parent",
+        {"title": "raw", "traces": traces},
+        "a" * 64,
+        _recipe({"kind": "despike"}),
+        lambda payload: {"traces": payload["traces"], "r_code": "recipe(~., data = traces)"},
+    )
+    receipt = server.register_dataset("owner", dataset, source)
+    batch = batches.create_batch(
+        "owner",
+        BatchSpec(
+            title="processed",
+            method={},
+            inputs=[{"dataset_id": receipt["dataset_id"], "trace_id": "a", "role": "unknown"}],
+        ),
+        "create",
+    )
+    document = batch_snapshot.decode_snapshot(
+        batch_capture.capture_snapshot("owner", batch["batch_id"], batch["revision"], mode)
+    )
+    assert document["datasets"][0]["source"]["kind"] == "recipe"
 
 
 def test_worker_output_is_checked():

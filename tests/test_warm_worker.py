@@ -31,7 +31,7 @@ print(json.dumps({{"ok": True, "result": {{"pid": os.getpid(), "echo": json.load
 
 @pytest.fixture
 def standby(monkeypatch):
-    fresh = Standby()
+    fresh = Standby(runtime.MAX_R_WORKERS)
     monkeypatch.delenv(STANDBY_ENV, raising=False)
     monkeypatch.setattr(runtime, "standby", fresh)
     fresh.enable()
@@ -95,6 +95,32 @@ def test_changed_environment_or_worker_is_never_served_by_the_standby(
     assert str(result["pid"]) not in old
 
 
+def test_replaced_executable_is_never_served_by_the_standby(launcher, standby, tmp_path):
+    runtime.run_worker({"operation": "a"})
+    old = _started(launcher, 2)
+    replacement = tmp_path / "new-R"
+    replacement.write_text((tmp_path / "R").read_text() + "\n")
+    replacement.chmod(0o700)
+    replacement.replace(tmp_path / "R")
+    assert str(runtime.run_worker({"operation": "b"})["pid"]) not in old
+
+
+def test_idle_and_running_processes_share_one_limit(launcher, standby):
+    source = b""
+    environment = dict(os.environ)
+    command = os.environ["MEASURE_MCP_R"]
+    with standby.analysis(command, source, environment) as first:
+        assert first is None
+        waiting = standby._idle
+        assert waiting is not None
+        with standby.analysis(command, source, environment) as second:
+            # The second analysis takes the standby and no third process starts.
+            assert second is waiting
+            assert standby._idle is None
+            second.close()
+        assert standby._idle is not None
+
+
 def test_stale_packages_fall_back_to_a_cold_run(launcher, standby):
     runtime.run_worker({"operation": "a"})
     _started(launcher, 2)
@@ -133,7 +159,7 @@ def test_idle_process_expires(launcher, standby, monkeypatch):
 
 def test_operator_setting(monkeypatch):
     monkeypatch.setenv(STANDBY_ENV, "0")
-    pool = Standby()
+    pool = Standby(runtime.MAX_R_WORKERS)
     pool.enable()
     assert not pool.enabled
     monkeypatch.setenv(STANDBY_ENV, "yes")
