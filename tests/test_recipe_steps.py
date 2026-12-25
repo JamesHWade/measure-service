@@ -84,6 +84,12 @@ def test_traces_are_selected_and_compared_before_r_starts():
     for recipe, message in (
         (_recipe({"kind": "despike"}, trace_ids=["c"]), "no trace 'c'"),
         (_recipe({"kind": "despike"}, trace_ids=["a", "a"]), "listed once"),
+        (_recipe({"kind": "resample", "spacing": 1e-12}), "points per trace"),
+        (_recipe({"kind": "resample", "spacing": 1e-12, "range": [0, 10]}), "points per trace"),
+        (
+            _recipe({"kind": "resample", "spacing": 1e-12}, {"kind": "trim", "range": [0, 1]}),
+            "points",
+        ),
         (_recipe({"kind": "normalize", "method": "msc"}), "one channel"),
         (_recipe({"kind": "normalize", "method": "msc"}, trace_ids=["a"]), "two traces"),
     ):

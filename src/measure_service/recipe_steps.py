@@ -13,7 +13,13 @@ from typing import Annotated, Any, Callable, Literal
 
 from pydantic import Field, model_validator
 
-from .analysis_models import MAX_TRACES, Dataset, StrictModel
+from .analysis_models import (
+    MAX_DATASET_POINTS,
+    MAX_POINTS,
+    MAX_TRACES,
+    Dataset,
+    StrictModel,
+)
 from .storage import canonical, sha256
 
 SOURCE_KIND = "recipe"
@@ -173,6 +179,21 @@ def _unit(signal_unit: str, axis_unit: str, steps: list[Any]) -> str:
     return unit
 
 
+def _check_grids(traces: list[dict[str, Any]], steps: list[Any]) -> None:
+    """Refuse a resampling grid that is too large before R allocates it."""
+    low = min(trace["axis"][0] for trace in traces)
+    high = max(trace["axis"][-1] for trace in traces)
+    limit = min(MAX_POINTS, MAX_DATASET_POINTS // len(traces))
+    for step in steps:
+        if isinstance(step, (Trim, Resample)) and step.range is not None:
+            low, high = step.range
+        if isinstance(step, Resample) and (high - low) / step.spacing + 1 > limit:
+            raise ValueError(
+                f"Resampling at this spacing gives more than {limit} points per trace; "
+                "use a wider spacing or trim first"
+            )
+
+
 def apply(
     dataset_id: str,
     parent: dict[str, Any],
@@ -197,6 +218,8 @@ def apply(
     if any(isinstance(s, Normalize) and s.method == "msc" for s in recipe.steps):
         if len(traces) < 2 or len({(t["channel"], t["signal_unit"]) for t in traces}) != 1:
             raise ValueError("msc needs at least two traces of one channel; select them")
+
+    _check_grids(traces, recipe.steps)
 
     steps = [step.model_dump(mode="json", exclude_none=True) for step in recipe.steps]
     result = worker(
