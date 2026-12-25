@@ -30,7 +30,12 @@ from .multimodal import (
     score_vibrational_constraints,
     verify_multimodal_candidate_pool,
 )
-from .scoring import align_1h_hungarian, align_13c_hungarian, verify_candidate_pool
+from .scoring import (
+    _merge_neural_metadata,
+    align_1h_hungarian,
+    align_13c_hungarian,
+    verify_candidate_pool,
+)
 from .solvents import resolve_solvent
 from .stoichiometry import format_hill_formula, summarize_stoichiometry
 
@@ -81,6 +86,7 @@ def diagnose_candidate_residuals(
             "inchikey_27": std.get("inchikey_27"),
             "formula": std.get("formula"),
             "engine": engine,
+            "neural_model_provenance": None,
             "passed_constitutional": False,
             "failed_gates": failed_gates,
             "mae_1h_ppm": None,
@@ -315,6 +321,7 @@ def diagnose_candidate_residuals(
         "inchikey_27": std.get("inchikey_27"),
         "formula": std.get("formula") or rdMolDescriptors.CalcMolFormula(mol_no_h),
         "engine": engine,
+        "neural_model_provenance": _merge_neural_metadata(None, sim.get("neural_metadata")),
         "passed_constitutional": True,
         "failed_gates": failed_gates,
         "mae_1h_ppm": a1h["mae_ppm"],
@@ -988,6 +995,7 @@ def elucidate_closed_loop(
     )
 
     expanded_seeds: set[str] = set()
+    expansion_counts: dict[str, int] = {}
     converged = False
     last_diagnosis: dict[str, Any] | None = None
 
@@ -1000,13 +1008,22 @@ def elucidate_closed_loop(
         if not beam_rows:
             break
 
+        # Prioritize never-expanded beam candidates ahead of partially expanded ones so
+        # tight round proposal budgets (e.g. max_proposals_per_round=1, beam_width=2)
+        # rotate fairly across the beam instead of starving the second seed.
+        ordered_beam = sorted(
+            enumerate(beam_rows),
+            key=lambda pair: (expansion_counts.get(str(pair[1]["level2_smiles"]), 0), pair[0]),
+        )
+
         new_props: list[dict[str, Any]] = []
         per_beam_budget = max(4, math.ceil(max_proposals_per_round / len(beam_rows)))
-        for b_idx, row in enumerate(beam_rows):
+        for b_idx, row in ordered_beam:
             smi = str(row["level2_smiles"])
             if smi in expanded_seeds:
                 continue
-            expanded_seeds.add(smi)
+            if len(new_props) >= max_proposals_per_round:
+                break
             diag = diagnose_candidate_residuals(
                 smi,
                 solvent_name=solvent_name,
@@ -1027,6 +1044,7 @@ def elucidate_closed_loop(
                 max_proposals=per_beam_budget,
                 include_stereoisomers=include_stereoisomers,
             )
+            truncated_by_budget = False
             for p in props:
                 c_smi = p["structure"]
                 c_ik = p["inchikey_27"]
@@ -1034,8 +1052,10 @@ def elucidate_closed_loop(
                     c_smi not in pool_by_struct
                     and c_smi not in seen_canon_smiles
                     and c_ik not in seen_inchikeys
-                    and len(new_props) < max_proposals_per_round
                 ):
+                    if len(new_props) >= max_proposals_per_round:
+                        truncated_by_budget = True
+                        break
                     label = f"r{r_idx}_{p['mutation_operator']}_{len(new_props) + 1}"
                     pool_by_struct[c_smi] = {"label": label, "structure": c_smi}
                     seen_canon_smiles.add(c_smi)
@@ -1046,6 +1066,9 @@ def elucidate_closed_loop(
                         "parent_smiles": p["parent_smiles"],
                     }
                     new_props.append(p)
+            expansion_counts[smi] = expansion_counts.get(smi, 0) + 1
+            if not truncated_by_budget:
+                expanded_seeds.add(smi)
 
         if not new_props:
             converged = True
@@ -1104,9 +1127,14 @@ def elucidate_closed_loop(
 
     init_score = float(initial_top1["score"]) if initial_top1 else 0.0
     final_score = float(final_top1["score"]) if final_top1 else 0.0
+    neural_prov = _merge_neural_metadata(
+        verdict.get("neural_model_provenance"),
+        last_diagnosis.get("neural_model_provenance") if last_diagnosis else None,
+    )
     return {
         "blind_isolation": True,
         "engine": engine,
+        "neural_model_provenance": neural_prov,
         "converged": converged,
         "n_rounds": len(rounds_history) - 1,
         "n_total_candidates": verdict["n_candidates"],

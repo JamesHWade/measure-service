@@ -478,3 +478,101 @@ def test_elucidate_closed_loop_clears_convergence_when_later_round_improves(monk
     assert out["final_top1_smiles"] == "CCC(C)O"
     assert out["score_gain"] == pytest.approx(40.0)
     assert out["converged"] is False
+
+
+@pytest.mark.nmr_backend
+def test_elucidate_closed_loop_defers_budget_blocked_beam_candidate_to_next_round(monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr import elucidator as el_mod
+
+    # With beam_width=2 and max_proposals_per_round=1, seed_a consumes the round-1
+    # budget with a non-improving neighbor; seed_b must stay unexpanded so round 2
+    # explores seed_b and recovers the winning isomer instead of stopping prematurely.
+    scores_by_smi = {
+        "CCCCO": 60.0,  # seed_a (rank 1 initially)
+        "CCCOC": 55.0,  # seed_b (rank 2 initially, blocked in round 1)
+        "CC(C)CO": 50.0,  # poor neighbor 1 of seed_a
+        "CC(C)OC": 48.0,  # poor neighbor 2 of seed_a (causes budget truncation)
+        "CCC(C)O": 95.0,  # winning neighbor of seed_b
+    }
+    iks_by_smi = {
+        "CCCCO": "IK-SEED-A",
+        "CCCOC": "IK-SEED-B",
+        "CC(C)CO": "IK-BAD-A1",
+        "CC(C)OC": "IK-BAD-A2",
+        "CCC(C)O": "IK-WIN-B1",
+    }
+
+    def _fake_verify(**kwargs):
+        rows = []
+        for item in kwargs["candidates"]:
+            smi = item["structure"]
+            rows.append(
+                {
+                    "label": item["label"],
+                    "aliases": [item["label"]],
+                    "input_structure": smi,
+                    "level2_smiles": smi,
+                    "inchikey_27": iks_by_smi[smi],
+                    "formula": "C4H10O",
+                    "score": scores_by_smi[smi],
+                    "passed_constitutional": True,
+                }
+            )
+        rows.sort(key=lambda r: -r["score"])
+        return {
+            "n_candidates": len(rows),
+            "confidence_tier": "high_confidence" if rows[0]["score"] >= 80 else "ambiguous",
+            "abstain": False,
+            "leaderboard": rows,
+        }
+
+    def _fake_propose(smi, **kwargs):
+        if smi == "CCCCO":
+            return [
+                {
+                    "structure": "CC(C)CO",
+                    "inchikey_27": "IK-BAD-A1",
+                    "mutation_operator": "alkyl_branch",
+                    "parent_smiles": smi,
+                },
+                {
+                    "structure": "CC(C)OC",  # second distinct neighbor triggers budget truncation
+                    "inchikey_27": "IK-BAD-A2",
+                    "mutation_operator": "alkyl_branch",
+                    "parent_smiles": smi,
+                },
+            ]
+        if smi == "CCCOC":
+            return [
+                {
+                    "structure": "CCC(C)O",
+                    "inchikey_27": "IK-WIN-B1",
+                    "mutation_operator": "alkyl_branch",
+                    "parent_smiles": smi,
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(el_mod, "verify_candidate_pool", _fake_verify)
+    monkeypatch.setattr(el_mod, "propose_structural_refinements", _fake_propose)
+    monkeypatch.setattr(el_mod, "diagnose_candidate_residuals", lambda *a, **kw: {"ok": True})
+
+    out = el_mod.elucidate_closed_loop(
+        seed_structures=[
+            {"label": "seed_a", "structure": "CCCCO"},
+            {"label": "seed_b", "structure": "CCCOC"},
+        ],
+        solvent_name="CDCl3",
+        formula="C4H10O",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[60.0],
+        max_rounds=2,
+        beam_width=2,
+        max_proposals_per_round=1,
+    )
+    assert out["n_rounds"] == 2
+    assert out["final_top1_smiles"] == "CCC(C)O"
+    assert out["score_gain"] == pytest.approx(35.0)
+    assert out["converged"] is False
