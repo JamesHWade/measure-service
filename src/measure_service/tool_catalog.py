@@ -24,6 +24,7 @@ TOOL_GROUPS = (
     "ms",
     "dad",
     "sec",
+    "nmr",
     "batches",
     "evidence",
     "experiments",
@@ -127,6 +128,12 @@ _CATALOG_ROWS = (
     ("measurement_get_analysis", "traces"),
     ("measurement_compare_sec", "sec"),
     ("measurement_read_analysis_data", "evidence"),
+    ("measurement_nmr_capabilities", "nmr"),
+    ("measurement_nmr_validate_candidates", "nmr"),
+    ("measurement_nmr_verify_candidates", "nmr"),
+    ("measurement_nmr_get_session", "nmr"),
+    ("measurement_nmr_compare_isomers", "nmr"),
+    ("measurement_nmr_predict_2d_discriminators", "nmr"),
 )
 
 
@@ -598,6 +605,38 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         required_context=("prior_analysis",),
         task_categories=("evidence", "chromatogram", "sec"),
         declaration="Reads bounded pages of peaks, processed trace points or SEC distributions for a completed analysis.",
+    ),
+    # NMR structure verification sidecar
+    "measurement_nmr_capabilities": ToolApplicability(
+        scope="discovery",
+        workflow_stage="discover",
+        declaration="Reports optional NMR verification sidecar runtime, forward engines, blind isolation audit and 17-solvent registry without R.",
+        task_categories=("inspect", "nmr"),
+    ),
+    "measurement_nmr_validate_candidates": _registry_tool(
+        "NMR candidate structure",
+        "inspect",
+        declaration="Runs deterministic 25-gate RDKit chemistry/stereochemistry checks, topicity perception and structure standardization via the isolated NMR sidecar.",
+    ),
+    "measurement_nmr_verify_candidates": _registry_tool(
+        "NMR verification session",
+        "analyze",
+        declaration="Runs zero-offset forward NMR simulation, Hungarian peak alignment and open-world Student-t confidence ranking, persisting immutable simulated evidence in SQLite.",
+    ),
+    "measurement_nmr_get_session": _registry_tool(
+        "NMR verification session",
+        "evidence",
+        declaration="Retrieves an owner-scoped persisted NMR verification session, ranked evaluations, pairwise comparisons and provenance digests.",
+    ),
+    "measurement_nmr_compare_isomers": _registry_tool(
+        "NMR isomer comparison",
+        "compare",
+        declaration="Runs pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3) and six-part spectroscopic evidence summary between two isomers.",
+    ),
+    "measurement_nmr_predict_2d_discriminators": _registry_tool(
+        "NMR prospective 2D prediction",
+        "compare",
+        declaration="Predicts coordinate-locked 2D COSY/HSQC/HMBC/NOESY correlations and discriminating cross-peak windows separating two candidate isomers.",
     ),
 }
 

@@ -1,0 +1,1013 @@
+"""3D conformer generation, forward 1H/13C NMR shift prediction, and coordinate-locked 2D synthesis (V-06, V-07, V-08)."""
+
+from __future__ import annotations
+
+import math
+import os
+from typing import Any
+
+from .gates import (
+    _require_rdkit,
+    detect_intramolecular_chelate_hydrogens,
+    parse_structure_input,
+    perceive_topicity,
+)
+from .solvents import SolventSpec
+
+SOTA_5FOLD_WEIGHTS: tuple[float, ...] = (0.3453, 0.1194, 0.2989, 0.1910, 0.0455)
+SUPPORTED_FORWARD_ENGINES: tuple[str, ...] = ("physics_fallback", "sota_5fold")
+
+
+def _reset_aromatic_rotors_90deg(mol_h: Any, conf_id: int, chelated_h: set[int]) -> int:
+    """Post-minimization 90 deg reset on symmetrical para/meta aryl-X rotors (V-06).
+
+    Preserves intramolecular syn-chelate H-bonds (d(H...O) <= 2.4 A), such as
+    salicylaldehyde, so chelated OH geometry is never broken.
+    """
+    Chem, _, (_, _, rdMolTransforms) = _require_rdkit()
+    conf = mol_h.GetConformer(conf_id)
+    n_reset = 0
+    # Match aryl-C(ar) single bond to sp2 substituent (amide, ester, carbonyl, vinyl, nitro)
+    pat = Chem.MolFromSmarts("[c;r6]:[c;r6]-[C,N;X3]=[O,N,C]")
+    if pat is None:
+        return 0
+    for match in mol_h.GetSubstructMatches(pat):
+        c_ortho, c_ipso, x_sub, y_sub = match
+        # Skip if any ortho substituent carries a syn-chelated hydrogen within 2.4 A of y_sub
+        skip = False
+        for h_idx in chelated_h:
+            d = conf.GetAtomPosition(h_idx).Distance(conf.GetAtomPosition(y_sub))
+            if d <= 2.45:
+                skip = True
+                break
+        if skip:
+            continue
+        # Only reset symmetrically flanked aryl rings (two equivalent ortho carbons)
+        ranks = list(Chem.CanonicalRankAtoms(mol_h, breakTies=False))
+        ortho_nbs = [
+            nb.GetIdx()
+            for nb in mol_h.GetAtomWithIdx(c_ipso).GetNeighbors()
+            if nb.GetIsAromatic() and nb.GetIdx() != x_sub
+        ]
+        if len(ortho_nbs) == 2 and ranks[ortho_nbs[0]] == ranks[ortho_nbs[1]]:
+            try:
+                rdMolTransforms.SetDihedralDeg(conf, c_ortho, c_ipso, x_sub, y_sub, 90.0)
+                n_reset += 1
+            except Exception:
+                continue
+    return n_reset
+
+
+def generate_boltzmann_conformers(
+    mol: Any,
+    *,
+    n_conformers: int = 3,
+    seed: int = 42,
+) -> tuple[Any, list[tuple[int, float]], str]:
+    """Generate deterministic explicit-H ETKDGv3/MMFF94s conformers with 90 deg rotor reset (V-06)."""
+    Chem, AllChem, _ = _require_rdkit()
+    mol_h = Chem.AddHs(mol)
+    chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
+
+    params = AllChem.ETKDGv3()
+    params.randomSeed = seed
+    params.numThreads = 1
+    params.useSmallRingTorsions = True
+    cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
+    embed_path = "ETKDGv3"
+    if not cids:
+        params.useRandomCoords = True
+        cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
+        embed_path = "ETKDGv3_random_coords"
+    if not cids:
+        cid = AllChem.EmbedMolecule(
+            mol_h, randomSeed=seed, useRandomCoords=True, ignoreSmoothingFailures=True
+        )
+        cids = [cid] if cid >= 0 else []
+        embed_path = "distance_geometry_fallback"
+    if not cids:
+        raise RuntimeError("Failed to embed any 3D conformer for candidate structure")
+
+    energies: list[tuple[int, float]] = []
+    has_mmff = AllChem.MMFFHasAllMoleculeParams(mol_h)
+    if has_mmff:
+        props = AllChem.MMFFGetMoleculeProperties(mol_h, mmffVariant="MMFF94s")
+        for cid in cids:
+            try:
+                ff = AllChem.MMFFGetMoleculeForceField(mol_h, props, confId=cid)
+                ff.Minimize(maxIts=300)
+                e = float(ff.CalcEnergy())
+            except Exception:
+                e = 0.0
+            _reset_aromatic_rotors_90deg(mol_h, cid, chelated_h)
+            energies.append((cid, e))
+        embed_path += "+MMFF94s"
+    else:
+        for cid in cids:
+            try:
+                ff = AllChem.UFFGetMoleculeForceField(mol_h, confId=cid)
+                ff.Minimize(maxIts=300)
+                e = float(ff.CalcEnergy())
+            except Exception:
+                e = 0.0
+            _reset_aromatic_rotors_90deg(mol_h, cid, chelated_h)
+            energies.append((cid, e))
+        embed_path += "+UFF"
+
+    # Boltzmann weighting at 298.15 K (RT = 0.59248 kcal/mol)
+    min_e = min(e for _, e in energies)
+    rt = 0.59248
+    raw_w = [math.exp(-max(0.0, e - min_e) / rt) for _, e in energies]
+    w_sum = sum(raw_w) or 1.0
+    weighted = [(cid, w / w_sum) for (cid, _), w in zip(energies, raw_w)]
+    return mol_h, weighted, embed_path
+
+
+def _johnson_bovey_ring_current(mol_h: Any, conf: Any, atom_idx: int) -> float:
+    """Approximate 3D aromatic ring-current shielding delta_ppm for atom_idx."""
+    ring_info = mol_h.GetRingInfo()
+    pos = conf.GetAtomPosition(atom_idx)
+    delta = 0.0
+    for ring in ring_info.AtomRings():
+        if len(ring) not in {5, 6}:
+            continue
+        atoms = [mol_h.GetAtomWithIdx(i) for i in ring]
+        if not all(a.GetIsAromatic() for a in atoms):
+            continue
+        if atom_idx in ring:
+            continue
+        # Ring centroid and approximate normal from first three atoms
+        pts = [conf.GetAtomPosition(i) for i in ring]
+        cx = sum(p.x for p in pts) / len(pts)
+        cy = sum(p.y for p in pts) / len(pts)
+        cz = sum(p.z for p in pts) / len(pts)
+        vx, vy, vz = pos.x - cx, pos.y - cy, pos.z - cz
+        r2 = vx * vx + vy * vy + vz * vz
+        if r2 < 1.2 or r2 > 36.0:
+            continue
+        u1x, u1y, u1z = pts[1].x - pts[0].x, pts[1].y - pts[0].y, pts[1].z - pts[0].z
+        u2x, u2y, u2z = pts[2].x - pts[0].x, pts[2].y - pts[0].y, pts[2].z - pts[0].z
+        nx = u1y * u2z - u1z * u2y
+        ny = u1z * u2x - u1x * u2z
+        nz = u1x * u2y - u1y * u2x
+        n_norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if n_norm < 1e-6:
+            continue
+        r = math.sqrt(r2)
+        cos_theta = (vx * nx + vy * ny + vz * nz) / (r * n_norm)
+        # Dipole field factor (1 - 3 cos^2 theta) / r^3: negative above ring (shielding),
+        # positive in ring plane (deshielding).
+        delta += 4.2 * (1.0 - 3.0 * cos_theta * cos_theta) / (r2 * r)
+    return max(-1.2, min(1.2, delta))
+
+
+def _mcconnell_carbonyl_anisotropy(mol_h: Any, conf: Any, atom_idx: int) -> float:
+    """Approximate 3D McConnell carbonyl magnetic anisotropy perturbation (ppm)."""
+    Chem, _, _ = _require_rdkit()
+    pos = conf.GetAtomPosition(atom_idx)
+    delta = 0.0
+    for bond in mol_h.GetBonds():
+        if bond.GetBondType() != Chem.BondType.DOUBLE:
+            continue
+        a1, a2 = bond.GetBeginAtom(), bond.GetEndAtom()
+        if {a1.GetAtomicNum(), a2.GetAtomicNum()} != {6, 8}:
+            continue
+        c_idx = a1.GetIdx() if a1.GetAtomicNum() == 6 else a2.GetIdx()
+        o_idx = a2.GetIdx() if a1.GetAtomicNum() == 6 else a1.GetIdx()
+        if atom_idx in {c_idx, o_idx}:
+            continue
+        pc = conf.GetAtomPosition(c_idx)
+        po = conf.GetAtomPosition(o_idx)
+        mx, my, mz = 0.5 * (pc.x + po.x), 0.5 * (pc.y + po.y), 0.5 * (pc.z + po.z)
+        ax, ay, az = po.x - pc.x, po.y - pc.y, po.z - pc.z
+        a_norm = math.sqrt(ax * ax + ay * ay + az * az)
+        vx, vy, vz = pos.x - mx, pos.y - my, pos.z - mz
+        r2 = vx * vx + vy * vy + vz * vz
+        if a_norm < 1e-6 or r2 < 2.0 or r2 > 25.0:
+            continue
+        r = math.sqrt(r2)
+        cos_t = (vx * ax + vy * ay + vz * az) / (r * a_norm)
+        delta += 2.2 * (3.0 * cos_t * cos_t - 1.0) / (r2 * r)
+    return max(-0.8, min(0.8, delta))
+
+
+def _predict_c13_atom_physics(
+    mol_h: Any,
+    atom_idx: int,
+    gasteiger_q: float,
+    solvent: SolventSpec | None,
+) -> float:
+    """Rule- and physics-grounded 13C chemical shift estimator (zero neural weights)."""
+    Chem, _, _ = _require_rdkit()
+    atom = mol_h.GetAtomWithIdx(atom_idx)
+    hyb = atom.GetHybridization()
+    nbs = list(atom.GetNeighbors())
+    heavy_nbs = [nb for nb in nbs if nb.GetAtomicNum() != 1]
+    n_h = sum(1 for nb in nbs if nb.GetAtomicNum() == 1)
+
+    # Check carbonyl / imine / nitrile / heteroaromatic / aromatic / alkene / alkyne / sp3
+    dbl_o = [
+        b.GetOtherAtom(atom)
+        for b in atom.GetBonds()
+        if b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(atom).GetAtomicNum() == 8
+    ]
+    dbl_n = [
+        b.GetOtherAtom(atom)
+        for b in atom.GetBonds()
+        if b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(atom).GetAtomicNum() == 7
+    ]
+    trp_n = [
+        b.GetOtherAtom(atom)
+        for b in atom.GetBonds()
+        if b.GetBondType() == Chem.BondType.TRIPLE and b.GetOtherAtom(atom).GetAtomicNum() == 7
+    ]
+
+    if trp_n:
+        shift = 117.5
+    elif dbl_o:
+        # Aldehyde / ketone / ester / acid / amide / carbonate / urea
+        o_single = sum(
+            1
+            for b in atom.GetBonds()
+            if b.GetBondType() == Chem.BondType.SINGLE and b.GetOtherAtom(atom).GetAtomicNum() == 8
+        )
+        n_single = sum(
+            1
+            for b in atom.GetBonds()
+            if b.GetBondType() == Chem.BondType.SINGLE and b.GetOtherAtom(atom).GetAtomicNum() == 7
+        )
+        if o_single >= 2:
+            shift = 155.0
+        elif n_single >= 2:
+            shift = 158.0
+        elif o_single == 1 and n_single == 1:
+            shift = 156.5
+        elif o_single == 1:
+            # Formate / formic acid / ester / lactone / carboxylic acid
+            has_oh = any(
+                nb.GetAtomicNum() == 8 and any(x.GetAtomicNum() == 1 for x in nb.GetNeighbors())
+                for nb in heavy_nbs
+            )
+            if n_h == 1:
+                shift = 166.0 if has_oh else 161.0
+            else:
+                shift = 176.0 if has_oh else 169.5
+            if any(
+                nb.GetIsAromatic() or nb.GetHybridization() == Chem.HybridizationType.SP2
+                for nb in heavy_nbs
+                if nb.GetAtomicNum() == 6
+            ):
+                shift -= 4.5
+        elif n_single == 1:
+            # Formamide (~162.5 ppm) vs generic amide (~169.5 ppm)
+            shift = 162.5 if n_h == 1 else 169.5
+            if any(nb.GetIsAromatic() for nb in heavy_nbs if nb.GetAtomicNum() == 6):
+                shift -= 3.5
+        elif n_h >= 1:
+            # True aldehyde (C-CHO or H2C=O)
+            shift = 194.0 if any(nb.GetIsAromatic() for nb in heavy_nbs) else 201.0
+        else:
+            # Ketone
+            conj = sum(
+                1
+                for nb in heavy_nbs
+                if nb.GetAtomicNum() == 6
+                and (nb.GetIsAromatic() or nb.GetHybridization() == Chem.HybridizationType.SP2)
+            )
+            shift = 207.0 - 9.0 * conj
+            if atom.IsInRingSize(5):
+                shift += 8.0
+        if solvent is not None:
+            shift += solvent.delta_c_carbonyl_ppm
+    elif dbl_n and not atom.GetIsAromatic():
+        # Oxime / hydrazone / imine / amidine
+        n_atom = dbl_n[0]
+        has_n_o = any(x.GetAtomicNum() == 8 for x in n_atom.GetNeighbors())
+        has_n_n = any(x.GetAtomicNum() == 7 for x in n_atom.GetNeighbors())
+        if has_n_o:
+            shift = 158.5 if n_h == 0 else 149.0
+        elif has_n_n:
+            shift = 148.0 if n_h >= 1 else 155.0
+        else:
+            shift = 163.0 if n_h == 0 else 158.0
+    elif atom.GetIsAromatic():
+        # Aromatic / heteroaromatic ring carbon
+        shift = 128.5
+        ring_n_adj = sum(1 for nb in heavy_nbs if nb.GetIsAromatic() and nb.GetAtomicNum() == 7)
+        ring_o_adj = sum(1 for nb in heavy_nbs if nb.GetIsAromatic() and nb.GetAtomicNum() == 8)
+        ring_s_adj = sum(1 for nb in heavy_nbs if nb.GetIsAromatic() and nb.GetAtomicNum() == 16)
+        # Distinguish pyridine/pyrazine-type N (=n:) vs pyrrole-type N (nH / bridgehead n)
+        pyridine_n_adj = sum(
+            1
+            for nb in heavy_nbs
+            if nb.GetIsAromatic()
+            and nb.GetAtomicNum() == 7
+            and nb.GetTotalDegree() == 2
+            and nb.GetTotalNumHs() == 0
+        )
+        pyrrole_n_adj = ring_n_adj - pyridine_n_adj
+        shift += 15.0 * pyridine_n_adj - 2.0 * pyrrole_n_adj
+        shift += 13.0 * ring_o_adj + 2.0 * ring_s_adj
+        if pyridine_n_adj >= 1 and pyrrole_n_adj >= 1:
+            # N-CH=N bridgehead pyrimidine-like carbon sits distinctly upfield of C-CH=N
+            shift -= 5.5
+        if atom.IsInRingSize(5) and not atom.IsInRingSize(6):
+            shift -= 14.5
+        # Exocyclic substituents on ipso carbon
+        for nb in heavy_nbs:
+            if nb.GetIsAromatic():
+                continue
+            z = nb.GetAtomicNum()
+            if z == 8:
+                shift += 29.0
+            elif z == 7:
+                shift += 18.0
+            elif z == 9:
+                shift += 34.0
+            elif z == 17:
+                shift += 6.0
+            elif z == 35:
+                shift -= 5.5
+            elif z == 53:
+                shift -= 32.0
+            elif z == 6:
+                if any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() == 8
+                    for b in nb.GetBonds()
+                ):
+                    shift += 3.5
+                else:
+                    shift += 8.5
+            elif z == 16:
+                shift += 10.0
+        # Ortho/para effects from aromatic ring neighbors
+        for nb in heavy_nbs:
+            if not nb.GetIsAromatic():
+                continue
+            for nb2 in nb.GetNeighbors():
+                if nb2.GetIdx() == atom_idx or nb2.GetIsAromatic():
+                    continue
+                if nb2.GetAtomicNum() == 8:
+                    shift -= 13.5
+                elif nb2.GetAtomicNum() == 7:
+                    shift -= 12.5
+                elif nb2.GetAtomicNum() == 9:
+                    shift -= 12.0
+    elif hyb == Chem.HybridizationType.SP2:
+        # Non-aromatic alkene
+        shift = 123.0 + (11.0 * (2 - n_h))
+        for nb in heavy_nbs:
+            z = nb.GetAtomicNum()
+            if z == 8:
+                shift += 26.0
+            elif z == 7:
+                shift += 16.0
+            elif z == 6:
+                if any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() == 8
+                    for b in nb.GetBonds()
+                ):
+                    shift += 5.0
+                elif nb.GetIsAromatic():
+                    shift += 8.0
+    elif hyb == Chem.HybridizationType.SP:
+        shift = 76.0 + (8.0 if n_h == 0 else -5.0)
+    else:
+        # sp3 aliphatic carbon (Grant-Paul style increments)
+        base_by_h = {3: 14.0, 2: 26.0, 1: 37.0, 0: 41.0}
+        shift = base_by_h.get(n_h, 30.0)
+        for nb in heavy_nbs:
+            z = nb.GetAtomicNum()
+            if z == 8:
+                is_acyl_o = any(
+                    any(
+                        b.GetBondType() == Chem.BondType.DOUBLE
+                        and b.GetOtherAtom(x).GetAtomicNum() == 8
+                        for b in x.GetBonds()
+                    )
+                    for x in nb.GetNeighbors()
+                    if x.GetIdx() != atom_idx and x.GetAtomicNum() == 6
+                )
+                shift += 38.0 if (is_acyl_o and n_h == 3) else (44.0 if is_acyl_o else 40.0)
+            elif z == 7:
+                shift += 32.0
+            elif z == 9:
+                shift += 62.0
+            elif z == 17:
+                shift += 31.0
+            elif z == 35:
+                shift += 19.0
+            elif z == 16:
+                shift += 21.0
+            elif z == 6:
+                if nb.GetIsAromatic():
+                    shift += 12.5
+                elif any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() in {7, 8}
+                    for b in nb.GetBonds()
+                ):
+                    shift += 17.5
+                elif nb.GetHybridization() == Chem.HybridizationType.SP2:
+                    shift += 9.5
+                else:
+                    shift += 4.5
+        if atom.IsInRingSize(3):
+            shift -= 18.0
+        elif atom.IsInRingSize(4):
+            shift -= 6.0
+
+    # Small Gasteiger electronic adjustment
+    if math.isfinite(gasteiger_q):
+        shift += 8.0 * max(-0.4, min(0.4, gasteiger_q))
+    return float(max(-10.0, min(230.0, shift)))
+
+
+def _predict_h1_atom_physics(
+    mol_h: Any,
+    conf: Any,
+    h_idx: int,
+    chelated_h: set[int],
+    gasteiger_q: float,
+    solvent: SolventSpec | None,
+) -> float:
+    """Rule- and 3D-physics-grounded 1H chemical shift estimator (zero neural weights)."""
+    Chem, _, _ = _require_rdkit()
+    h_atom = mol_h.GetAtomWithIdx(h_idx)
+    parent = h_atom.GetNeighbors()[0]
+    pz = parent.GetAtomicNum()
+
+    # Labile OH / NH / SH
+    if pz in {7, 8, 16}:
+        if h_idx in chelated_h:
+            shift = 11.2
+        elif pz == 8:
+            # Carboxylic acid vs phenol vs alcohol
+            p_nbs = [nb for nb in parent.GetNeighbors() if nb.GetAtomicNum() != 1]
+            if p_nbs and p_nbs[0].GetAtomicNum() == 6:
+                c = p_nbs[0]
+                is_acid = any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(c).GetAtomicNum() == 8
+                    for b in c.GetBonds()
+                )
+                if is_acid:
+                    shift = 11.4
+                elif c.GetIsAromatic():
+                    shift = 5.4
+                else:
+                    shift = 2.2
+            else:
+                shift = 3.5
+        elif pz == 7:
+            p_nbs = [nb for nb in parent.GetNeighbors() if nb.GetAtomicNum() != 1]
+            is_amide = any(
+                nb.GetAtomicNum() == 6
+                and any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() == 8
+                    for b in nb.GetBonds()
+                )
+                for nb in p_nbs
+            )
+            if is_amide:
+                shift = 7.6
+            elif parent.GetIsAromatic():
+                shift = 8.4
+            elif any(nb.GetIsAromatic() for nb in p_nbs):
+                shift = 4.2
+            else:
+                shift = 1.8
+        else:
+            shift = 1.6
+        if solvent is not None and not solvent.protic_exchange and h_idx not in chelated_h:
+            shift += solvent.delta_h_labile_ppm
+        return float(max(-1.0, min(16.0, shift)))
+
+    # Carbon-bound proton (C-H)
+    hyb = parent.GetHybridization()
+    heavy_nbs = [nb for nb in parent.GetNeighbors() if nb.GetAtomicNum() != 1]
+    n_h = sum(1 for nb in parent.GetNeighbors() if nb.GetAtomicNum() == 1)
+
+    has_c_dbl_o = any(
+        b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(parent).GetAtomicNum() == 8
+        for b in parent.GetBonds()
+    )
+    has_c_dbl_n = any(
+        b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(parent).GetAtomicNum() == 7
+        for b in parent.GetBonds()
+    )
+
+    if has_c_dbl_o:
+        # Aldehyde or formate
+        shift = 9.75 if any(nb.GetAtomicNum() == 6 for nb in heavy_nbs) else 8.1
+    elif has_c_dbl_n and not parent.GetIsAromatic():
+        shift = 8.15
+    elif parent.GetIsAromatic():
+        shift = 7.26
+        for nb in heavy_nbs:
+            if nb.GetIsAromatic():
+                if nb.GetAtomicNum() == 7:
+                    # Pyridine/pyrazine alpha-CH is strongly deshielded (~8.5 ppm)
+                    shift += 1.20 if nb.GetTotalDegree() == 2 else 0.35
+                elif nb.GetAtomicNum() == 8:
+                    shift += 0.20
+                for nb2 in nb.GetNeighbors():
+                    if nb2.GetIdx() == parent.GetIdx() or nb2.GetIsAromatic():
+                        continue
+                    if nb2.GetAtomicNum() == 8:
+                        shift -= 0.42
+                    elif nb2.GetAtomicNum() == 7:
+                        shift -= 0.55
+                    elif nb2.GetAtomicNum() == 6 and any(
+                        b.GetBondType() == Chem.BondType.DOUBLE
+                        and b.GetOtherAtom(nb2).GetAtomicNum() == 8
+                        for b in nb2.GetBonds()
+                    ):
+                        shift += 0.55
+        if parent.IsInRingSize(5) and not parent.IsInRingSize(6):
+            shift -= 0.65
+    elif hyb == Chem.HybridizationType.SP2:
+        shift = 5.45
+        for nb in heavy_nbs:
+            z = nb.GetAtomicNum()
+            if z == 8:
+                shift += 1.35
+            elif z == 7:
+                shift += 0.95
+            elif z == 6:
+                if nb.GetIsAromatic():
+                    shift += 0.95
+                elif any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() in {7, 8}
+                    for b in nb.GetBonds()
+                ):
+                    shift += 0.85
+    elif hyb == Chem.HybridizationType.SP:
+        shift = 2.45
+    else:
+        # sp3 C-H (Shoolery-style increments)
+        base_by_h = {3: 0.90, 2: 1.30, 1: 1.65}
+        shift = base_by_h.get(n_h, 1.35)
+        for nb in heavy_nbs:
+            z = nb.GetAtomicNum()
+            if z == 8:
+                is_ester_o = any(
+                    any(
+                        b.GetBondType() == Chem.BondType.DOUBLE
+                        and b.GetOtherAtom(x).GetAtomicNum() == 8
+                        for b in x.GetBonds()
+                    )
+                    for x in nb.GetNeighbors()
+                    if x.GetIdx() != parent.GetIdx() and x.GetAtomicNum() == 6
+                )
+                shift += 3.15 if is_ester_o else 2.55
+            elif z == 7:
+                shift += 1.95
+            elif z == 9:
+                shift += 3.30
+            elif z == 17:
+                shift += 2.45
+            elif z == 35:
+                shift += 2.25
+            elif z == 16:
+                shift += 1.55
+            elif z == 6:
+                if nb.GetIsAromatic():
+                    shift += 1.40
+                elif any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() in {7, 8}
+                    for b in nb.GetBonds()
+                ):
+                    shift += 1.25
+                elif nb.GetHybridization() == Chem.HybridizationType.SP2:
+                    shift += 0.85
+        if parent.IsInRingSize(3):
+            shift -= 0.75
+
+    # 3D magnetic anisotropy + ring current + Gasteiger charge
+    shift += _johnson_bovey_ring_current(mol_h, conf, h_idx)
+    shift += _mcconnell_carbonyl_anisotropy(mol_h, conf, h_idx)
+    if math.isfinite(gasteiger_q):
+        shift += 2.5 * max(-0.3, min(0.3, gasteiger_q))
+    if solvent is not None and solvent.a_ring != 0.0:
+        shift += 0.15 * solvent.a_ring
+    return float(max(-0.5, min(14.5, shift)))
+
+
+def _estimate_h1_multiplicity(
+    mol_h: Any, h_atom_indices: list[int], solvent: SolventSpec | None, exchanged_set: set[int]
+) -> tuple[str, list[float]]:
+    """Estimate first-order 1H multiplet code and approximate 3J_HH couplings (Hz)."""
+    Chem, _, (_, _, rdMolTransforms) = _require_rdkit()
+    rep_idx = h_atom_indices[0]
+    h_atom = mol_h.GetAtomWithIdx(rep_idx)
+    parent = h_atom.GetNeighbors()[0]
+    if parent.GetAtomicNum() in {7, 8, 16}:
+        if solvent is not None and solvent.activates_hcoh_coupling and parent.GetAtomicNum() == 8:
+            c_nbs = [nb for nb in parent.GetNeighbors() if nb.GetAtomicNum() == 6]
+            if c_nbs:
+                n_ch = sum(1 for x in c_nbs[0].GetNeighbors() if x.GetAtomicNum() == 1)
+                if n_ch == 1:
+                    return "d", [5.2]
+                if n_ch == 2:
+                    return "t", [5.5]
+                if n_ch == 3:
+                    return "q", [5.2]
+        return "br s", []
+
+    conf = mol_h.GetConformer(0)
+    vicinal_j: list[float] = []
+    # Count vicinal H neighbors on adjacent carbons (and OH in DMSO-d6)
+    for nb in parent.GetNeighbors():
+        if nb.GetAtomicNum() == 1:
+            continue
+        if nb.GetAtomicNum() == 6:
+            nb_hs = [
+                x.GetIdx()
+                for x in nb.GetNeighbors()
+                if x.GetAtomicNum() == 1 and x.GetIdx() not in h_atom_indices
+            ]
+            if not nb_hs:
+                continue
+            if parent.GetIsAromatic() and nb.GetIsAromatic():
+                j_est = 7.8
+            elif any(
+                b.GetBondType() == Chem.BondType.DOUBLE
+                for b in parent.GetBonds()
+                if b.GetOtherAtomIdx(parent.GetIdx()) == nb.GetIdx()
+            ):
+                ang = abs(
+                    rdMolTransforms.GetDihedralDeg(
+                        conf, rep_idx, parent.GetIdx(), nb.GetIdx(), nb_hs[0]
+                    )
+                )
+                j_est = 15.5 if ang > 120.0 else 10.5
+            else:
+                # Karplus approximation averaged across vicinal protons on nb
+                js = []
+                for nh in nb_hs:
+                    phi = math.radians(
+                        rdMolTransforms.GetDihedralDeg(
+                            conf, rep_idx, parent.GetIdx(), nb.GetIdx(), nh
+                        )
+                    )
+                    j_val = 7.76 * (math.cos(phi) ** 2) - 1.10 * math.cos(phi) + 1.40
+                    js.append(max(0.5, j_val))
+                j_est = sum(js) / len(js)
+            vicinal_j.extend([round(j_est, 1)] * len(nb_hs))
+        elif nb.GetAtomicNum() == 8 and solvent is not None and solvent.activates_hcoh_coupling:
+            oh_hs = [
+                x.GetIdx()
+                for x in nb.GetNeighbors()
+                if x.GetAtomicNum() == 1 and x.GetIdx() not in exchanged_set
+            ]
+            vicinal_j.extend([5.2] * len(oh_hs))
+
+    n_coup = len(vicinal_j)
+    if n_coup == 0:
+        return "s", []
+    if n_coup == 1:
+        return "d", [vicinal_j[0]]
+    if n_coup == 2:
+        if abs(vicinal_j[0] - vicinal_j[1]) <= 1.5:
+            return "t", [round(sum(vicinal_j) / 2.0, 1)]
+        return "dd", sorted(vicinal_j, reverse=True)
+    if n_coup == 3:
+        if max(vicinal_j) - min(vicinal_j) <= 1.5:
+            return "q", [round(sum(vicinal_j) / 3.0, 1)]
+        return "m", sorted(vicinal_j, reverse=True)[:3]
+    return "m", sorted(vicinal_j, reverse=True)[:3]
+
+
+def _synthesize_2d_correlations(
+    mol_h: Any,
+    topicity: dict[str, Any],
+    h_shift_by_atom: dict[int, float],
+    c_shift_by_atom: dict[int, float],
+    h_group_by_atom: dict[int, str],
+    c_group_by_atom: dict[int, str],
+    solvent: SolventSpec | None,
+    *,
+    include_4j_w: bool = False,
+    noesy_cutoff_angstrom: float = 4.0,
+) -> dict[str, list[dict[str, Any]]]:
+    """Coordinate-locked 1D-to-2D synthesis (gCOSY, edited HSQC, gHMBC, NOESY) with 0.0 ppm drift (V-08)."""
+    Chem, _, _ = _require_rdkit()
+    exchanged_h = {
+        idx
+        for grp in topicity["h_groups"]
+        if grp["exchanged_in_solvent"]
+        for idx in grp["atom_indices"]
+    }
+    chelated_h = {
+        idx for grp in topicity["h_groups"] if grp["is_chelated"] for idx in grp["atom_indices"]
+    }
+    dist_mat = Chem.GetDistanceMatrix(mol_h)
+    conf = mol_h.GetConformer(0)
+
+    # 1. Edited HSQC (exact 1-bond C-H, zero quaternary carbons)
+    hsqc_seen: set[tuple[str, str]] = set()
+    hsqc: list[dict[str, Any]] = []
+    c_dept = {idx: grp["dept_type"] for grp in topicity["c_groups"] for idx in grp["atom_indices"]}
+    for h_idx, h_ppm in h_shift_by_atom.items():
+        if h_idx in exchanged_h:
+            continue
+        parent = mol_h.GetAtomWithIdx(h_idx).GetNeighbors()[0]
+        if parent.GetAtomicNum() != 6:
+            continue
+        c_idx = parent.GetIdx()
+        key = (h_group_by_atom[h_idx], c_group_by_atom[c_idx])
+        if key in hsqc_seen:
+            continue
+        hsqc_seen.add(key)
+        dept = c_dept[c_idx]
+        hsqc.append(
+            {
+                "h_group": key[0],
+                "c_group": key[1],
+                "f2_1h_ppm": h_ppm,
+                "f1_13c_ppm": c_shift_by_atom[c_idx],
+                "dept_type": dept,
+                "phase": -1 if dept == "CH2" else 1,
+            }
+        )
+
+    # 2. gCOSY (3-bond H-C-C-H, geminal diastereotopic 2-bond H-C-H, and DMSO-d6 H-C-O-H)
+    cosy_seen: set[tuple[str, str]] = set()
+    cosy: list[dict[str, Any]] = []
+    active_h = [idx for idx in sorted(h_shift_by_atom) if idx not in exchanged_h]
+    for i, h1 in enumerate(active_h):
+        g1 = h_group_by_atom[h1]
+        p1 = mol_h.GetAtomWithIdx(h1).GetNeighbors()[0]
+        for h2 in active_h[i + 1 :]:
+            g2 = h_group_by_atom[h2]
+            if g1 == g2:
+                continue
+            d_bonds = int(round(dist_mat[h1, h2]))
+            if d_bonds not in {2, 3}:
+                continue
+            p2 = mol_h.GetAtomWithIdx(h2).GetNeighbors()[0]
+            # Suppress non-DMSO labile O-H/N-H COSY couplings
+            if p1.GetAtomicNum() in {7, 8, 16} or p2.GetAtomicNum() in {7, 8, 16}:
+                if not (solvent is not None and solvent.activates_hcoh_coupling):
+                    continue
+                if h1 in chelated_h or h2 in chelated_h:
+                    continue
+            pair = (min(g1, g2), max(g1, g2))
+            if pair in cosy_seen:
+                continue
+            cosy_seen.add(pair)
+            s1, s2 = h_shift_by_atom[h1], h_shift_by_atom[h2]
+            if (s1, g1) >= (s2, g2):
+                f2_g, f1_g, f2_ppm, f1_ppm = g1, g2, s1, s2
+            else:
+                f2_g, f1_g, f2_ppm, f1_ppm = g2, g1, s2, s1
+            cosy.append(
+                {
+                    "h1_group": f2_g,
+                    "h2_group": f1_g,
+                    "f2_1h_ppm": f2_ppm,
+                    "f1_1h_ppm": f1_ppm,
+                    "n_bonds": d_bonds,
+                }
+            )
+
+    # 3. gHMBC (2-bond and 3-bond C-H; zero 1-bond leakage; include_4j_w=False default)
+    hmbc_seen: set[tuple[str, str]] = set()
+    hmbc: list[dict[str, Any]] = []
+    allowed_hmbc_bonds = {2, 3, 4} if include_4j_w else {2, 3}
+    for h_idx in active_h:
+        p_h = mol_h.GetAtomWithIdx(h_idx).GetNeighbors()[0]
+        if p_h.GetAtomicNum() in {7, 8, 16} and not (
+            solvent is not None and solvent.activates_hcoh_coupling
+        ):
+            continue
+        hg = h_group_by_atom[h_idx]
+        for c_idx, c_ppm in c_shift_by_atom.items():
+            d_bonds = int(round(dist_mat[h_idx, c_idx]))
+            if d_bonds == 1 or d_bonds not in allowed_hmbc_bonds:
+                continue
+            # On benzene-like aromatic rings where all carbons are equivalent,
+            # record the dominant 3J(C,H) path rather than weaker 2J(C,H).
+            cg = c_group_by_atom[c_idx]
+            key = (hg, cg)
+            if key in hmbc_seen:
+                continue
+            if p_h.GetIsAromatic() and mol_h.GetAtomWithIdx(c_idx).GetIsAromatic():
+                # Check if a 3-bond path exists between hg and cg; prefer 3-bond on symmetric rings
+                if d_bonds == 2:
+                    has_3j = any(
+                        int(round(dist_mat[h_idx, c2])) == 3
+                        for c2, cg2 in c_group_by_atom.items()
+                        if cg2 == cg
+                    )
+                    if has_3j:
+                        continue
+            hmbc_seen.add(key)
+            hmbc.append(
+                {
+                    "h_group": hg,
+                    "c_group": cg,
+                    "f2_1h_ppm": h_shift_by_atom[h_idx],
+                    "f1_13c_ppm": c_ppm,
+                    "n_bonds": d_bonds,
+                }
+            )
+
+    # 4. NOESY (3D through-space H...H <= 4.0 A; keep shortest atom-pair distance per group pair)
+    noesy_best: dict[tuple[str, str], dict[str, Any]] = {}
+    for i, h1 in enumerate(active_h):
+        g1 = h_group_by_atom[h1]
+        pos1 = conf.GetAtomPosition(h1)
+        for h2 in active_h[i + 1 :]:
+            g2 = h_group_by_atom[h2]
+            if g1 == g2:
+                continue
+            dist_a = float(pos1.Distance(conf.GetAtomPosition(h2)))
+            if dist_a <= noesy_cutoff_angstrom:
+                pair = (min(g1, g2), max(g1, g2))
+                s1, s2 = h_shift_by_atom[h1], h_shift_by_atom[h2]
+                if (s1, g1) >= (s2, g2):
+                    f2_g, f1_g, f2_ppm, f1_ppm = g1, g2, s1, s2
+                else:
+                    f2_g, f1_g, f2_ppm, f1_ppm = g2, g1, s2, s1
+                dist_r = round(dist_a, 3)
+                prev = noesy_best.get(pair)
+                if prev is None or dist_r < prev["distance_angstrom"]:
+                    noesy_best[pair] = {
+                        "h1_group": f2_g,
+                        "h2_group": f1_g,
+                        "f2_1h_ppm": f2_ppm,
+                        "f1_1h_ppm": f1_ppm,
+                        "distance_angstrom": dist_r,
+                    }
+    noesy = list(noesy_best.values())
+
+    return {
+        "cosy": sorted(cosy, key=lambda r: (r["f2_1h_ppm"], r["f1_1h_ppm"])),
+        "hsqc": sorted(hsqc, key=lambda r: (r["f2_1h_ppm"], r["f1_13c_ppm"])),
+        "hmbc": sorted(hmbc, key=lambda r: (r["f2_1h_ppm"], r["f1_13c_ppm"])),
+        "noesy": sorted(noesy, key=lambda r: (r["distance_angstrom"], r["f2_1h_ppm"])),
+    }
+
+
+def _check_sota_5fold_available() -> tuple[bool, str]:
+    ckpt_dir = os.environ.get("MEASURE_NMR_CHECKPOINT_DIR", "").strip()
+    if not ckpt_dir:
+        return (
+            False,
+            "sota_5fold neural inference adapter is not yet implemented "
+            "(and MEASURE_NMR_CHECKPOINT_DIR is not configured); use physics_fallback",
+        )
+    return (
+        False,
+        "sota_5fold neural inference adapter is not yet implemented in this release; "
+        "use physics_fallback",
+    )
+
+
+def simulate_nmr_1d_2d(
+    structure: str,
+    *,
+    solvent: SolventSpec | None = None,
+    engine: str = "physics_fallback",
+    apply_calibration: bool = False,
+    include_2d: bool = True,
+    include_4j_w: bool = False,
+    n_conformers: int = 3,
+    seed: int = 42,
+    input_format: str = "auto",
+) -> dict[str, Any]:
+    """Forward-simulate 1D 1H/13C shifts and coordinate-locked 2D correlations."""
+    if engine not in SUPPORTED_FORWARD_ENGINES:
+        raise ValueError(
+            f"Unsupported forward engine {engine!r}; choose from {SUPPORTED_FORWARD_ENGINES}"
+        )
+    if engine == "sota_5fold":
+        _, reason = _check_sota_5fold_available()
+        raise RuntimeError(
+            f"Forward engine 'sota_5fold' is unavailable ({reason}); "
+            "refusing silent fallback to physics_fallback"
+        )
+
+    Chem, AllChem, _ = _require_rdkit()
+    mol = parse_structure_input(structure, input_format=input_format)
+    mol_no_h = Chem.RemoveHs(mol)
+    topicity = perceive_topicity(mol_no_h, solvent=solvent)
+    mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
+        mol_no_h, n_conformers=n_conformers, seed=seed
+    )
+    AllChem.ComputeGasteigerCharges(mol_h)
+    chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
+
+    # Boltzmann-averaged per-atom shifts
+    atom_h_shifts: dict[int, float] = {}
+    atom_c_shifts: dict[int, float] = {}
+
+    for atom in mol_h.GetAtoms():
+        idx = atom.GetIdx()
+        z = atom.GetAtomicNum()
+        try:
+            q = float(atom.GetProp("_GasteigerCharge"))
+        except Exception:
+            q = 0.0
+        if not math.isfinite(q):
+            q = 0.0
+        if z == 6:
+            atom_c_shifts[idx] = _predict_c13_atom_physics(mol_h, idx, q, solvent)
+        elif z == 1:
+            avg_h = 0.0
+            for cid, weight in weighted_confs:
+                conf = mol_h.GetConformer(cid)
+                avg_h += weight * _predict_h1_atom_physics(mol_h, conf, idx, chelated_h, q, solvent)
+            atom_h_shifts[idx] = avg_h
+
+    # Symmetry-pool within equivalence groups so equivalent atoms have identical shifts
+    h_shift_by_atom: dict[int, float] = {}
+    h_group_by_atom: dict[int, str] = {}
+    exchanged_set = {
+        idx
+        for grp in topicity["h_groups"]
+        if grp["exchanged_in_solvent"]
+        for idx in grp["atom_indices"]
+    }
+    predicted_1h: list[dict[str, Any]] = []
+    for grp in topicity["h_groups"]:
+        idxs = grp["atom_indices"]
+        pooled = sum(atom_h_shifts[i] for i in idxs) / len(idxs)
+        if (
+            apply_calibration
+            and grp["is_labile"]
+            and not grp["is_chelated"]
+            and solvent is not None
+        ):
+            # Optional empirical-Bayes labile shrinkage (never double-shifts Table S4 delta_h)
+            pooled = 0.85 * pooled + 0.15 * 4.5
+        pooled_r = round(float(pooled), 4)
+        for i in idxs:
+            h_shift_by_atom[i] = pooled_r
+            h_group_by_atom[i] = grp["group_id"]
+        mult, j_hz = _estimate_h1_multiplicity(mol_h, idxs, solvent, exchanged_set)
+        predicted_1h.append(
+            {
+                "group_id": grp["group_id"],
+                "shift_ppm": pooled_r,
+                "n_protons": grp["n_protons"],
+                "multiplicity": mult,
+                "j_hz": j_hz,
+                "is_labile": grp["is_labile"],
+                "is_chelated": grp["is_chelated"],
+                "exchanged_in_solvent": grp["exchanged_in_solvent"],
+                "atom_indices": idxs,
+                "parent_atom_indices": grp["parent_atom_indices"],
+            }
+        )
+
+    c_shift_by_atom: dict[int, float] = {}
+    c_group_by_atom: dict[int, str] = {}
+    predicted_13c: list[dict[str, Any]] = []
+    for grp in topicity["c_groups"]:
+        idxs = grp["atom_indices"]
+        pooled = sum(atom_c_shifts[i] for i in idxs) / len(idxs)
+        pooled_r = round(float(pooled), 3)
+        for i in idxs:
+            c_shift_by_atom[i] = pooled_r
+            c_group_by_atom[i] = grp["group_id"]
+        predicted_13c.append(
+            {
+                "group_id": grp["group_id"],
+                "shift_ppm": pooled_r,
+                "n_carbons": grp["n_carbons"],
+                "dept_type": grp["dept_type"],
+                "atom_indices": idxs,
+            }
+        )
+
+    correlations_2d: dict[str, list[dict[str, Any]]] | None = None
+    if include_2d:
+        correlations_2d = _synthesize_2d_correlations(
+            mol_h,
+            topicity,
+            h_shift_by_atom,
+            c_shift_by_atom,
+            h_group_by_atom,
+            c_group_by_atom,
+            solvent,
+            include_4j_w=include_4j_w,
+        )
+
+    return {
+        "engine": engine,
+        "apply_calibration": bool(apply_calibration),
+        "embed_path": embed_path,
+        "n_conformers": len(weighted_confs),
+        "solvent": solvent.canonical_name if solvent is not None else None,
+        "predicted_1h": sorted(predicted_1h, key=lambda r: -r["shift_ppm"]),
+        "predicted_13c": sorted(predicted_13c, key=lambda r: -r["shift_ppm"]),
+        "correlations_2d": correlations_2d,
+    }
