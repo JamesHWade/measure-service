@@ -5,6 +5,40 @@ Results are stored with the method, input digest, backend versions, warnings
 and code fingerprints. The initial checks use synthetic traces with known
 expectations. They do not establish performance on every instrument or matrix.
 
+## Preprocess any stored traces
+
+`measurement_process_dataset` applies up to ten steps in order and saves the
+result as a new dataset. The original does not change. Use the new dataset ID
+with any analysis tool.
+
+| Step | What it does |
+| --- | --- |
+| `trim`, `resample` | Keep an axis range; interpolate onto an even grid |
+| `despike` | Replace isolated spikes |
+| `baseline` | Subtract `ends`, `als`, `airpls`, `arpls`, `iarpls`, `snip` or `polynomial` |
+| `smooth` | Savitzky–Golay, moving average or median |
+| `derivative` | First or second derivative by the axis |
+| `normalize` | `area`, `sum`, `max`, `vector`, `snv` or `msc` |
+
+For example, this corrects a drifting SEC baseline before
+`measurement_analyze_sec`:
+
+```text
+{"title": "PS-100k, baseline corrected",
+ "steps": [{"step": "trim", "range": [8, 20]},
+           {"step": "baseline", "method": "ends"}]}
+```
+
+Each step is one `measure` recipe step. The response and the source record
+include the equivalent R code, which reproduces the result in an R session. The
+record also keeps the parent dataset ID and digest. Read it with
+`measurement_read_source`. Signal units follow the steps: a derivative of `mV`
+over `min` becomes `mV/min`, and an area-normalized trace becomes `1/min`.
+
+Windows are in points and `spacing` is in axis units. `msc` compares traces, so
+it needs at least two traces of one channel on one grid. No step chooses its own
+settings; plot or inspect the result before relying on it.
+
 ## Chromatogram processing
 
 `measurement_analyze_chromatogram` supports no baseline correction or asymmetric

@@ -106,6 +106,7 @@ _CATALOG_ROWS = (
     ("measurement_register_long_csv", "traces"),
     ("measurement_list_local_files", "traces"),
     ("measurement_register_local_files", "traces"),
+    ("measurement_process_dataset", "traces"),
     ("measurement_inspect_dataset", "traces"),
     ("measurement_read_source", "evidence"),
     ("measurement_create_chromatogram_batch", "batches"),
@@ -406,6 +407,15 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "register",
         declaration="Registers 1D traces from operator-approved local instrument files with their digests.",
         requires_r_backend=True,
+    ),
+    "measurement_process_dataset": ToolApplicability(
+        scope="data_record",
+        workflow_stage="process",
+        accepted_record_kinds=("dataset",),
+        dimensionality=("1d_trace",),
+        task_categories=("chromatogram", "sec"),
+        requires_r_backend=True,
+        declaration="Applies fixed preprocessing steps to the 1D traces of a dataset and registers the result as a new dataset.",
     ),
     "measurement_inspect_dataset": ToolApplicability(
         scope="data_record",

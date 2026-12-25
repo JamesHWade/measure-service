@@ -1025,6 +1025,127 @@ read_local_files <- function(input) {
   )
 }
 
+# One recipe step as a call. Operations and settings are validated by the
+# service; only the names below can run.
+recipe_step_call <- function(step) {
+  value <- function(name, default) {
+    if (is.null(step[[name]])) default else step[[name]]
+  }
+  axis_range <- if (!is.null(step$range)) as_num(step$range)
+  switch(
+    step$step,
+    trim = call("step_measure_trim", range = axis_range),
+    resample = as.call(c(
+      quote(step_measure_resample),
+      list(spacing = step$spacing),
+      if (!is.null(axis_range)) list(range = axis_range)
+    )),
+    despike = call(
+      "step_measure_despike",
+      window = as.integer(step$window),
+      threshold = step$threshold,
+      max_width = as.integer(step$max_width)
+    ),
+    baseline = switch(
+      step$method,
+      ends = call(
+        "step_measure_baseline_gpc",
+        left_frac = value("end_fraction", 0.05),
+        right_frac = value("end_fraction", 0.05)
+      ),
+      als = call(
+        "step_measure_baseline_als",
+        lambda = value("stiffness", 1e6),
+        p = value("asymmetry", 0.01)
+      ),
+      airpls = call(
+        "step_measure_baseline_airpls",
+        lambda = value("stiffness", 1e5)
+      ),
+      arpls = call(
+        "step_measure_baseline_arpls",
+        lambda = value("stiffness", 1e5)
+      ),
+      iarpls = call(
+        "step_measure_baseline_iarpls",
+        lambda = value("stiffness", 1e6)
+      ),
+      snip = call(
+        "step_measure_baseline_snip",
+        iterations = as.integer(value("iterations", 40))
+      ),
+      polynomial = call(
+        "step_measure_baseline_poly",
+        degree = as.integer(value("degree", 2)),
+        max_iter = 20L
+      )
+    ),
+    smooth = switch(
+      step$method,
+      savitzky_golay = call(
+        "step_measure_savitzky_golay",
+        window_side = as.integer((step$window - 1) / 2),
+        degree = as.integer(step$degree)
+      ),
+      moving_average = call(
+        "step_measure_smooth_ma",
+        window = as.integer(step$window)
+      ),
+      median = call(
+        "step_measure_smooth_median",
+        window = as.integer(step$window)
+      )
+    ),
+    derivative = call(
+      "step_measure_derivative",
+      order = as.integer(step$order)
+    ),
+    normalize = switch(
+      step$method,
+      area = call("step_measure_normalize_auc"),
+      sum = call("step_measure_normalize_sum"),
+      max = call("step_measure_normalize_max"),
+      vector = call("step_measure_normalize_vector"),
+      snv = call("step_measure_snv"),
+      msc = call("step_measure_msc")
+    )
+  )
+}
+
+run_recipe <- function(input) {
+  data <- tibble::tibble(trace = seq_along(input$traces))
+  data$signal <- measure::new_measure_list(lapply(input$traces, function(x) {
+    measure::new_measure_tbl(
+      location = as_num(x$axis),
+      value = as_num(x$signal)
+    )
+  }))
+  rec <- recipes::recipe(~., data = data)
+  code <- "recipe(~., data = traces)"
+  for (step in input$steps) {
+    command <- recipe_step_call(step)
+    if (is.null(command)) {
+      stop("Unsupported recipe step.")
+    }
+    code <- c(code, paste(deparse(command, width.cutoff = 500L), collapse = ""))
+    operation <- getExportedValue("measure", as.character(command[[1L]]))
+    rec <- do.call(
+      operation,
+      c(list(rec), as.list(command)[-1L], list(measures = "signal"))
+    )
+  }
+  out <- recipes::bake(recipes::prep(rec), new_data = NULL)
+  list(
+    traces = lapply(out$signal, function(x) {
+      list(axis = I(x$location), signal = I(x$value))
+    }),
+    r_code = paste(code, collapse = " |>\n  "),
+    packages = package_versions(),
+    installed_r_code_md5 = package_code_fingerprints(),
+    r_version = as.character(getRversion())
+  )
+}
+
 analyze <- function(input) {
   if (identical(input$operation, "capabilities")) {
     return(list(
@@ -1092,6 +1213,10 @@ analyze <- function(input) {
 
   if (identical(input$operation, "read_local_files")) {
     return(read_local_files(input))
+  }
+
+  if (identical(input$operation, "recipe")) {
+    return(run_recipe(input))
   }
 
   if (identical(input$operation, "inspect_acquisition")) {

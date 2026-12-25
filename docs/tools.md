@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 105 tools.
+The current catalog contains 106 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -85,6 +85,7 @@ The current catalog contains 105 tools.
 | `measurement_nmr_verify_multimodal` | `nmr` | `request` | write | creates new record |
 | `measurement_predict_retention` | `retention` | `model_id`, `method_id`, `idempotency_key` | write | idempotent |
 | `measurement_preview_result_table` | `experiments` | `spec` | read | idempotent |
+| `measurement_process_dataset` | `traces` | `dataset_id`, `recipe` | write | creates new record |
 | `measurement_quantify_chromatogram_batch` | `batches` | `batch_id`, `method` | read | idempotent |
 | `measurement_quantify_peak` | `traces` | `analysis_id`, `peak_id`, `method` | write | creates new record |
 | `measurement_read_analysis_data` | `evidence` | `analysis_id`, `kind` | read | idempotent |
@@ -402,6 +403,10 @@ Calculate and retain ideal retention times for an owned constant-flow binary inl
 ### `measurement_preview_result_table`
 
 Parse explicitly mapped CSV outcomes without writing or resolving target records; preview does not reserve current attempt revisions. No values or statuses are inferred.
+
+### `measurement_process_dataset`
+
+Apply baseline, smoothing, derivative, normalization or grid steps to stored traces and save the result as a new dataset for any analysis tool. The original stays unchanged; the new source record keeps the steps, the parent digest and equivalent R code.
 
 ### `measurement_quantify_chromatogram_batch`
 
