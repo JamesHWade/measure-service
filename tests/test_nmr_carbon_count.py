@@ -45,13 +45,19 @@ def test_hidden_and_coupled_lines_are_not_evidence():
 
 
 def test_para_isomer_is_found_from_its_symmetry():
-    # Six lines: C=O, four ring environments and a methyl. Textbook shifts of
-    # paracetamol in DMSO-d6, where the meta and ortho isomers would give eight.
+    # Textbook shifts of paracetamol in DMSO-d6: six carbon lines, where the meta
+    # and ortho isomers would give eight. Without the count, meta ranks first.
     lines = [167.8, 153.4, 131.3, 121.0, 115.2, 24.0]
     result = verify_candidate_pool(
         formula="C8H9NO2",
         solvent_name="DMSO-d6",
-        experimental_1h_peaks=[],
+        experimental_1h_peaks=[
+            {"shift_ppm": 9.66, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 9.15, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 7.34, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 6.68, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 1.98, "multiplicity": "s", "integral_h": 3.0},
+        ],
         experimental_13c_peaks=lines,
         candidates=[
             {"label": "ortho", "structure": "CC(=O)Nc1ccccc1O"},
