@@ -146,6 +146,7 @@ def diagnose_candidate_residuals(
                 "abs_error_ppm": m["abs_error_ppm"],
                 "dept_type": m.get("dept_type"),
                 "group_id": m.get("group_id"),
+                "atom_indices": list(m.get("atom_indices", [])),
                 "epistemic_std_ppm": c_std_by_gid.get(m.get("group_id")),
                 "unmatched": m["unmatched"],
             }

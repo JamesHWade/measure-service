@@ -359,7 +359,7 @@ def _candidate_score(
     mae_13c = align_13c["mae_ppm"]
     if mae_1h is None and mae_13c is None:
         return 0.0
-    score = 100.0
+    score = float(confidence_cap)
     if mae_13c is not None:
         # 13C MAE: 1.5 ppm -> ~6 pt penalty; 5 ppm -> ~20 pt penalty
         score -= min(55.0, 4.0 * mae_13c)

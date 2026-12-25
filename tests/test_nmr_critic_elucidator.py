@@ -144,6 +144,7 @@ def test_diagnose_and_closed_loop_critic_recovers_ethyl_acetate_from_wrong_seed(
     assert "ester_orientation_flip" in ops
     assert len(diag["worst_13c_outliers"]) >= 1
     assert diag["worst_13c_outliers"][0]["dept_type"] is not None
+    assert len(diag["worst_13c_outliers"][0]["atom_indices"]) >= 1
 
     # Closed-loop critic starts ONLY from wrong isomer methyl propionate (CCC(=O)OC)
     # and recovers ethyl acetate (CCOC(=O)C) autonomously.
