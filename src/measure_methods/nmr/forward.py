@@ -236,21 +236,22 @@ def _predict_c13_atom_physics(
             for b in atom.GetBonds()
             if b.GetBondType() == Chem.BondType.SINGLE and b.GetOtherAtom(atom).GetAtomicNum() == 7
         )
-        if n_h == 1:
-            shift = 194.0 if any(nb.GetIsAromatic() for nb in heavy_nbs) else 201.0
-        elif o_single >= 2:
+        if o_single >= 2:
             shift = 155.0
         elif n_single >= 2:
             shift = 158.0
         elif o_single == 1 and n_single == 1:
             shift = 156.5
         elif o_single == 1:
-            # Ester / lactone / carboxylic acid
+            # Formate / formic acid / ester / lactone / carboxylic acid
             has_oh = any(
                 nb.GetAtomicNum() == 8 and any(x.GetAtomicNum() == 1 for x in nb.GetNeighbors())
                 for nb in heavy_nbs
             )
-            shift = 176.0 if has_oh else 169.5
+            if n_h == 1:
+                shift = 166.0 if has_oh else 161.0
+            else:
+                shift = 176.0 if has_oh else 169.5
             if any(
                 nb.GetIsAromatic() or nb.GetHybridization() == Chem.HybridizationType.SP2
                 for nb in heavy_nbs
@@ -258,9 +259,13 @@ def _predict_c13_atom_physics(
             ):
                 shift -= 4.5
         elif n_single == 1:
-            shift = 169.5
+            # Formamide (~162.5 ppm) vs generic amide (~169.5 ppm)
+            shift = 162.5 if n_h == 1 else 169.5
             if any(nb.GetIsAromatic() for nb in heavy_nbs if nb.GetAtomicNum() == 6):
                 shift -= 3.5
+        elif n_h >= 1:
+            # True aldehyde (C-CHO or H2C=O)
+            shift = 194.0 if any(nb.GetIsAromatic() for nb in heavy_nbs) else 201.0
         else:
             # Ketone
             conj = sum(

@@ -571,6 +571,64 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     )
     assert g_complete_under["passed_constitutional"] is False
 
+    # Formate esters (COC=O) and formamides (CN(C)C=O) must NOT be misclassified as ~201 ppm aldehydes
+    sim_formate = simulate_nmr_1d_2d("COC=O", solvent=solv_cdcl3, include_2d=False)
+    formate_co = max(g["shift_ppm"] for g in sim_formate["predicted_13c"])
+    assert 155.0 <= formate_co <= 170.0
+
+    sim_dmf = simulate_nmr_1d_2d("CN(C)C=O", solvent=solv_cdcl3, include_2d=False)
+    dmf_co = max(g["shift_ppm"] for g in sim_dmf["predicted_13c"])
+    assert 155.0 <= dmf_co <= 170.0
+
+    sim_ald = simulate_nmr_1d_2d("CC=O", solvent=solv_cdcl3, include_2d=False)
+    ald_co = max(g["shift_ppm"] for g in sim_ald["predicted_13c"])
+    assert ald_co >= 195.0
+
+
+def test_session_reuse_validates_sample_identity_and_preserves_per_evaluation_spec(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    ev1 = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            formula="C4H8O2",
+            solvent="CDCl3",
+            experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+            candidates=[nmr_sessions.NMRCandidateInput(structure="CCOC(=O)C")],
+        ),
+    )
+    # Reusing session with mismatched formula or solvent must fail closed
+    with pytest.raises(ValueError, match="start a new session"):
+        nmr_sessions.verify_and_record_nmr_session(
+            "alice",
+            nmr_sessions.NMRVerifyRequest(
+                session_id=ev1["session_id"],
+                formula="C4H8O2",
+                solvent="DMSO-d6",
+                experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+                candidates=[nmr_sessions.NMRCandidateInput(structure="CCOC(=O)C")],
+            ),
+        )
+    # Reusing session with same sample/solvent and revised peak list persists each
+    # evaluation's own immutable spec distinctly in get_nmr_session()
+    ev2 = nmr_sessions.verify_and_record_nmr_session(
+        "alice",
+        nmr_sessions.NMRVerifyRequest(
+            session_id=ev1["session_id"],
+            formula="C4H8O2",
+            solvent="CDCl3",
+            experimental_13c_peaks=[171.2, 60.5, 21.1, 14.3],
+            candidates=[nmr_sessions.NMRCandidateInput(structure="CCOC(=O)C")],
+        ),
+    )
+    sess = nmr_sessions.get_nmr_session("alice", ev1["session_id"])
+    assert len(sess["evaluations"]) == 2
+    assert sess["evaluations"][0]["spec"]["experimental_13c_peaks"] == [171.1, 60.4, 21.0, 14.2]
+    assert sess["evaluations"][1]["spec"]["experimental_13c_peaks"] == [171.2, 60.5, 21.1, 14.3]
+    assert sess["evaluations"][0]["spec_sha256"] != sess["evaluations"][1]["spec_sha256"]
+    assert ev2["spec_sha256"] == sess["evaluations"][1]["spec_sha256"]
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
