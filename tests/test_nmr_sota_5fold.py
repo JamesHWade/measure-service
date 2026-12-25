@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -25,7 +26,9 @@ def _write_synthetic_nmrnet_dir(root: Path) -> Path:
 
     root.mkdir(parents=True, exist_ok=True)
     vocab = ["[PAD]", "[CLS]", "[SEP]", "[UNK]", "C", "N", "O", "S", "H", "Cl", "F"]
-    (root / "mol_dict.txt").write_text("\n".join(vocab) + "\n", encoding="utf-8")
+    dict_path = root / "mol_dict.txt"
+    dict_path.write_text("\n".join(vocab) + "\n", encoding="utf-8")
+    dict_sha = hashlib.sha256(dict_path.read_bytes()).hexdigest()
     vocab_size = len(vocab) + 1  # includes [MASK]
 
     ensembles: dict[str, dict] = {}
@@ -55,7 +58,7 @@ def _write_synthetic_nmrnet_dir(root: Path) -> Path:
                 "dtype": "float16",
                 "encoder_layers": 2,
                 "node_head_name": "nmr_head",
-                "sha256": f"{fold_idx:064x}",
+                "sha256": hashlib.sha256(pt_file.read_bytes()).hexdigest(),
             }
         ensembles[nuc] = {
             "scaler_file": f"{nuc}/scaler.json",
@@ -69,6 +72,7 @@ def _write_synthetic_nmrnet_dir(root: Path) -> Path:
         "zenodo_record_id": "synthetic-unit-test",
         "zenodo_doi": "10.5281/zenodo.synthetic",
         "dict_file": "mol_dict.txt",
+        "dict_sha256": dict_sha,
         "ensembles": ensembles,
     }
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -203,16 +207,58 @@ def test_sota_5fold_rejects_non_finite_neural_outputs_without_fallback(tmp_path,
     torch = pytest.importorskip("torch")
 
     ckpt_dir = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_nan")
-    # Inject NaN into fold 0 of H head output bias so neural inference produces NaN
+    # Inject NaN into fold 0 of H head output bias and update its manifest digest so
+    # digest verification passes and non-finite output rejection is exercised directly.
     pt_file = ckpt_dir / "H" / "fold_0.pt"
     sd = torch.load(pt_file, map_location="cpu", weights_only=True)
     sd["node_classification_heads.nmr_head.out_proj.bias"] = torch.tensor(
         [float("nan")], dtype=torch.float16
     )
     torch.save(sd, pt_file)
+    manifest_path = ckpt_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["ensembles"]["H"]["folds"]["0"]["sha256"] = hashlib.sha256(
+        pt_file.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_dir))
     monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
 
     with pytest.raises(RuntimeError, match="non-finite prediction.*refusing silent fallback"):
+        simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
+
+
+@pytest.mark.nmr_backend
+def test_sota_5fold_verifies_checkpoint_and_dict_sha256_before_loading(tmp_path, monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    torch = pytest.importorskip("torch")
+
+    # 1. Tampering with a checkpoint tensor while leaving manifest.json unchanged fails closed
+    ckpt_tampered = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_tampered_pt")
+    pt_file = ckpt_tampered / "H" / "fold_0.pt"
+    sd = torch.load(pt_file, map_location="cpu", weights_only=True)
+    sd["node_classification_heads.nmr_head.out_proj.bias"] = (
+        sd["node_classification_heads.nmr_head.out_proj.bias"] + 1.0
+    )
+    torch.save(sd, pt_file)
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_tampered))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+
+    st_bad_pt = inspect_sota_5fold_checkpoints()
+    assert st_bad_pt.available is False
+    assert "SHA-256 digest mismatch" in st_bad_pt.reason
+    with pytest.raises(RuntimeError, match="SHA-256 digest mismatch"):
+        simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
+
+    # 2. Tampering with mol_dict.txt also fails closed
+    ckpt_bad_dict = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_tampered_dict")
+    (ckpt_bad_dict / "mol_dict.txt").write_text("[PAD]\n[CLS]\n[SEP]\n[UNK]\nC\n", encoding="utf-8")
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_bad_dict))
+
+    st_bad_dict = inspect_sota_5fold_checkpoints()
+    assert st_bad_dict.available is False
+    assert "SHA-256 digest mismatch" in st_bad_dict.reason
+    with pytest.raises(RuntimeError, match="SHA-256 digest mismatch"):
         simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
