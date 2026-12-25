@@ -685,3 +685,38 @@ def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypat
                 engine="sota_5fold",
             ),
         )
+
+
+def test_partial_split_proton_group_integral_enforces_upper_bound_only():
+    from measure_methods.nmr.scoring import align_1h_hungarian
+
+    preds = [
+        {
+            "group_id": "H1",
+            "shift_ppm": 1.0,
+            "n_protons": 2,
+            "multiplicity": "m",
+            "is_labile": False,
+            "parent_atom_indices": [0],
+        }
+    ]
+    # Two split observations mapped to the same 2H group where only one supplies integral_h=1.0
+    # must incur zero penalty (partial integral upper bound satisfied: 1.0 <= 2.0).
+    aligned_ok = align_1h_hungarian(
+        [
+            {"shift_ppm": 0.9, "integral_h": 1.0},
+            {"shift_ppm": 1.1},
+        ],
+        preds,
+    )
+    assert aligned_ok["mean_integral_rel_error"] == pytest.approx(0.0)
+
+    # Exceeding the 2H upper bound (e.g., 4.0 > 2.0) even with partial integrals is penalized.
+    aligned_excess = align_1h_hungarian(
+        [
+            {"shift_ppm": 0.9, "integral_h": 4.0},
+            {"shift_ppm": 1.1},
+        ],
+        preds,
+    )
+    assert aligned_excess["mean_integral_rel_error"] == pytest.approx(0.5)

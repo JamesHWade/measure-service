@@ -8,6 +8,7 @@ remains strictly clean.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from .forward import simulate_nmr_1d_2d
@@ -22,7 +23,7 @@ from .scoring import (
 )
 from .solvents import resolve_solvent
 from .spectra_1d import detect_unexplained_resonances
-from .stoichiometry import summarize_stoichiometry
+from .stoichiometry import parse_formula, summarize_stoichiometry
 
 # Exact IUPAC monoisotopic atomic masses (Da) for common organic / main-group elements
 MONOISOTOPIC_MASS: dict[str, float] = {
@@ -766,11 +767,13 @@ def verify_multimodal_candidate_pool(
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            het_13c_allowance = 4 * (int(counts.get("F", 0)) + int(counts.get("P", 0)))
             unexplained = detect_unexplained_resonances(
                 a1h,
                 a13c,
                 excluded_1h_intervals=excluded_1h_intervals,
                 excluded_13c_intervals=excluded_13c_intervals,
+                allowed_extra_13c_lines=het_13c_allowance,
             )
             res_2d = score_measured_2d_planes(
                 sim["correlations_2d"] or {},
@@ -839,6 +842,18 @@ def verify_multimodal_candidate_pool(
                 if gate16_failed and topicity_info
                 else None
             )
+            het_13c_allowance = 0
+            if stoich is not None:
+                het_13c_allowance = 4 * (
+                    int(stoich.counts.get("F", 0)) + int(stoich.counts.get("P", 0))
+                )
+            elif std.get("formula"):
+                try:
+                    raw_f = re.sub(r"[+-]\d*$", "", str(std["formula"]).strip())
+                    f_counts, _ = parse_formula(raw_f)
+                    het_13c_allowance = 4 * (int(f_counts.get("F", 0)) + int(f_counts.get("P", 0)))
+                except ValueError:
+                    het_13c_allowance = 0
             unexplained = detect_unexplained_resonances(
                 a1h,
                 a13c,
@@ -846,6 +861,7 @@ def verify_multimodal_candidate_pool(
                 excluded_13c_intervals=excluded_13c_intervals,
                 observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
                 candidate_total_carbons=cand_total_c,
+                allowed_extra_13c_lines=het_13c_allowance,
             )
             base_1d_score = 0.0
             res_2d = {
