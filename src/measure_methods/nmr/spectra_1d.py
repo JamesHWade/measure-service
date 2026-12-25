@@ -648,10 +648,12 @@ def detect_unexplained_resonances(
     c13_residual_threshold_ppm: float = 12.0,
     observed_13c_peaks: list[float] | tuple[float, ...] = (),
     candidate_total_carbons: int | None = None,
+    allowed_extra_13c_lines: int = 0,
 ) -> dict[str, Any]:
     """Surface unexplained extra resonances as explicit mixture/impurity ambiguity warnings."""
     excl_1h = _normalize_excluded_intervals(excluded_1h_intervals)
     excl_13c = _normalize_excluded_intervals(excluded_13c_intervals)
+    het_allowance = max(0, int(allowed_extra_13c_lines))
     flagged: list[dict[str, Any]] = []
 
     for m in alignment_1h.get("matches", []):
@@ -677,36 +679,59 @@ def detect_unexplained_resonances(
             )
 
     c13_matches = alignment_13c.get("matches", [])
+    unmatched_c13_entries: list[dict[str, Any]] = []
     for m in c13_matches:
         obs = m.get("obs_ppm")
         if obs is None or _in_any_interval(float(obs), excl_13c):
             continue
         unmatched = bool(m.get("unmatched", False))
         err = float(m.get("abs_error_ppm") or 0.0)
-        if unmatched or err >= c13_residual_threshold_ppm:
+        if unmatched:
+            unmatched_c13_entries.append(
+                {
+                    "nucleus": "13C",
+                    "obs_ppm": round(float(obs), 3),
+                    "pred_ppm": m.get("pred_ppm"),
+                    "abs_error_ppm": round(err, 3),
+                    "unmatched": True,
+                    "reason": (
+                        "Unmatched extra 13C resonance outside candidate carbon stoichiometry"
+                        + (
+                            f" and 19F/31P splitting allowance (+{het_allowance})"
+                            if het_allowance > 0
+                            else ""
+                        )
+                    ),
+                }
+            )
+        elif err >= c13_residual_threshold_ppm:
             flagged.append(
                 {
                     "nucleus": "13C",
                     "obs_ppm": round(float(obs), 3),
                     "pred_ppm": m.get("pred_ppm"),
                     "abs_error_ppm": round(err, 3),
-                    "unmatched": unmatched,
+                    "unmatched": False,
                     "reason": (
-                        "Unmatched extra 13C resonance outside candidate carbon stoichiometry"
-                        if unmatched
-                        else f"Large unexplained 13C residual ({err:.2f} ppm >= {c13_residual_threshold_ppm:.1f} ppm)"
+                        f"Large unexplained 13C residual ({err:.2f} ppm >= {c13_residual_threshold_ppm:.1f} ppm)"
                     ),
                 }
             )
 
+    het_explained_13c = min(len(unmatched_c13_entries), het_allowance)
+    if len(unmatched_c13_entries) > het_allowance:
+        flagged.extend(unmatched_c13_entries[het_allowance:])
+
     # When RDKIT_GATE_16 rejects a candidate before alignment because observed 13C peaks
-    # exceed the candidate's carbon count, preserve the count-derived mixture diagnostic.
+    # exceed the candidate's carbon count plus heteronuclear splitting allowance, preserve
+    # the count-derived mixture diagnostic.
     if not c13_matches and observed_13c_peaks and candidate_total_carbons is not None:
         active_13c = [
             float(v) for v in observed_13c_peaks if not _in_any_interval(float(v), excl_13c)
         ]
-        if len(active_13c) > int(candidate_total_carbons):
-            n_excess = len(active_13c) - int(candidate_total_carbons)
+        max_allowed_c = int(candidate_total_carbons) + het_allowance
+        if len(active_13c) > max_allowed_c:
+            n_excess = len(active_13c) - max_allowed_c
             flagged.append(
                 {
                     "nucleus": "13C",
@@ -716,10 +741,11 @@ def detect_unexplained_resonances(
                     "unmatched": True,
                     "n_observed_13c": len(active_13c),
                     "candidate_total_carbons": int(candidate_total_carbons),
+                    "allowed_extra_13c_lines": het_allowance,
                     "n_excess": n_excess,
                     "reason": (
                         f"Observed {len(active_13c)} non-excluded 13C resonance(s) exceed "
-                        f"candidate carbon count ({int(candidate_total_carbons)}) by {n_excess}"
+                        f"candidate carbon limit ({max_allowed_c}) by {n_excess}"
                     ),
                 }
             )
@@ -742,6 +768,7 @@ def detect_unexplained_resonances(
     return {
         "mixture_or_impurity_warning": bool(has_unmatched),
         "has_unexplained_resonances": bool(flagged),
+        "heteronuclear_13c_splitting_explained": int(het_explained_13c),
         "n_flagged": len(flagged),
         "warning": warning_msg,
         "flagged_resonances": flagged,
