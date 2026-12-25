@@ -172,9 +172,22 @@ def resolve(name: str, roots: dict[str, Path]) -> Path:
         raise refused
     if path.is_dir() and not _is_run_folder(path):
         raise ValueError(f"{name!r} is a folder; name the runs inside it")
-    if not path.is_dir() and not path.is_file():
+    if path.is_dir():
+        _require_contained(path, name)
+    elif not path.is_file():
         raise refused
     return path
+
+
+def _require_contained(folder: Path, name: str) -> None:
+    """Refuse a run folder with a link in it, which could lead anywhere."""
+    for scanned, (parent, folders, files) in enumerate(os.walk(folder)):
+        for item in (*folders, *files):
+            member = Path(parent, item)
+            if member.is_symlink() or not (member.is_dir() or member.is_file()):
+                raise ValueError(f"{name!r} contains a link or special file and was not read")
+        if scanned > MAX_SCANNED:
+            raise ValueError(f"{name!r} has too many folders")
 
 
 def list_files(folder: str | None, pattern: str | None, limit: int) -> dict[str, Any]:
@@ -299,7 +312,7 @@ def read_dataset(
                     f"{name} states the axis unit {axis_unit!r}, not {request.axis_unit!r}"
                 )
             # The reader and the service must have seen the same bytes.
-            source = path.parent / curve["source_name"]
+            source = (path.parent / curve["source_name"]).resolve()
             if path != source and path not in source.parents:
                 raise ValueError("The reader reported a source outside the requested run")
             digest = _sha256(source)
