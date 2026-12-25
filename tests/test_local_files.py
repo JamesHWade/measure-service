@@ -185,6 +185,13 @@ def test_batches_of_imported_traces_can_be_exported(runs, tmp_path, monkeypatch,
     assert document["datasets"][0]["source"]["kind"] == "local_files"
 
 
+def test_injection_ids_stay_unique():
+    unique = local_files._unique_stems
+    assert unique(["r/a.csv", "r/b.csv"]) == ["a", "b"]
+    assert unique(["r/x/a.csv", "r/y/a.csv"]) == ["r:x:a", "r:y:a"]
+    assert unique(["r/a.csv", "r/a.txt"]) == ["r:a.csv", "r:a.txt"]
+
+
 def test_units_are_never_guessed(runs):
     curve = _curve(runs / "a.csv")
     with pytest.raises(ValueError, match="does not state a unit"):
