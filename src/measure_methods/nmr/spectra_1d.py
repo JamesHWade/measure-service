@@ -182,12 +182,153 @@ def _find_local_maxima_1d(
     ]
 
 
+def filter_1h_peaks_by_exclusions(
+    peaks_1h: list[dict[str, Any]],
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter 1H peak observations falling inside declared excluded solvent intervals."""
+    excl = _normalize_excluded_intervals(excluded_intervals)
+    if not excl:
+        return list(peaks_1h), 0
+    kept = [pk for pk in peaks_1h if not _in_any_interval(float(pk["shift_ppm"]), excl)]
+    return kept, len(peaks_1h) - len(kept)
+
+
+def filter_13c_peaks_by_exclusions(
+    peaks_13c: list[float],
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> tuple[list[float], int]:
+    """Filter 13C peak observations falling inside declared excluded solvent intervals."""
+    excl = _normalize_excluded_intervals(excluded_intervals)
+    if not excl:
+        return [float(v) for v in peaks_13c], 0
+    kept = [float(v) for v in peaks_13c if not _in_any_interval(float(v), excl)]
+    return kept, len(peaks_13c) - len(kept)
+
+
+def _spans_excluded_interval(ppm_a: float, ppm_b: float, excluded: list[dict[str, Any]]) -> bool:
+    lo, hi = (ppm_a, ppm_b) if ppm_a <= ppm_b else (ppm_b, ppm_a)
+    return any(not (iv["hi_ppm"] < lo or iv["lo_ppm"] > hi) for iv in excluded)
+
+
+def group_1h_multiplet_lines(
+    raw_peaks: list[dict[str, Any]],
+    *,
+    frequency_mhz: float | None = None,
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    cluster_ppm: float | None = None,
+    max_span_ppm: float | None = None,
+) -> list[dict[str, Any]]:
+    """Collapse resolved 1H spin-spin multiplet sub-lines into multiplet-level peaks."""
+    if not raw_peaks:
+        return []
+    excl = _normalize_excluded_intervals(excluded_intervals)
+    if cluster_ppm is None:
+        cluster_ppm = (
+            max(0.025, min(0.080, 20.0 / float(frequency_mhz)))
+            if frequency_mhz is not None and frequency_mhz > 0.0
+            else 0.040
+        )
+    if max_span_ppm is None:
+        max_span_ppm = (
+            max(0.14, min(0.30, 55.0 / float(frequency_mhz)))
+            if frequency_mhz is not None and frequency_mhz > 0.0
+            else 0.18
+        )
+
+    ordered = sorted(raw_peaks, key=lambda p: -float(p["raw_ppm"]))
+    clusters: list[list[dict[str, Any]]] = [[ordered[0]]]
+    for pk in ordered[1:]:
+        cur_cluster = clusters[-1]
+        prev_ppm = float(cur_cluster[-1]["raw_ppm"])
+        head_ppm = float(cur_cluster[0]["raw_ppm"])
+        cur_ppm = float(pk["raw_ppm"])
+        if (
+            abs(prev_ppm - cur_ppm) <= cluster_ppm
+            and abs(head_ppm - cur_ppm) <= max_span_ppm
+            and not _spans_excluded_interval(prev_ppm, cur_ppm, excl)
+        ):
+            cur_cluster.append(pk)
+        else:
+            clusters.append([pk])
+
+    grouped: list[dict[str, Any]] = []
+    for cl in clusters:
+        weights = [max(float(p["intensity"]), 1e-12) for p in cl]
+        w_sum = sum(weights)
+        centroid = sum(float(p["raw_ppm"]) * w for p, w in zip(cl, weights)) / w_sum
+        apex_int = max(float(p["intensity"]) for p in cl)
+        k = len(cl)
+        mult: str | None = None
+        j_hz: list[float] = []
+        if k >= 2:
+            gaps_ppm = [
+                abs(float(cl[i]["raw_ppm"]) - float(cl[i + 1]["raw_ppm"])) for i in range(k - 1)
+            ]
+            gaps_hz = (
+                [g * float(frequency_mhz) for g in gaps_ppm]
+                if frequency_mhz is not None and frequency_mhz > 0.0
+                else []
+            )
+            min_gap = min(gaps_ppm)
+            max_gap = max(gaps_ppm)
+            uniform = min_gap > 1e-9 and (max_gap / min_gap) <= 1.35
+            ints = [float(p["intensity"]) for p in cl]
+            if k == 2:
+                mult = "d" if (min(ints) / max(max(ints), 1e-12)) >= 0.40 else "m"
+                if gaps_hz:
+                    j_hz = [round(gaps_hz[0], 2)]
+            elif k == 3:
+                if uniform and ints[1] >= ints[0] and ints[1] >= ints[2]:
+                    mult = "t"
+                    if gaps_hz:
+                        j_hz = [round(sum(gaps_hz) / len(gaps_hz), 2)]
+                else:
+                    mult = "m"
+            elif k == 4:
+                if uniform and min(ints[1], ints[2]) > max(ints[0], ints[3]):
+                    mult = "q"
+                    if gaps_hz:
+                        j_hz = [round(sum(gaps_hz) / len(gaps_hz), 2)]
+                elif (
+                    abs(gaps_ppm[0] - gaps_ppm[2]) / max(gaps_ppm[0], gaps_ppm[2], 1e-9) <= 0.35
+                    and (min(ints) / max(max(ints), 1e-12)) >= 0.40
+                ):
+                    mult = "dd"
+                    if gaps_hz:
+                        j_small = 0.5 * (gaps_hz[0] + gaps_hz[2])
+                        j_large = gaps_hz[0] + gaps_hz[1]
+                        j_hz = sorted([round(j_large, 2), round(j_small, 2)], reverse=True)
+                else:
+                    mult = "m"
+            else:
+                mult = "m"
+                if uniform and gaps_hz:
+                    j_hz = [round(sum(gaps_hz) / len(gaps_hz), 2)]
+            j_hz = [j for j in j_hz if 0.0 < j <= 500.0]
+
+        grouped.append(
+            {
+                "raw_ppm": centroid,
+                "shift_ppm": round(centroid, 4),
+                "intensity": apex_int,
+                "multiplicity": mult,
+                "j_hz": j_hz,
+                "line_count": k,
+                "sub_peaks_ppm": [round(float(p["raw_ppm"]), 4) for p in cl],
+            }
+        )
+    return grouped
+
+
 def extract_initial_1d_peaks(
     ppm: list[float],
     intensity: list[float],
     *,
     nucleus: str = "1H",
     excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    frequency_mhz: float | None = None,
+    group_multiplets: bool = True,
     prominence_fraction: float = 0.02,
     min_separation_ppm: float | None = None,
     saturation_threshold: float | None = None,
@@ -205,8 +346,16 @@ def extract_initial_1d_peaks(
     max_y = max(valid_ys)
     noise_sigma = _robust_noise_sigma(valid_ys)
     min_height = max(prominence_fraction * max_y, 5.0 * noise_sigma)
+    is_1h = nucleus.upper() == "1H"
     if min_separation_ppm is None:
-        min_separation_ppm = 0.015 if nucleus.upper() == "1H" else 0.15
+        if is_1h:
+            min_separation_ppm = (
+                min(0.012, 2.5 / float(frequency_mhz))
+                if frequency_mhz is not None and frequency_mhz > 0.0
+                else 0.010
+            )
+        else:
+            min_separation_ppm = 0.15
 
     raw_peaks = _find_local_maxima_1d(
         xs,
@@ -217,26 +366,40 @@ def extract_initial_1d_peaks(
     )
     sat_flag, sat_count = _detect_flat_top_saturation(valid_ys, saturation_threshold)
 
+    effective_peaks = (
+        group_1h_multiplet_lines(
+            raw_peaks,
+            frequency_mhz=frequency_mhz,
+            excluded_intervals=excl,
+        )
+        if (is_1h and group_multiplets)
+        else raw_peaks
+    )
+
     peaks_out: list[dict[str, Any]] = []
-    for pk in raw_peaks:
+    for pk in effective_peaks:
         pk_int = float(pk["intensity"])
         snr = float(pk_int / noise_sigma) if noise_sigma > 0.0 else 999.0
         rel_int = float(pk_int / max_y) if max_y > 0.0 else 0.0
-        peaks_out.append(
-            {
-                "shift_ppm": round(float(pk["shift_ppm"]), 4),
-                "intensity": _round_scale_aware(pk_int, 4),
-                "rel_intensity": round(rel_int, 4),
-                "snr": round(min(snr, 9999.0), 2),
-                "multiplicity": None,
-                "integral_h": None,
-            }
-        )
+        entry: dict[str, Any] = {
+            "shift_ppm": round(float(pk["shift_ppm"]), 4),
+            "intensity": _round_scale_aware(pk_int, 4),
+            "rel_intensity": round(rel_int, 4),
+            "snr": round(min(snr, 9999.0), 2),
+            "multiplicity": pk.get("multiplicity"),
+            "integral_h": None,
+            "j_hz": list(pk.get("j_hz", [])),
+        }
+        if "line_count" in pk:
+            entry["line_count"] = int(pk["line_count"])
+            entry["sub_peaks_ppm"] = list(pk.get("sub_peaks_ppm", []))
+        peaks_out.append(entry)
 
     return {
         "nucleus": nucleus,
         "n_points": len(xs),
         "n_masked_points": sum(1 for y in masked_ys if y is None),
+        "n_raw_lines": len(raw_peaks),
         "noise_sigma": _round_scale_aware(noise_sigma, 6),
         "max_intensity": _round_scale_aware(float(max_y), 4),
         "saturation_detected": sat_flag,
