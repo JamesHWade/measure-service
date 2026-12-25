@@ -2072,6 +2072,24 @@ async def measurement_nmr_refine_candidates(
     return await asyncio.to_thread(nmr_sessions.refine_nmr_candidates, owner, request)
 
 
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_nmr_import_evidence_bundle(
+    request: nmr_sessions.NMRImportEvidenceBundleRequest, ctx: Context
+) -> dict[str, Any]:
+    """Atomically ingest a digest-pinned measure-nmr-evidence/1 JSON bundle from R measure, registering all nested 1D spectra and 2D planes under one validated specimen_id."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.import_nmr_evidence_bundle, owner, request)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_export_report(
+    request: nmr_sessions.NMRExportReportRequest, ctx: Context
+) -> dict[str, Any]:
+    """Render a self-contained zero-dependency offline HTML verification audit report (mirror spectra, parity plots, measured 1D windows, 2D maps, and SHA-256 provenance) from an owned evaluation."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.export_nmr_report, owner, request)
+
+
 mcp.validate_tool_catalog()
 
 app = wrap_http(

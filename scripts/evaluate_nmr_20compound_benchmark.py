@@ -712,6 +712,328 @@ def _ik27(smi: str) -> str:
     return Chem.MolToInchiKey(m) if m is not None else ""
 
 
+def _mirror_ik27(smi: str) -> str:
+    """InChIKey-27 of the exact mirror-image enantiomer (indistinguishable in achiral NMR)."""
+    from rdkit import Chem
+
+    m = Chem.MolFromSmiles(smi)
+    if m is None:
+        return ""
+    inv = Chem.Mol(m)
+    for atom in inv.GetAtoms():
+        tag = atom.GetChiralTag()
+        if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+        elif tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+    Chem.AssignStereochemistry(inv, cleanIt=True, force=True)
+    return Chem.MolToInchiKey(inv)
+
+
+# 10 additional hard 3D stereochemical, diastereomeric, bridged bicyclic, terpene,
+# and (E)/(Z) geometric isomer cases (#154) testing conformer-aware 3D NMRNet + NOESY.
+STEREO_10_CASES: tuple[dict[str, Any], ...] = (
+    {
+        "case_id": "21_trans_cinnamic_acid",
+        "true_label": "trans_cinnamic_acid",
+        "true_smiles": "O=C(O)/C=C/c1ccccc1",
+        "wrong_seed": "O=C(O)/C=C\\c1ccccc1",
+        "require_stereo_match": True,
+        "formula": "C9H8O2",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 7.79, "multiplicity": "d", "integral_h": 1.0, "j_hz": [16.0]},
+            {"shift_ppm": 7.55, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 7.40, "multiplicity": "m", "integral_h": 3.0},
+            {"shift_ppm": 6.45, "multiplicity": "d", "integral_h": 1.0, "j_hz": [16.0]},
+        ],
+        "peaks_13c": [172.4, 147.1, 134.1, 130.8, 129.0, 128.4, 117.3],
+        "ir_bands": [
+            {"wavenumber_cm1": 1685.0, "intensity": "strong"},
+            {"wavenumber_cm1": 3020.0, "intensity": "broad"},
+        ],
+        "ir_absent": ["nitrile_or_alkyne"],
+        "candidates": [
+            {"label": "trans_cinnamic_acid", "structure": "O=C(O)/C=C/c1ccccc1"},
+            {"label": "cis_cinnamic_acid", "structure": "O=C(O)/C=C\\c1ccccc1"},
+            {"label": "2_vinylbenzoic_acid", "structure": "C=Cc1ccccc1C(=O)O"},
+            {"label": "phenyl_acrylate", "structure": "C=CC(=O)Oc1ccccc1"},
+        ],
+    },
+    {
+        "case_id": "22_menthol",
+        "true_label": "menthol",
+        "true_smiles": "C[C@@H]1CC[C@@H](C(C)C)[C@H](O)C1",
+        "wrong_seed": "C[C@@H]1CC[C@@H](C(C)C)[C@@H](O)C1",
+        "require_stereo_match": True,
+        "formula": "C10H20O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 3.41, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.18, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.97, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.65, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.42, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.11, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 0.97, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 0.92, "multiplicity": "d", "integral_h": 3.0},
+            {"shift_ppm": 0.90, "multiplicity": "d", "integral_h": 3.0},
+            {"shift_ppm": 0.81, "multiplicity": "d", "integral_h": 3.0},
+        ],
+        "peaks_13c": [71.5, 50.1, 45.1, 34.6, 31.6, 25.8, 23.2, 22.2, 21.0, 16.1],
+        "hsqc": [
+            {"f2_ppm": 3.41, "f1_ppm": 71.5, "sign": +1},
+            {"f2_ppm": 2.18, "f1_ppm": 25.8, "sign": +1},
+            {"f2_ppm": 1.97, "f1_ppm": 45.1, "sign": -1},
+            {"f2_ppm": 1.65, "f1_ppm": 34.6, "sign": -1},
+            {"f2_ppm": 1.42, "f1_ppm": 31.6, "sign": +1},
+            {"f2_ppm": 1.11, "f1_ppm": 50.1, "sign": +1},
+            {"f2_ppm": 0.92, "f1_ppm": 22.2, "sign": +1},
+            {"f2_ppm": 0.90, "f1_ppm": 21.0, "sign": +1},
+            {"f2_ppm": 0.81, "f1_ppm": 16.1, "sign": +1},
+        ],
+        "hsqc_sign": "edited_ch_pos_ch2_neg",
+        "ir_bands": [{"wavenumber_cm1": 3350.0, "intensity": "broad"}],
+        "ir_absent": ["carbonyl_co"],
+        "candidates": [
+            {"label": "menthol", "structure": "C[C@@H]1CC[C@@H](C(C)C)[C@H](O)C1"},
+            {"label": "neomenthol", "structure": "C[C@@H]1CC[C@@H](C(C)C)[C@@H](O)C1"},
+            {"label": "isomenthol", "structure": "C[C@@H]1CC[C@H](C(C)C)[C@@H](O)C1"},
+            {"label": "neoisomenthol", "structure": "C[C@@H]1CC[C@H](C(C)C)[C@H](O)C1"},
+        ],
+    },
+    {
+        "case_id": "23_borneol",
+        "true_label": "endo_borneol",
+        "true_smiles": "CC1(C)[C@@H]2CC[C@@]1(C)[C@@H](O)C2",
+        "wrong_seed": "CC1(C)[C@@H]2CC[C@@]1(C)[C@H](O)C2",
+        "require_stereo_match": True,
+        "formula": "C10H18O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 4.00, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.28, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.88, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.73, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.62, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.26, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 0.95, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 0.87, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 0.86, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 0.85, "multiplicity": "s", "integral_h": 3.0},
+        ],
+        "peaks_13c": [77.3, 49.5, 48.0, 45.1, 39.0, 28.3, 25.9, 20.2, 18.7, 13.3],
+        "ir_bands": [{"wavenumber_cm1": 3340.0, "intensity": "broad"}],
+        "ir_absent": ["carbonyl_co"],
+        "candidates": [
+            {"label": "endo_borneol", "structure": "CC1(C)[C@@H]2CC[C@@]1(C)[C@@H](O)C2"},
+            {"label": "exo_isoborneol", "structure": "CC1(C)[C@@H]2CC[C@@]1(C)[C@H](O)C2"},
+            {"label": "alpha_terpineol", "structure": "CC1=CC[C@@H](C(C)(C)O)CC1"},
+            {"label": "fenchol", "structure": "CC1(C)[C@H](O)[C@@]2(C)CC[C@@H]1C2"},
+        ],
+    },
+    {
+        "case_id": "24_trans_4_tbu_cyclohexanol",
+        "true_label": "trans_4_tbu_cyclohexanol",
+        "true_smiles": "CC(C)(C)[C@H]1CC[C@H](O)CC1",
+        "wrong_seed": "CC(C)(C)[C@H]1CC[C@@H](O)CC1",
+        "require_stereo_match": True,
+        "formula": "C10H20O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 3.52, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.01, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.78, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.22, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.04, "multiplicity": "m", "integral_h": 3.0},
+            {"shift_ppm": 0.85, "multiplicity": "s", "integral_h": 9.0},
+        ],
+        "peaks_13c": [71.2, 47.2, 35.6, 32.3, 27.6, 25.6],
+        "ir_bands": [{"wavenumber_cm1": 3350.0, "intensity": "broad"}],
+        "ir_absent": ["carbonyl_co"],
+        "candidates": [
+            {"label": "trans_4_tbu_cyclohexanol", "structure": "CC(C)(C)[C@H]1CC[C@H](O)CC1"},
+            {"label": "cis_4_tbu_cyclohexanol", "structure": "CC(C)(C)[C@H]1CC[C@@H](O)CC1"},
+            {"label": "menthol", "structure": "C[C@@H]1CC[C@@H](C(C)C)[C@H](O)C1"},
+            {"label": "2_tbu_cyclohexanol", "structure": "CC(C)(C)[C@@H]1CCCC[C@@H]1O"},
+        ],
+    },
+    {
+        "case_id": "25_trans_stilbene",
+        "true_label": "trans_stilbene",
+        "true_smiles": "c1ccc(/C=C/c2ccccc2)cc1",
+        "wrong_seed": "c1ccc(/C=C\\c2ccccc2)cc1",
+        "require_stereo_match": True,
+        "formula": "C14H12",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 7.52, "multiplicity": "d", "integral_h": 4.0},
+            {"shift_ppm": 7.36, "multiplicity": "t", "integral_h": 4.0},
+            {"shift_ppm": 7.26, "multiplicity": "t", "integral_h": 2.0},
+            {"shift_ppm": 7.11, "multiplicity": "s", "integral_h": 2.0},
+        ],
+        "peaks_13c": [137.4, 128.7, 128.7, 127.6, 126.5],
+        "ir_bands": [],
+        "ir_absent": ["carbonyl_co", "hydroxyl_or_nh"],
+        "candidates": [
+            {"label": "trans_stilbene", "structure": "c1ccc(/C=C/c2ccccc2)cc1"},
+            {"label": "cis_stilbene", "structure": "c1ccc(/C=C\\c2ccccc2)cc1"},
+            {"label": "1_1_diphenylethylene", "structure": "C=C(c1ccccc1)c1ccccc1"},
+            {"label": "9_10_dihydrophenanthrene", "structure": "c1ccc2c(c1)CCc1ccccc1-2"},
+        ],
+    },
+    {
+        "case_id": "26_trans_anethole",
+        "true_label": "trans_anethole",
+        "true_smiles": "C/C=C/c1ccc(OC)cc1",
+        "wrong_seed": "C/C=C\\c1ccc(OC)cc1",
+        "require_stereo_match": True,
+        "formula": "C10H12O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 7.27, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 6.84, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 6.35, "multiplicity": "d", "integral_h": 1.0},
+            {"shift_ppm": 6.09, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 3.79, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.86, "multiplicity": "d", "integral_h": 3.0},
+        ],
+        "peaks_13c": [158.6, 130.8, 130.4, 127.0, 123.5, 113.9, 55.3, 18.4],
+        "ir_bands": [],
+        "ir_absent": ["carbonyl_co", "hydroxyl_or_nh"],
+        "candidates": [
+            {"label": "trans_anethole", "structure": "C/C=C/c1ccc(OC)cc1"},
+            {"label": "cis_anethole", "structure": "C/C=C\\c1ccc(OC)cc1"},
+            {"label": "estragole", "structure": "C=CCc1ccc(OC)cc1"},
+            {"label": "ortho_trans_anethole", "structure": "C/C=C/c1ccccc1OC"},
+        ],
+    },
+    {
+        "case_id": "27_camphor",
+        "true_label": "camphor",
+        "true_smiles": "CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2",
+        "wrong_seed": "CC1(C)[C@@H]2CC[C@@]1(C)CC2=O",
+        "formula": "C10H16O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 2.35, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.09, "multiplicity": "t", "integral_h": 1.0},
+            {"shift_ppm": 1.95, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.84, "multiplicity": "d", "integral_h": 1.0},
+            {"shift_ppm": 1.68, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.40, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.34, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 0.96, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 0.91, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 0.84, "multiplicity": "s", "integral_h": 3.0},
+        ],
+        "peaks_13c": [219.6, 57.7, 46.8, 43.3, 43.1, 29.9, 27.1, 19.8, 19.2, 9.2],
+        "ir_bands": [{"wavenumber_cm1": 1742.0, "intensity": "strong"}],
+        "ir_absent": ["hydroxyl_or_nh"],
+        "candidates": [
+            {"label": "camphor", "structure": "CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2"},
+            {"label": "epicamphor", "structure": "CC1(C)[C@@H]2CC[C@@]1(C)CC2=O"},
+            {"label": "fenchone", "structure": "CC1(C)[C@@H]2CC[C@](C)(C2)C1=O"},
+            {"label": "pulegone", "structure": "C[C@@H]1CCC(=C(C)C)C(=O)C1"},
+        ],
+    },
+    {
+        "case_id": "28_limonene",
+        "true_label": "limonene",
+        "true_smiles": "C=C(C)[C@@H]1CCC(=CC1)C",
+        "wrong_seed": "C=C(C)[C@@H]1CC(=CCC1)C",
+        "formula": "C10H16",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 5.40, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 4.70, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 2.08, "multiplicity": "m", "integral_h": 3.0},
+            {"shift_ppm": 1.97, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.78, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.73, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.65, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.48, "multiplicity": "m", "integral_h": 1.0},
+        ],
+        "peaks_13c": [150.2, 133.7, 120.7, 108.4, 41.1, 30.8, 30.6, 27.9, 23.5, 20.8],
+        "hsqc": [
+            {"f2_ppm": 5.40, "f1_ppm": 120.7, "sign": +1},
+            {"f2_ppm": 4.70, "f1_ppm": 108.4, "sign": -1},
+            {"f2_ppm": 2.08, "f1_ppm": 41.1, "sign": +1},
+            {"f2_ppm": 1.73, "f1_ppm": 20.8, "sign": +1},
+            {"f2_ppm": 1.65, "f1_ppm": 23.5, "sign": +1},
+        ],
+        "hsqc_sign": "edited_ch_pos_ch2_neg",
+        "ir_bands": [],
+        "ir_absent": ["carbonyl_co", "hydroxyl_or_nh"],
+        "candidates": [
+            {"label": "limonene", "structure": "C=C(C)[C@@H]1CCC(=CC1)C"},
+            {"label": "alpha_pinene", "structure": "CC1=CC[C@@H]2C[C@H]1C2(C)C"},
+            {"label": "beta_pinene", "structure": "C=C1CC[C@@H]2C[C@H]1C2(C)C"},
+            {"label": "gamma_terpinene", "structure": "CC(C)C1=CCC(C)=CC1"},
+        ],
+    },
+    {
+        "case_id": "29_carvone",
+        "true_label": "carvone",
+        "true_smiles": "C=C(C)[C@@H]1CC=C(C)C(=O)C1",
+        "wrong_seed": "C=C(C)[C@@H]1C=C(C)C(=O)CC1",
+        "formula": "C10H14O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 6.75, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 4.80, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 4.75, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 2.69, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.58, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.44, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.35, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 2.28, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 1.78, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.75, "multiplicity": "s", "integral_h": 3.0},
+        ],
+        "peaks_13c": [199.7, 146.7, 144.6, 135.4, 110.4, 43.1, 42.4, 31.2, 20.5, 15.6],
+        "ir_bands": [{"wavenumber_cm1": 1678.0, "intensity": "strong"}],
+        "ir_absent": ["hydroxyl_or_nh"],
+        "candidates": [
+            {"label": "carvone", "structure": "C=C(C)[C@@H]1CC=C(C)C(=O)C1"},
+            {"label": "perillaldehyde", "structure": "C=C(C)[C@@H]1CCC(C=O)=CC1"},
+            {"label": "thymol", "structure": "Cc1ccc(C(C)C)c(O)c1"},
+            {"label": "carvacrol", "structure": "Cc1ccc(C(C)C)cc1O"},
+        ],
+    },
+    {
+        "case_id": "30_geraniol",
+        "true_label": "geraniol",
+        "true_smiles": "CC(C)=CCC/C(C)=C/CO",
+        "wrong_seed": "CC(C)=CCC/C(C)=C\\CO",
+        "require_stereo_match": True,
+        "formula": "C10H18O",
+        "solvent": "CDCl3",
+        "peaks_1h": [
+            {"shift_ppm": 5.41, "multiplicity": "t", "integral_h": 1.0},
+            {"shift_ppm": 5.09, "multiplicity": "t", "integral_h": 1.0},
+            {"shift_ppm": 4.14, "multiplicity": "d", "integral_h": 2.0},
+            {"shift_ppm": 2.10, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 2.03, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.68, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.67, "multiplicity": "s", "integral_h": 3.0},
+            {"shift_ppm": 1.60, "multiplicity": "s", "integral_h": 3.0},
+        ],
+        "peaks_13c": [139.8, 131.8, 124.0, 123.5, 59.4, 39.6, 26.4, 25.7, 17.7, 16.3],
+        "ir_bands": [{"wavenumber_cm1": 3330.0, "intensity": "broad"}],
+        "ir_absent": ["carbonyl_co"],
+        "candidates": [
+            {"label": "geraniol", "structure": "CC(C)=CCC/C(C)=C/CO"},
+            {"label": "nerol", "structure": "CC(C)=CCC/C(C)=C\\CO"},
+            {"label": "linalool", "structure": "C=CC(C)(O)CCC=C(C)C"},
+            {"label": "citronellal", "structure": "CC(C)=CCCC(C)CC=O"},
+        ],
+    },
+)
+
+FROZEN_30_CASES: tuple[dict[str, Any], ...] = FROZEN_20_CASES + STEREO_10_CASES
+
+
 def _ik14(smi: str) -> str:
     return _ik27(smi).split("-")[0]
 
@@ -730,9 +1052,14 @@ def _make_ms_for_true(smi: str) -> dict[str, Any]:
     }
 
 
-def _eval_engine_suite(engine: str, *, run_critic: bool = True) -> dict[str, Any]:
+def _eval_engine_suite(
+    engine: str,
+    *,
+    run_critic: bool = True,
+    cases: tuple[dict[str, Any], ...] = FROZEN_20_CASES,
+) -> dict[str, Any]:
     t0 = time.monotonic()
-    n = len(FROZEN_20_CASES)
+    n = len(cases)
     fwd_h_maes: list[float] = []
     fwd_c_maes: list[float] = []
     fwd_h_stds: list[float] = []
@@ -752,18 +1079,32 @@ def _eval_engine_suite(engine: str, *, run_critic: bool = True) -> dict[str, Any
     critic_tanimoto: list[float] = []
     per_case: list[dict[str, Any]] = []
 
-    for case in FROZEN_20_CASES:
+    for case in cases:
         solv, _ = resolve_solvent(case["solvent"])
         true_smi = case["true_smiles"]
         true_ik14 = _ik14(true_smi)
         true_ik27 = _ik27(true_smi)
-        # Match full InChIKey-27 for geometric (E)/(Z) case (#20), InChIKey-14 otherwise
-        require_stereo_match = case["case_id"] == "20_cinnamaldehyde"
+        mirror_ik27 = _mirror_ik27(true_smi)
+        # Match relative stereochemistry (InChIKey-27 or its achiral-NMR-identical enantiomer)
+        # for geometric (E)/(Z) and 3D diastereomer cases; InChIKey-14 otherwise.
+        require_stereo_match = bool(
+            case.get("require_stereo_match") or case["case_id"] == "20_cinnamaldehyde"
+        )
 
         def _is_match(row: dict[str, Any]) -> bool:
             if require_stereo_match:
-                return str(row.get("inchikey_27", "")) == true_ik27
+                return str(row.get("inchikey_27", "")) in {true_ik27, mirror_ik27}
             return str(row.get("inchikey_14", "")) == true_ik14
+
+        # Verify that the closed-loop refinement seed genuinely fails the match predicate
+        # before any refinement runs (never allow an already-matching seed to inflate recovery).
+        seed_ik27 = _ik27(case["wrong_seed"])
+        seed_row = {"inchikey_27": seed_ik27, "inchikey_14": seed_ik27.split("-")[0]}
+        if _is_match(seed_row):
+            raise ValueError(
+                f"Benchmark case {case['case_id']!r} has wrong_seed {case['wrong_seed']!r} "
+                f"that already satisfies the match predicate for {true_smi!r}"
+            )
 
         # 1. Forward shift MAE on true structure
         sim = simulate_nmr_1d_2d(true_smi, solvent=solv, engine=engine, include_2d=False)
@@ -960,7 +1301,13 @@ def _eval_engine_suite(engine: str, *, run_critic: bool = True) -> dict[str, Any
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run 20-compound frozen blind NMR benchmark (physics vs 5-fold 3D NMRNet)"
+        description="Run 20/30-compound frozen blind NMR benchmark (physics vs 5-fold 3D NMRNet)"
+    )
+    parser.add_argument(
+        "--suite",
+        choices=["20", "stereo", "30"],
+        default="20",
+        help="Benchmark suite: '20' (constitutional), 'stereo' (10 3D stereochem/terpene), or '30' (combined)",
     )
     parser.add_argument(
         "--engines",
@@ -981,23 +1328,36 @@ def main() -> None:
     engines = args.engines or (
         ["physics_fallback", "sota_5fold"] if sota_status.available else ["physics_fallback"]
     )
+    selected_cases = (
+        FROZEN_20_CASES
+        if args.suite == "20"
+        else (STEREO_10_CASES if args.suite == "stereo" else FROZEN_30_CASES)
+    )
+    suite_label = (
+        "20-Compound"
+        if args.suite == "20"
+        else ("10-Compound Stereo/Terpene" if args.suite == "stereo" else "30-Compound")
+    )
 
     results: dict[str, Any] = {
-        "schema": "measure-nmr-20compound-benchmark/1",
+        "schema": "measure-nmr-20compound-benchmark/1"
+        if args.suite == "20"
+        else f"measure-nmr-{args.suite}compound-benchmark/1",
+        "suite": args.suite,
         "blind_isolation": True,
         "sota_5fold_checkpoints": sota_status.as_dict(),
         "engines": {},
     }
     with blind_file_isolation():
         for eng in engines:
-            res = _eval_engine_suite(eng, run_critic=not args.skip_critic)
+            res = _eval_engine_suite(eng, run_critic=not args.skip_critic, cases=selected_cases)
             results["engines"][eng] = res
             fwd = res["forward_accuracy"]
             i1d = res["inverse_1d_only"]
             imm = res["inverse_multimodal_1d_2d_ms_ir"]
             crt = res["de_novo_critic_refinement"]
             nc = res["negative_controls"]
-            print(f"\n=== 20-Compound Blind Benchmark: {eng} ({res['elapsed_seconds']}s) ===")
+            print(f"\n=== {suite_label} Blind Benchmark: {eng} ({res['elapsed_seconds']}s) ===")
             print(
                 f"  Forward MAE     : 1H = {fwd['mean_1h_mae_ppm']:.4f} ppm "
                 f"(std={fwd['mean_1h_epistemic_std_ppm']}) | "
