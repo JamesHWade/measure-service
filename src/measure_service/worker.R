@@ -1,5 +1,6 @@
 # A constrained R worker for the separations MCP prototype. JSON is exchanged
-# over stdin/stdout; neither file paths nor R expressions come from the caller.
+# over stdin/stdout; R expressions never come from the caller. File paths come only
+# from the service, which has already confined them to operator-approved folders.
 suppressPackageStartupMessages(library(jsonlite))
 
 input <- fromJSON(
@@ -914,6 +915,90 @@ batch_quantitation <- function(input) {
   )
 }
 
+local_reader_support <- function() {
+  requireNamespace("measure", quietly = TRUE) &&
+    all(
+      c("measure_read_delim", "measure_read_chromatogram") %in%
+        getNamespaceExports("measure")
+    )
+}
+
+read_local_file <- function(path, layout, wavelengths) {
+  if (!is.null(layout)) {
+    signals <- layout$signal_columns
+    columns <- unlist(lapply(signals, function(x) x$column))
+    names(columns) <- vapply(signals, function(x) x$channel, character(1))
+    record <- measure::measure_read_delim(
+      path,
+      location = layout$axis_column,
+      value = columns,
+      decimal = layout$decimal
+    )
+    record$curves$value_unit <- vapply(
+      signals,
+      function(x) if (is.null(x$signal_unit)) NA_character_ else x$signal_unit,
+      character(1)
+    )
+    return(record)
+  }
+  if (tolower(tools::file_ext(path)) %in% c("jdx", "jcamp")) {
+    return(measure::measure_read_jcamp(path, "s", "i", "signal", "c", "f"))
+  }
+  if (tolower(tools::file_ext(path)) %in% c("csv", "tsv", "txt")) {
+    stop("A text export needs a column layout in `text`.")
+  }
+  if (!requireNamespace("chromConverter", quietly = TRUE)) {
+    stop("Vendor files need the chromConverter R package.")
+  }
+  measure::measure_read_chromatogram(path, wavelength = wavelengths)
+}
+
+read_local_files <- function(input) {
+  if (!local_reader_support()) {
+    stop("The installed measure cannot read instrument files; update it.")
+  }
+  wavelengths <- if (is.null(input$wavelengths_nm)) {
+    NULL
+  } else {
+    as_num(input$wavelengths_nm)
+  }
+  runs <- lapply(input$files, function(path) {
+    record <- tryCatch(
+      read_local_file(path, input$layout, wavelengths),
+      error = function(e) {
+        stop(basename(path), ": ", conditionMessage(e), call. = FALSE)
+      }
+    )
+    curves <- record$curves
+    list(
+      curves = lapply(seq_len(nrow(curves)), function(i) {
+        source <- match(curves$source_id[[i]], record$sources$source_id)
+        channel <- match(curves$channel_id[[i]], record$channels$channel_id)
+        list(
+          channel = curves$channel_id[[i]],
+          detector = native_nullable(record$channels$channel_name[channel]),
+          axis_unit = native_nullable(curves$axis_unit[i]),
+          signal_unit = native_nullable(curves$value_unit[i]),
+          source_name = record$sources$source_name[[source]],
+          source_sha256 = record$sources$source_sha256[[source]],
+          axis = I(curves$.measures[[i]]$location),
+          signal = I(curves$.measures[[i]]$value)
+        )
+      })
+    )
+  })
+  list(
+    runs = runs,
+    packages = package_versions(),
+    installed_r_code_md5 = package_code_fingerprints(),
+    chromconverter = if (requireNamespace("chromConverter", quietly = TRUE)) {
+      as.character(utils::packageVersion("chromConverter"))
+    } else {
+      NULL
+    }
+  )
+}
+
 analyze <- function(input) {
   if (identical(input$operation, "capabilities")) {
     return(list(
@@ -949,6 +1034,9 @@ analyze <- function(input) {
           c("measure_parser", "validate_measure_parser_declaration") %in%
             getNamespaceExports("measure")
         ),
+      local_file_support = local_reader_support(),
+      vendor_file_support = local_reader_support() &&
+        requireNamespace("chromConverter", quietly = TRUE),
       centroid_xic_support = requireNamespace("measure", quietly = TRUE) &&
         "measure_ms_trace" %in% getNamespaceExports("measure"),
       vocabulary_annotations_support = requireNamespace(
@@ -974,6 +1062,10 @@ analyze <- function(input) {
       !requireNamespace("recipes", quietly = TRUE)
   ) {
     stop("The measure and recipes R packages are required.")
+  }
+
+  if (identical(input$operation, "read_local_files")) {
+    return(read_local_files(input))
   }
 
   if (identical(input$operation, "inspect_acquisition")) {
@@ -1355,6 +1447,8 @@ analyze <- function(input) {
   stop("Unsupported analysis operation.")
 }
 
+# Packages may print. Only the JSON result belongs on stdout.
+sink(stderr())
 result <- tryCatch(
   withCallingHandlers(
     list(ok = TRUE, result = analyze(input)),
@@ -1365,6 +1459,7 @@ result <- tryCatch(
   ),
   error = function(e) list(ok = FALSE, error = conditionMessage(e))
 )
+sink()
 result$warnings <- unique(warning_state$seen)
 cat(
   toJSON(result, auto_unbox = TRUE, null = "null", na = "null", digits = 16),

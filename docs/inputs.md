@@ -1,9 +1,44 @@
 # Input formats
 
-The client supplies data in tool arguments. The service does not open a
-caller-supplied path, fetch a URL, or resolve an uploaded asset. Convert or
-extract files on the client side before calling these tools. An authenticated
-asset bridge is planned separately.
+There are two ways in. A local service can read instrument files from folders
+its operator has approved. Every service accepts data supplied in tool
+arguments. The service never fetches a URL or resolves an uploaded asset.
+
+## Instrument files in approved folders
+
+List folders in `MEASURE_MCP_IMPORT_DIRS`, a JSON array of absolute paths, and
+restart the local service:
+
+```sh
+MEASURE_MCP_IMPORT_DIRS='["/data/sec-runs"]' measure-service
+```
+
+`measure-service-client config` writes the same setting from `--import-dir`,
+which you can repeat.
+
+`measurement_list_local_files` lists runs, newest first. Names start with the
+folder's own name, such as `sec-runs/2026-12/ps-100k.arw`.
+`measurement_register_local_files` reads the named files into one dataset. The
+numbers come from the file, not from text the model copied. Each file is one
+injection and each detector channel is one trace.
+
+- **Vendor files** need no layout. Reading uses `measure::measure_read_chromatogram()`
+  and the R package chromConverter, which covers Agilent ChemStation and
+  OpenLab, Waters `.arw`, Shimadzu, Chromeleon, Varian and Allotrope files.
+  Pass `wavelengths_nm` for diode-array data.
+- **Text exports** need `text`, with the axis column and signal columns by name
+  or by position. Preambles and unit rows are skipped. Text inside the data is
+  an error, not a gap.
+
+The dataset keeps each file's name, size and SHA-256 digest. A file that changes
+while it is read is refused. If a unit is missing, supply `axis_unit` or
+`signal_unit`. A unit that disagrees with the file is an error.
+
+Only the listed folders can be read. Absolute paths, `..`, and links that lead
+elsewhere are refused. Both tools are unavailable over HTTP. Without the setting
+they return an error that names it.
+
+## Data in tool arguments
 
 | Input | Tool | Mapping |
 | --- | --- | --- |

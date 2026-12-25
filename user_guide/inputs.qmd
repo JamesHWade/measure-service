@@ -2,12 +2,13 @@
 title: "Traces & Native Acquisitions"
 ---
 
-Clients supply analytical inputs directly in MCP tool arguments. By design, `measure-service` never opens an arbitrary server-side filesystem path or fetches a remote URL.
+A local `measure-service` can read instrument files from folders its operator lists in `MEASURE_MCP_IMPORT_DIRS`. See [Instrument files in approved folders](../docs/inputs.md#instrument-files-in-approved-folders). Every service also accepts inputs directly in MCP tool arguments. It never opens a path outside the approved folders or fetches a remote URL.
 
 ## Ingestion tools at a glance
 
 | Input type | Tool | When to use |
 | --- | --- | --- |
+| Vendor or text files on this computer | [`measurement_register_local_files`](../reference/mcp/measurement_register_local_files.qmd) | Named files in an approved folder, found with [`measurement_list_local_files`](../reference/mcp/measurement_list_local_files.qmd). |
 | Structured 1D arrays | [`measurement_register_dataset`](../reference/mcp/measurement_register_dataset.qmd) | Parsed numeric `axis` and `signal` arrays for one or more traces. |
 | Single CSV/TSV trace | [`measurement_register_csv`](../reference/mcp/measurement_register_csv.qmd) | One axis column and one signal column in delimited text. |
 | Wide multi-channel CSV/TSV | [`measurement_register_wide_csv`](../reference/mcp/measurement_register_wide_csv.qmd) | Multiple detector columns sharing one elution axis. |

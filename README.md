@@ -8,7 +8,7 @@ MCP server connecting AI assistants and automated workflows to reproducible anal
 
 ![The measure Analytical Ecosystem](assets/ecosystem-architecture.png)
 
-Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full 93-tool reference).
+Browse the documentation site at **[jameshwade.github.io/measure-service](https://jameshwade.github.io/measure-service/)** (guides, example plots, and the full tool reference).
 
 **Status: research prototype.** Local analytical workflows and a bounded
 synthetic method-optimization loop are tested. BO-MCP execution uses an optional separate

@@ -17,7 +17,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from . import dad_cli, ms_trace_cli, pilot_numerics, tool_catalog
+from . import dad_cli, local_files, ms_trace_cli, pilot_numerics, tool_catalog
 
 DEFAULT_GROUPS = ("discovery", "traces", "evidence")
 CHECK_TIMEOUT_SECONDS = 120
@@ -75,6 +75,7 @@ def _environment(
     schema_profile: str,
     r: str | None = None,
     r_library: str | None = None,
+    import_dirs: tuple[str, ...] = (),
 ) -> dict[str, str]:
     values = {
         "MEASURE_MCP_DATA_DIR": data_dir,
@@ -86,6 +87,8 @@ def _environment(
         values["MEASURE_MCP_R"] = r
         values["R_LIBS"] = r_library
         values["R_LIBS_USER"] = r_library
+    if import_dirs:
+        values[local_files.IMPORT_DIRS_ENV] = json.dumps(list(import_dirs), ensure_ascii=False)
     return values
 
 
@@ -103,6 +106,7 @@ def _client_configuration(
     schema_profile: str,
     r: str | None,
     r_library: str | None,
+    import_dirs: tuple[str, ...] = (),
 ) -> str:
     env = _environment(
         data_dir=data_dir,
@@ -110,6 +114,7 @@ def _client_configuration(
         schema_profile=schema_profile,
         r=r,
         r_library=r_library,
+        import_dirs=import_dirs,
     )
     args = ["-m", "measure_service"]
     if client == "claude":
@@ -538,6 +543,17 @@ def _add_connection_options(parser: argparse.ArgumentParser, *, config: bool) ->
     )
     parser.add_argument("--r", help="absolute R executable for numerical configuration/checks")
     parser.add_argument("--r-library", help="absolute R library directory paired with --r")
+    if config:
+        parser.add_argument(
+            "--import-dir",
+            action="append",
+            default=[],
+            metavar="FOLDER",
+            help=(
+                "absolute folder of instrument files that the client may list and import; "
+                "repeat for more than one"
+            ),
+        )
     if not config:
         parser.add_argument(
             "--numerical",
@@ -596,6 +612,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "config":
         paths = _runtime_paths(args, parser)
         groups = _groups(args.include_sec)
+        try:
+            import_dirs = tuple(_absolute_path(item, "--import-dir") for item in args.import_dir)
+        except ValueError as exc:
+            parser.error(str(exc))
         sys.stdout.write(
             _client_configuration(
                 args.client,
@@ -605,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
                 schema_profile=args.schema_profile,
                 r=paths["r"],
                 r_library=paths["r_library"],
+                import_dirs=import_dirs,
             )
         )
         return 0
