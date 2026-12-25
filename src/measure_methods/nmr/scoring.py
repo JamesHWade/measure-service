@@ -203,10 +203,10 @@ def align_1h_hungarian(
         }
 
     obs = sorted(observed_1h, key=lambda p: -float(p["shift_ppm"]))
-    # Active (non-exchanged) predicted groups
+    # Active (non-exchanged) predicted groups: if every proton is exchanged in the
+    # declared solvent (e.g., oxalic acid in D2O), keep active_preds empty so any
+    # supplied 1H observations remain unmatched rather than undoing solvent exchange.
     active_preds = [g for g in predicted_1h if not g.get("exchanged_in_solvent", False)]
-    if not active_preds:
-        active_preds = list(predicted_1h)
 
     n_obs = len(obs)
     # Never split equivalence groups when len(obs) <= len(active_preds); when
