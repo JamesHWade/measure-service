@@ -324,6 +324,7 @@ def score_vibrational_constraints(
     obs_bands = list(ir_evidence.get("bands", []))
     band_wavenumbers = [float(b["wavenumber_cm1"]) for b in obs_bands]
     explicit_absent = set(ir_evidence.get("confirmed_absent_groups", []))
+    complete_band_list = bool(ir_evidence.get("complete_band_list", False))
     spectral_min = float(ir_evidence.get("range_min_cm1", 400.0))
     spectral_max = float(ir_evidence.get("range_max_cm1", 4000.0))
 
@@ -340,8 +341,11 @@ def score_vibrational_constraints(
         has_group = bool(pat is not None and mol.HasSubstructMatch(pat))
         matched_bands = [w for w in band_wavenumbers if lo_cm <= w <= hi_cm]
         observed_present = len(matched_bands) > 0
+        # Never convert omitted bands from a partial or empty band list into confirmed
+        # negative evidence unless the caller explicitly declared confirmed_absent_groups
+        # or supplied a validated complete_band_list.
         confirmed_absent = rule["group_id"] in explicit_absent or (
-            not observed_present and rule["strong_expected"]
+            complete_band_list and not observed_present and rule["strong_expected"]
         )
 
         if has_group and observed_present:

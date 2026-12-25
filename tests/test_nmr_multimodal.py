@@ -892,3 +892,60 @@ def test_multimodal_enforces_require_complete_stereo_on_1d_and_2d_only():
     assert by_label["incomplete_ibu"]["score"] == 0.0
     assert by_label["complete_s_ibu"]["score"] > 70.0
     assert res_mixed["abstain"] is False
+
+
+@pytest.mark.nmr_backend
+def test_vibrational_scorer_requires_explicit_absence_for_omitted_bands():
+    Chem = pytest.importorskip("rdkit.Chem")
+    from measure_methods.nmr.multimodal import score_vibrational_constraints
+
+    mol = Chem.MolFromSmiles("CC(=O)Oc1ccccc1C(=O)O")  # Aspirin (has carbonyl + ester + OH)
+
+    # Empty acquired band list with no confirmed_absent_groups must stay neutral (0.0),
+    # never applying an -18 pt missing-carbonyl penalty.
+    res_empty = score_vibrational_constraints(
+        mol,
+        {"status": "acquired", "modality": "ftir", "bands": [], "confirmed_absent_groups": []},
+    )
+    assert res_empty["score_delta"] == 0.0
+    assert res_empty["consistent"] is True
+
+    # Selected diagnostic band (e.g., OH only) without confirmed_absent_groups must NOT
+    # penalize omitted carbonyl bands.
+    res_partial = score_vibrational_constraints(
+        mol,
+        {
+            "status": "acquired",
+            "modality": "ftir",
+            "bands": [{"wavenumber_cm1": 3180.0, "intensity": "broad"}],
+            "confirmed_absent_groups": [],
+        },
+    )
+    assert res_partial["score_delta"] > 0.0
+    assert res_partial["consistent"] is True
+
+    # Explicit confirmed_absent_groups=['carbonyl_co'] DOES trigger contradiction (-18 pts)
+    res_explicit = score_vibrational_constraints(
+        mol,
+        {
+            "status": "acquired",
+            "modality": "ftir",
+            "bands": [],
+            "confirmed_absent_groups": ["carbonyl_co"],
+        },
+    )
+    assert res_explicit["score_delta"] <= -18.0
+    assert res_explicit["consistent"] is False
+
+    # Validated complete_band_list=True ALSO enforces strong expected carbonyl bands
+    res_complete = score_vibrational_constraints(
+        mol,
+        {
+            "status": "acquired",
+            "modality": "ftir",
+            "bands": [],
+            "complete_band_list": True,
+        },
+    )
+    assert res_complete["score_delta"] <= -18.0
+    assert res_complete["consistent"] is False
