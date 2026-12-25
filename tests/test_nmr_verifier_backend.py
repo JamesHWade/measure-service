@@ -536,6 +536,41 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     assert "Pairwise rdFMCS Localized Divergence Audit" in html_overlap
     assert "primary evaluation plots above were preserved unchanged" not in html_overlap
 
+    # Gate 17 distinguishes partial proton integrals (enforce upper bound only) from
+    # complete integral lists (enforce both lower and upper bounds)
+    solv_cdcl3 = resolve_solvent("CDCl3")[0]
+    g_partial_ok = evaluate_25_gates(
+        "CCOC(=O)C",
+        solvent=solv_cdcl3,
+        experimental_1h_peaks=[
+            {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 2.05, "multiplicity": "s"},
+            {"shift_ppm": 1.26, "multiplicity": "t"},
+        ],
+    )
+    assert g_partial_ok["passed_constitutional"] is True
+
+    g_partial_over = evaluate_25_gates(
+        "CCOC(=O)C",
+        solvent=solv_cdcl3,
+        experimental_1h_peaks=[
+            {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 12.0},
+            {"shift_ppm": 2.05, "multiplicity": "s"},
+        ],
+    )
+    assert g_partial_over["passed_constitutional"] is False
+
+    g_complete_under = evaluate_25_gates(
+        "CCOC(=O)C",
+        solvent=solv_cdcl3,
+        experimental_1h_peaks=[
+            {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 1.0},
+        ],
+    )
+    assert g_complete_under["passed_constitutional"] is False
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
