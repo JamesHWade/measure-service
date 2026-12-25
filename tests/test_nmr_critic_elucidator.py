@@ -576,3 +576,50 @@ def test_elucidate_closed_loop_defers_budget_blocked_beam_candidate_to_next_roun
     assert out["final_top1_smiles"] == "CCC(C)O"
     assert out["score_gain"] == pytest.approx(35.0)
     assert out["converged"] is False
+
+
+@pytest.mark.nmr_backend
+def test_propose_filters_visited_before_truncation_so_later_neighbors_are_reached():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+
+    # Seed with >4 deterministic formula-preserving neighbors: excluding the first two
+    # batches must reveal the 5th+ neighbor rather than re-returning the same top 4.
+    seed_smi = "CCCCCCO"
+    seed_formula = "C6H14O"
+    all_props = propose_structural_refinements(seed_smi, formula=seed_formula, max_proposals=24)
+    assert len(all_props) >= 5
+    first_two = all_props[:2]
+    next_two = propose_structural_refinements(
+        seed_smi,
+        formula=seed_formula,
+        max_proposals=2,
+        exclude_inchikeys={p["inchikey_27"] for p in first_two},
+        exclude_smiles={p["structure"] for p in first_two},
+    )
+    assert len(next_two) == 2
+    assert {p["inchikey_27"] for p in next_two}.isdisjoint({p["inchikey_27"] for p in first_two})
+    fifth_batch = propose_structural_refinements(
+        seed_smi,
+        formula=seed_formula,
+        max_proposals=2,
+        exclude_inchikeys={p["inchikey_27"] for p in all_props[:4]},
+        exclude_smiles={p["structure"] for p in all_props[:4]},
+    )
+    assert len(fifth_batch) >= 1
+    assert fifth_batch[0]["inchikey_27"] == all_props[4]["inchikey_27"]
+
+    # Closed-loop refinement with beam_width=1, max_proposals_per_round=2 over 3 rounds
+    # must reach at least 6 total unique neighbors instead of stopping at 4.
+    res = elucidate_closed_loop(
+        seed_structures=[{"label": "hexanol", "structure": seed_smi}],
+        solvent_name="CDCl3",
+        formula=seed_formula,
+        experimental_1h_peaks=[{"shift_ppm": 3.50, "multiplicity": "m"}],
+        experimental_13c_peaks=[70.0, 30.0, 20.0],
+        engine="physics_fallback",
+        max_rounds=3,
+        beam_width=1,
+        max_proposals_per_round=2,
+    )
+    assert res["n_total_candidates"] >= 6

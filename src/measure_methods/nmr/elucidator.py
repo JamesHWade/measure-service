@@ -37,6 +37,7 @@ from .scoring import (
     verify_candidate_pool,
 )
 from .solvents import resolve_solvent
+from .spectra_1d import filter_1h_peaks_by_exclusions, filter_13c_peaks_by_exclusions
 from .stoichiometry import format_hill_formula, summarize_stoichiometry
 
 
@@ -53,13 +54,19 @@ def diagnose_candidate_residuals(
     engine: str = "physics_fallback",
     input_format: str = "auto",
     top_k_outliers: int = 5,
+    excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
     """Return atom-localized spectral residual critique and chemical refinement hypotheses."""
     Chem, _, rdMolDescriptors = _require_rdkit()
     from rdkit.Chem import Descriptors
 
     solvent, solvent_warnings = resolve_solvent(solvent_name)
-    has_13c = bool(experimental_13c_peaks)
+    eff_1h_peaks, _ = filter_1h_peaks_by_exclusions(experimental_1h_peaks, excluded_1h_intervals)
+    eff_13c_peaks, _ = filter_13c_peaks_by_exclusions(
+        experimental_13c_peaks, excluded_13c_intervals
+    )
+    has_13c = bool(eff_13c_peaks)
     stoich = (
         summarize_stoichiometry(_coerce_formula_notation(formula), has_13c_peaks=has_13c)
         if formula is not None
@@ -69,8 +76,8 @@ def diagnose_candidate_residuals(
         structure,
         stoichiometry=stoich,
         solvent=solvent,
-        experimental_1h_peaks=experimental_1h_peaks,
-        experimental_13c_peaks=experimental_13c_peaks,
+        experimental_1h_peaks=eff_1h_peaks,
+        experimental_13c_peaks=eff_13c_peaks,
         input_format=input_format,
     )
     std = gate_eval["standard"] or {}
@@ -118,8 +125,8 @@ def diagnose_candidate_residuals(
         include_2d=bool(measured_2d_planes),
         input_format=input_format,
     )
-    a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
-    a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+    a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
+    a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
 
     # Index epistemic std per group_id when neural engine provided it
     h_std_by_gid = {g["group_id"]: g.get("epistemic_std_ppm") for g in sim["predicted_1h"]}
@@ -840,6 +847,8 @@ def propose_structural_refinements(
     max_proposals: int = 24,
     include_stereoisomers: bool = True,
     input_format: str = "auto",
+    exclude_inchikeys: set[str] | frozenset[str] | None = None,
+    exclude_smiles: set[str] | frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministically propose formula-preserving constitutional and stereochemical neighbors."""
     Chem, _, rdMolDescriptors = _require_rdkit()
@@ -880,6 +889,10 @@ def propose_structural_refinements(
             continue
         dedup = f"{c_ik}:{c_smi}"
         if dedup in seen_keys:
+            continue
+        if (exclude_inchikeys and c_ik in exclude_inchikeys) or (
+            exclude_smiles and c_smi in exclude_smiles
+        ):
             continue
         seen_keys.add(dedup)
         prio = preferred_ops.index(op_name) if op_name in preferred_ops else len(preferred_ops) + 1
@@ -1022,8 +1035,10 @@ def elucidate_closed_loop(
             smi = str(row["level2_smiles"])
             if smi in expanded_seeds:
                 continue
-            if len(new_props) >= max_proposals_per_round:
+            remaining_round = max_proposals_per_round - len(new_props)
+            if remaining_round <= 0:
                 break
+            seed_quota = min(per_beam_budget, remaining_round)
             diag = diagnose_candidate_residuals(
                 smi,
                 solvent_name=solvent_name,
@@ -1034,6 +1049,8 @@ def elucidate_closed_loop(
                 ms_evidence=ms_evidence,
                 ir_evidence=ir_evidence,
                 engine=engine,
+                excluded_1h_intervals=excluded_1h_intervals,
+                excluded_13c_intervals=excluded_13c_intervals,
             )
             if b_idx == 0:
                 last_diagnosis = diag
@@ -1041,9 +1058,12 @@ def elucidate_closed_loop(
                 smi,
                 formula=formula or row.get("formula"),
                 diagnosis=diag,
-                max_proposals=per_beam_budget,
+                max_proposals=seed_quota + 1,
                 include_stereoisomers=include_stereoisomers,
+                exclude_inchikeys=seen_inchikeys,
+                exclude_smiles=seen_canon_smiles,
             )
+            accepted_for_seed = 0
             truncated_by_budget = False
             for p in props:
                 c_smi = p["structure"]
@@ -1053,7 +1073,7 @@ def elucidate_closed_loop(
                     and c_smi not in seen_canon_smiles
                     and c_ik not in seen_inchikeys
                 ):
-                    if len(new_props) >= max_proposals_per_round:
+                    if accepted_for_seed >= seed_quota or len(new_props) >= max_proposals_per_round:
                         truncated_by_budget = True
                         break
                     label = f"r{r_idx}_{p['mutation_operator']}_{len(new_props) + 1}"
@@ -1066,6 +1086,7 @@ def elucidate_closed_loop(
                         "parent_smiles": p["parent_smiles"],
                     }
                     new_props.append(p)
+                    accepted_for_seed += 1
             expansion_counts[smi] = expansion_counts.get(smi, 0) + 1
             if not truncated_by_budget:
                 expanded_seeds.add(smi)
@@ -1115,6 +1136,8 @@ def elucidate_closed_loop(
             ms_evidence=ms_evidence,
             ir_evidence=ir_evidence,
             engine=engine,
+            excluded_1h_intervals=excluded_1h_intervals,
+            excluded_13c_intervals=excluded_13c_intervals,
         )
 
     # Annotate leaderboard rows with discovery round & mutation lineage

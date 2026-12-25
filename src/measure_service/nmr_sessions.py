@@ -1970,7 +1970,7 @@ def _load_optional_linked_evidence(
 def diagnose_nmr_residuals(owner: str, request: NMRDiagnoseResidualsRequest) -> dict[str, Any]:
     """Run blind atom-localized residual diagnosis for a single candidate structure."""
     payload = request.model_dump(mode="json")
-    planes_2d, ms_ev, ir_ev, _e1h, _e13c, linked_prov = _load_optional_linked_evidence(
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
         owner, request, payload
     )
     sidecar = run_nmr_sidecar(
@@ -1987,6 +1987,8 @@ def diagnose_nmr_residuals(owner: str, request: NMRDiagnoseResidualsRequest) -> 
             "ir_evidence": ir_ev,
             "engine": request.engine,
             "top_k_outliers": int(request.top_k_outliers),
+            "excluded_1h_intervals": excl_1h,
+            "excluded_13c_intervals": excl_13c,
         },
     )
     provenance = dict(sidecar["provenance"])

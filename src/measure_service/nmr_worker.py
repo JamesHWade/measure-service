@@ -179,6 +179,8 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 engine=str(payload.get("engine", "physics_fallback")),
                 input_format=str(payload.get("input_format", "auto")),
                 top_k_outliers=int(payload.get("top_k_outliers", 5)),
+                excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
+                excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
             )
         elif op == "refine_candidates":
             result = elucidate_closed_loop(
