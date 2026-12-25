@@ -623,3 +623,88 @@ def test_propose_filters_visited_before_truncation_so_later_neighbors_are_reache
         max_proposals_per_round=2,
     )
     assert res["n_total_candidates"] >= 6
+
+
+@pytest.mark.nmr_backend
+def test_combining_1h_and_13c_spectra_rejects_unlinked_or_mismatched_specimens(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "data"))
+    connect().close()
+    owner = "local"
+
+    def _reg_1d(nucleus: str, specimen_id: str | None, peak_ppm: float) -> str:
+        ppm = [peak_ppm + 0.5 - 0.01 * i for i in range(101)]
+        intensity = [1.0 / (1.0 + ((x - peak_ppm) / 0.02) ** 2) for x in ppm]
+        resp = nmr_sessions.register_1d_nmr_spectrum(
+            owner,
+            nmr_sessions.NMRRegister1DSpectrumRequest(
+                title=f"Synthetic {nucleus} ({specimen_id})",
+                nucleus=nucleus,
+                frequency_mhz=500.0 if nucleus == "1H" else 125.7,
+                solvent="CDCl3",
+                specimen_id=specimen_id,
+                ppm=ppm,
+                intensity=intensity,
+            ),
+        )
+        return resp["spectrum_id"]
+
+    s1h_a = _reg_1d("1H", "spec-A", 2.05)
+    s1h_none = _reg_1d("1H", None, 2.05)
+    s13c_a = _reg_1d("13C", "spec-A", 21.0)
+    s13c_b = _reg_1d("13C", "spec-B", 21.0)
+    s13c_none = _reg_1d("13C", None, 21.0)
+
+    # Matching non-empty specimen_id succeeds even when request.specimen_id is omitted
+    diag_ok = nmr_sessions.diagnose_nmr_residuals(
+        owner,
+        nmr_sessions.NMRDiagnoseResidualsRequest(
+            structure="CCOC(=O)C",
+            formula="C4H8O2",
+            solvent="CDCl3",
+            spectrum_1h_id=s1h_a,
+            spectrum_13c_id=s13c_a,
+            engine="physics_fallback",
+        ),
+    )
+    assert diag_ok["provenance"]["linked_evidence"]["specimen_id"] == "spec-A"
+
+    # Partially unlinked (A + None, None + A), doubly unlinked (None + None), and
+    # mismatched (A + B) must all fail closed for both diagnose and refine.
+    for h_id, c_id in [
+        (s1h_a, s13c_none),
+        (s1h_none, s13c_a),
+        (s1h_none, s13c_none),
+        (s1h_a, s13c_b),
+    ]:
+        with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+            nmr_sessions.diagnose_nmr_residuals(
+                owner,
+                nmr_sessions.NMRDiagnoseResidualsRequest(
+                    structure="CCOC(=O)C",
+                    formula="C4H8O2",
+                    solvent="CDCl3",
+                    spectrum_1h_id=h_id,
+                    spectrum_13c_id=c_id,
+                    engine="physics_fallback",
+                ),
+            )
+        with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+            nmr_sessions.refine_nmr_candidates(
+                owner,
+                nmr_sessions.NMRRefineCandidatesRequest(
+                    seed_structures=[
+                        nmr_sessions.NMRCandidateInput(label="ea", structure="CCOC(=O)C")
+                    ],
+                    formula="C4H8O2",
+                    solvent="CDCl3",
+                    spectrum_1h_id=h_id,
+                    spectrum_13c_id=c_id,
+                    engine="physics_fallback",
+                    max_rounds=0,
+                ),
+            )

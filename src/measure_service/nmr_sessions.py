@@ -1816,14 +1816,14 @@ def _load_optional_linked_evidence(
         has_1d = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
         ).fetchone()
-        ref_1h_specimen: str | None = None
+        ref_1h: dict[str, Any] | None = None
+        ref_13c: dict[str, Any] | None = None
         if request.spectrum_1h_id is not None:
             if has_1d is None:
                 raise ValueError("Owned 1D NMR spectrum was not found")
             ref_1h = _load_owned_spectrum_revision(
                 con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
             )
-            ref_1h_specimen = ref_1h["specimen_id"]
             if request.specimen_id is not None:
                 _assert_same_specimen(
                     "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
@@ -1835,6 +1835,7 @@ def _load_optional_linked_evidence(
             excluded_1h = ref_1h["excluded_intervals"]
             linked_provenance["spectrum_1h"] = {
                 "spectrum_id": ref_1h["spectrum_id"],
+                "specimen_id": ref_1h["specimen_id"],
                 "revision_id": ref_1h["revision_id"],
                 "revision_number": ref_1h["revision_number"],
                 "peaks_sha256": ref_1h["peaks_sha256"],
@@ -1846,15 +1847,12 @@ def _load_optional_linked_evidence(
             ref_13c = _load_owned_spectrum_revision(
                 con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
             )
-            expected_13c_spec = request.specimen_id or ref_1h_specimen
-            if expected_13c_spec is not None and (
-                request.specimen_id is not None or ref_13c["specimen_id"] is not None
-            ):
+            if request.specimen_id is not None:
                 _assert_same_specimen(
                     "13C spectrum",
                     ref_13c["spectrum_id"],
                     ref_13c["specimen_id"],
-                    expected_13c_spec,
+                    request.specimen_id,
                 )
             _assert_matching_solvent(
                 "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
@@ -1863,10 +1861,29 @@ def _load_optional_linked_evidence(
             excluded_13c = ref_13c["excluded_intervals"]
             linked_provenance["spectrum_13c"] = {
                 "spectrum_id": ref_13c["spectrum_id"],
+                "specimen_id": ref_13c["specimen_id"],
                 "revision_id": ref_13c["revision_id"],
                 "revision_number": ref_13c["revision_number"],
                 "peaks_sha256": ref_13c["peaks_sha256"],
             }
+
+        if ref_1h is not None and ref_13c is not None and request.specimen_id is None:
+            spec_1h = ref_1h["specimen_id"]
+            spec_13c = ref_13c["specimen_id"]
+            if not spec_1h or not spec_13c:
+                raise ValueError(
+                    "Specimen linkage mismatch: combining owned 1H and 13C spectra requires "
+                    "both spectra to carry the same non-empty specimen_id "
+                    f"(got 1H={spec_1h!r}, 13C={spec_13c!r})"
+                )
+            _assert_same_specimen("13C spectrum", ref_13c["spectrum_id"], spec_13c, spec_1h)
+            linked_provenance["specimen_id"] = spec_1h
+        elif request.specimen_id is None:
+            single_spec = (ref_1h["specimen_id"] if ref_1h is not None else None) or (
+                ref_13c["specimen_id"] if ref_13c is not None else None
+            )
+            if single_spec is not None:
+                linked_provenance["specimen_id"] = single_spec
 
         if request.plane_2d_ids:
             has_2d = con.execute(
