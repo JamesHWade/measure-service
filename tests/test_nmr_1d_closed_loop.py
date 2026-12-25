@@ -509,3 +509,36 @@ def test_automatic_deconvolution_ranks_strongest_peaks_before_max_components():
     assert len(fit["components"]) == 1
     assert fit["components"][0]["center_ppm"] == pytest.approx(0.2, abs=0.01)
     assert fit["r_squared"] > 0.95
+
+
+def test_high_resolution_window_preserves_unrounded_seed_and_enforces_auto_peak_limit(
+    tmp_path, monkeypatch
+):
+    # High-resolution window where 5-decimal rounding of 1.000003 -> 1.0 would lie outside
+    # [1.000001, 1.000005] and invert optimizer bounds if rounded before optimization.
+    hi_res_xs = [1.000001, 1.000002, 1.000003, 1.000004, 1.000005]
+    hi_res_ys = [0.0, 1.0, 5.0, 1.0, 0.0]
+    fit = deconvolve_lorentzian_window(hi_res_xs, hi_res_ys, max_components=2)
+    assert len(fit["components"]) == 1
+    assert 1.0 <= fit["components"][0]["center_ppm"] <= 1.00001
+    assert fit["r_squared"] > 0.9
+
+    # Registering a trace whose automatic peak extraction exceeds MAX_13C_PEAKS (256)
+    # must fail closed with an actionable ValueError instead of storing oversized revisions.
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+    n_pts = 1501
+    ppm_many = [round(i * 0.1, 4) for i in range(n_pts)]
+    inten_many = [1.0 if (i % 5 == 2) else 0.0 for i in range(n_pts)]
+    with pytest.raises(ValueError, match="exceeding the 256-peak limit"):
+        nmr_sessions.register_1d_nmr_spectrum(
+            "alice",
+            nmr_sessions.NMRRegister1DSpectrumRequest(
+                title="Oversized 13C comb",
+                nucleus="13C",
+                solvent="CDCl3",
+                frequency_mhz=150.9,
+                ppm=ppm_many,
+                intensity=inten_many,
+            ),
+        )
