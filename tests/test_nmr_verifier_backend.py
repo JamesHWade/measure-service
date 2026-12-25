@@ -584,6 +584,21 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     ald_co = max(g["shift_ppm"] for g in sim_ald["predicted_13c"])
     assert ald_co >= 195.0
 
+    # Terminal alkene (=CH2) protons on asymmetric alkenes (propene C=CC) are geometrically
+    # nonequivalent (cis vs trans) and must receive separate 1H groups + geminal COSY peak;
+    # symmetric alkenes (ethylene C=C, isobutylene CC(C)=C) stay pooled.
+    sim_propene = simulate_nmr_1d_2d("C=CC", solvent=solv_cdcl3, include_2d=True)
+    assert len(sim_propene["predicted_1h"]) == 4  # CH3 (3H), =CH (1H), =CH_a (1H), =CH_b (1H)
+    assert any(pk["n_bonds"] == 2 for pk in (sim_propene["correlations_2d"] or {})["cosy"])
+
+    sim_ethylene = simulate_nmr_1d_2d("C=C", solvent=solv_cdcl3, include_2d=False)
+    assert len(sim_ethylene["predicted_1h"]) == 1
+    assert sim_ethylene["predicted_1h"][0]["n_protons"] == 4
+
+    sim_isobutylene = simulate_nmr_1d_2d("CC(C)=C", solvent=solv_cdcl3, include_2d=False)
+    assert len(sim_isobutylene["predicted_1h"]) == 2
+    assert sorted(g["n_protons"] for g in sim_isobutylene["predicted_1h"]) == [2, 6]
+
 
 def test_session_reuse_validates_sample_identity_and_preserves_per_evaluation_spec(
     tmp_path, monkeypatch
