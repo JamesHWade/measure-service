@@ -714,6 +714,7 @@ def _synthesize_2d_correlations(
     *,
     include_4j_w: bool = False,
     noesy_cutoff_angstrom: float = 4.0,
+    weighted_confs: list[tuple[int, float]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Coordinate-locked 1D-to-2D synthesis (gCOSY, edited HSQC, gHMBC, NOESY) with 0.0 ppm drift (V-08)."""
     Chem, _, _ = _require_rdkit()
@@ -727,7 +728,16 @@ def _synthesize_2d_correlations(
         idx for grp in topicity["h_groups"] if grp["is_chelated"] for idx in grp["atom_indices"]
     }
     dist_mat = Chem.GetDistanceMatrix(mol_h)
-    conf = mol_h.GetConformer(0)
+    raw_confs = weighted_confs if weighted_confs else [(0, 1.0)]
+    pos_confs = [
+        (mol_h.GetConformer(int(cid)), float(w))
+        for cid, w in raw_confs
+        if math.isfinite(float(w)) and float(w) > 0.0
+    ]
+    if not pos_confs:
+        pos_confs = [(mol_h.GetConformer(0), 1.0)]
+    total_w = sum(w for _, w in pos_confs)
+    norm_confs = [(c, w / total_w) for c, w in pos_confs]
 
     # 1. Edited HSQC (exact 1-bond C-H, zero quaternary carbons)
     hsqc_seen: set[tuple[str, str]] = set()
@@ -838,16 +848,25 @@ def _synthesize_2d_correlations(
                 }
             )
 
-    # 4. NOESY (3D through-space H...H <= 4.0 A; keep shortest atom-pair distance per group pair)
+    # 4. NOESY (Boltzmann <r^-6>^(-1/6) through-space H...H <= 4.0 A across conformers;
+    #    keep shortest effective dipole-dipole distance per equivalence-group pair)
     noesy_best: dict[tuple[str, str], dict[str, Any]] = {}
+    h_positions = [
+        (w, {h_idx: c.GetAtomPosition(h_idx) for h_idx in active_h}) for c, w in norm_confs
+    ]
     for i, h1 in enumerate(active_h):
         g1 = h_group_by_atom[h1]
-        pos1 = conf.GetAtomPosition(h1)
         for h2 in active_h[i + 1 :]:
             g2 = h_group_by_atom[h2]
             if g1 == g2:
                 continue
-            dist_a = float(pos1.Distance(conf.GetAtomPosition(h2)))
+            avg_inv_r6 = 0.0
+            for w, pos_map in h_positions:
+                d_k = max(float(pos_map[h1].Distance(pos_map[h2])), 0.5)
+                avg_inv_r6 += w * (d_k**-6)
+            if avg_inv_r6 <= 0.0:
+                continue
+            dist_a = float(avg_inv_r6 ** (-1.0 / 6.0))
             if dist_a <= noesy_cutoff_angstrom:
                 pair = (min(g1, g2), max(g1, g2))
                 s1, s2 = h_shift_by_atom[h1], h_shift_by_atom[h2]
@@ -908,9 +927,14 @@ def simulate_nmr_1d_2d(
     Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
     mol_no_h = Chem.RemoveHs(mol)
-    topicity = perceive_topicity(mol_no_h, solvent=solvent)
     mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
         mol_no_h, n_conformers=n_conformers, seed=seed
+    )
+    topicity = perceive_topicity(
+        mol_no_h,
+        solvent=solvent,
+        mol_h_3d=mol_h,
+        conf_id=weighted_confs[0][0],
     )
     AllChem.ComputeGasteigerCharges(mol_h)
     chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
@@ -1058,6 +1082,7 @@ def simulate_nmr_1d_2d(
             c_group_by_atom,
             solvent,
             include_4j_w=include_4j_w,
+            weighted_confs=weighted_confs,
         )
 
     out_sim: dict[str, Any] = {
