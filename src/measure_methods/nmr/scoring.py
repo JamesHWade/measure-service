@@ -17,6 +17,14 @@ from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
 UNMATCHED_1H_PENALTY_PPM = 2.5
+# Points lost for each line by which the 13C spectrum and the candidate's number
+# of distinct carbons disagree. A symmetric candidate cannot give extra lines, and
+# the shift error alone hides missing ones because only the best matches count.
+# Chosen on half of 681 nmrshiftdb2 spectra; see docs/nmr-verification.md.
+CARBON_COUNT_PENALTY = 4.0
+CARBON_COUNT_PENALTY_MAX = 20.0
+# Coupling to F or P splits carbon lines, so extra lines are not evidence there.
+SPLIT_LINES_PER_HETERONUCLEUS = 4
 DEPT_MISMATCH_PENALTY_PPM = 25.0
 H1_BASE_SIGMA_PPM = 0.25
 H1_LABILE_SIGMA_PPM = 1.50
@@ -54,13 +62,25 @@ def _multiplicity_score(obs_mult: str | None, pred_mult: str | None) -> float:
     return 0.25
 
 
+def split_nuclei(counts: dict[str, int]) -> int:
+    """Number of F and P atoms, which split nearby carbon lines."""
+    return int(counts.get("F", 0)) + int(counts.get("P", 0))
+
+
 def align_13c_hungarian(
     observed_13c: list[float],
     predicted_13c: list[dict[str, Any]],
     *,
     observed_dept: dict[float, str] | None = None,
+    excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    n_split_nuclei: int = 0,
 ) -> dict[str, Any]:
-    """Stoichiometry-bounded Hungarian matching for 13C lines (V-10)."""
+    """Stoichiometry-bounded Hungarian matching for 13C lines (V-10).
+
+    ``n_line_mismatch`` is the difference between the number of observed lines and
+    of distinct predicted carbons outside ``excluded_intervals``. Up to four extra
+    lines are allowed for each of the ``n_split_nuclei`` F or P atoms.
+    """
     np, linear_sum_assignment = _require_scipy()
     if not observed_13c:
         return {
@@ -73,6 +93,7 @@ def align_13c_hungarian(
             "n_predicted": len(predicted_13c),
             "n_missing_pred": 0,
             "pred_coverage": 1.0,
+            "n_line_mismatch": 0,
             "matches": [],
         }
     obs = sorted(float(v) for v in observed_13c)
@@ -101,6 +122,7 @@ def align_13c_hungarian(
             "n_predicted": 0,
             "n_missing_pred": 0,
             "pred_coverage": 1.0,
+            "n_line_mismatch": n_obs,
             "matches": [],
         }
 
@@ -173,6 +195,13 @@ def align_13c_hungarian(
     n_pred = len(predicted_13c)
     pred_cov = 1.0 - (n_missing_pred / n_pred) if n_pred > 0 else 1.0
 
+    visible, _ = filter_13c_peaks_by_exclusions(
+        [float(grp["shift_ppm"]) for grp in predicted_13c], excluded_intervals
+    )
+    surplus = n_obs - len(visible)
+    if surplus > 0:
+        surplus = max(0, surplus - SPLIT_LINES_PER_HETERONUCLEUS * n_split_nuclei)
+
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     return {
@@ -185,6 +214,7 @@ def align_13c_hungarian(
         "n_predicted": n_pred,
         "n_missing_pred": n_missing_pred,
         "pred_coverage": round(pred_cov, 4),
+        "n_line_mismatch": surplus,
         "matches": sorted(matches, key=lambda r: -r["obs_ppm"]),
     }
 
@@ -459,6 +489,10 @@ def _candidate_score(
         cov_13c = float(align_13c.get("pred_coverage", 1.0))
         if cov_13c < 1.0:
             score -= min(45.0, 45.0 * (1.0 - cov_13c))
+        score -= min(
+            CARBON_COUNT_PENALTY_MAX,
+            CARBON_COUNT_PENALTY * abs(align_13c.get("n_line_mismatch", 0)),
+        )
     if mae_1h is not None:
         score -= min(40.0, 18.0 * mae_1h)
         m_score = align_1h.get("mean_multiplicity_score")
@@ -714,7 +748,11 @@ def compare_isomers_mcs_parity(
         )
         neural_provenance = _merge_neural_metadata(neural_provenance, sim.get("neural_metadata"))
         a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
-        a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+        a13c = align_13c_hungarian(
+            experimental_13c_peaks,
+            sim["predicted_13c"],
+            n_split_nuclei=split_nuclei(stoich.counts),
+        )
         score = _candidate_score(gates, a1h, a13c, confidence_cap=stoich.confidence_cap)
 
         # Partition 13C and non-labile 1H errors into diagnostic locus vs global
@@ -980,7 +1018,12 @@ def verify_candidate_pool(
                 neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
-            a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
+            a13c = align_13c_hungarian(
+                eff_13c_peaks,
+                sim["predicted_13c"],
+                excluded_intervals=excluded_13c_intervals or (),
+                n_split_nuclei=split_nuclei(stoich.counts),
+            )
             score = _candidate_score(
                 gate_eval,
                 a1h,
