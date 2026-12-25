@@ -2141,6 +2141,7 @@ app = wrap_http(
 
 def main() -> None:
     """Run the local MCP server over stdio."""
+    analysis_runtime.standby.enable()
     mcp.run(transport="stdio")
 
 

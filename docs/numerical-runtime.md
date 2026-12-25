@@ -13,6 +13,25 @@ join an unbounded R work queue. This is a process-local bound, not a host-wide
 resource quota. Other synchronous operations, such as storage and identity
 lookup, can still delay request handling.
 
+## Standby R process
+
+Most of a short analysis is R loading its packages. After the first analysis,
+the stdio server keeps one R process loaded and waiting. On the development
+machine this cut a repeated peak analysis from 3.1 s to 0.35 s. Calls that follow
+one another without a pause gain less, because the next process is still loading.
+
+A standby serves one request and exits, so every analysis still runs in a clean
+R session. It is used only if the worker source, R executable, environment and
+working directory are those it was started with. If a loaded package has been
+reinstalled since, it steps aside and the analysis runs in a new process. The
+worker digest and 90-second limit are unchanged. The idle process counts toward
+the limit of two R processes: an analysis that needs its place uses or stops it.
+
+The idle process holds R's memory for up to 15 minutes. Set
+`MEASURE_MCP_R_STANDBY=0` to turn it off. The HTTP server does not use it.
+
+## Cancellation
+
 Cancelling a request while it awaits R does not terminate the Python thread or
 R subprocess. That worker retains its permit until it returns or reaches the
 90-second subprocess timeout. A request cancelled during that wait does not
