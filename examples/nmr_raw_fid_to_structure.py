@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from measure_methods.nmr.nmrnet import inspect_sota_5fold_checkpoints
-from measure_service import nmr_report, nmr_sessions
+from measure_service import nmr_sessions
 from measure_service.storage import connect
 
 
@@ -266,38 +266,24 @@ def main() -> None:
 
         asp_bundle = json.loads(asp_bundle_path.read_text(encoding="utf-8"))
         spec_1h = asp_bundle["spectra_1d"]["1H"]
-        specimen_id = spec_1h["specimen_id"]
+        specimen_id = asp_bundle["specimen_id"]
 
-        # 1. Extract measured 1H multiplets directly from the exported 1D trace
+        # 1. Extract measured 1H multiplets directly from the exported 1D trace, then
+        #    atomically ingest the measure-nmr-evidence/1 bundle via one MCP call.
         measured_mults = _extract_measured_1h_multiplets(
             spec_1h["ppm"],
             spec_1h["intensity"],
             spec_1h["excluded_intervals"],
             expected_non_labile_h=7.0,
         )
-        initial_peaks = [
-            nmr_sessions.NMR1HPeak(shift_ppm=m["shift_ppm"], integral_h=m["integral_h"])
-            for m in measured_mults
+        asp_bundle["spectra_1d"]["1H"]["initial_1h_peaks"] = [
+            {"shift_ppm": m["shift_ppm"], "integral_h": m["integral_h"]} for m in measured_mults
         ]
-
-        # Register the owned measured 1D 1H trace exported by measure
-        reg_1h = nmr_sessions.register_1d_nmr_spectrum(
+        imported_asp = nmr_sessions.import_nmr_evidence_bundle(
             owner,
-            nmr_sessions.NMRRegister1DSpectrumRequest(
-                title=spec_1h["title"],
-                specimen_id=specimen_id,
-                nucleus="1H",
-                solvent=spec_1h["solvent"],
-                frequency_mhz=spec_1h["frequency_mhz"],
-                ppm=spec_1h["ppm"],
-                intensity=spec_1h["intensity"],
-                excluded_intervals=spec_1h["excluded_intervals"],
-                processing_settings=spec_1h["processing_settings"],
-                source_sha256=spec_1h["source_sha256"],
-                parser_declaration=spec_1h.get("parser_declaration"),
-                initial_1h_peaks=initial_peaks,
-            ),
+            nmr_sessions.NMRImportEvidenceBundleRequest.model_validate(asp_bundle),
         )
+        reg_1h = imported_asp["spectra_1d"]["1H"]
 
         # 2. Pick a measured aromatic multiplet cleanly outside excluded solvent intervals
         #    and run bounded ppm-window Lorentzian deconvolution directly on the trace.
@@ -421,37 +407,54 @@ def main() -> None:
             f"(P_top1={top1['posterior_probability']:.3f})"
         )
 
-        # 5. Also verify live Bruker Ibuprofen 2D edited HSQC ingestion if --measure-repo provided
+        # 5. Also verify live Bruker Ibuprofen 2D edited HSQC bundle import & verification
         if ibu_bundle_path is not None:
             ibu_bundle = json.loads(ibu_bundle_path.read_text(encoding="utf-8"))
-            p2d = ibu_bundle["planes_2d"][0]
-            reg_2d = nmr_sessions.register_2d_nmr_plane(
+            imported_ibu = nmr_sessions.import_nmr_evidence_bundle(
                 owner,
-                nmr_sessions.NMRRegister2DPlaneRequest(
-                    title=p2d["title"],
-                    specimen_id=p2d["specimen_id"],
-                    aliquot_id=p2d.get("aliquot_id"),
-                    material_label=p2d.get("material_label"),
-                    experiment=p2d["experiment"],
-                    f2_nucleus=p2d["f2_nucleus"],
-                    f1_nucleus=p2d["f1_nucleus"],
-                    sign_convention=p2d["sign_convention"],
-                    solvent=p2d["solvent"],
-                    f2_freq_mhz=p2d["f2_freq_mhz"],
-                    f1_freq_mhz=p2d["f1_freq_mhz"],
-                    cross_peaks=[
-                        nmr_sessions.NMR2DCrossPeakInput(**pk) for pk in p2d["cross_peaks"]
+                nmr_sessions.NMRImportEvidenceBundleRequest.model_validate(ibu_bundle),
+            )
+            reg_2d = imported_ibu["planes_2d"][0]
+            mm_ibu = nmr_sessions.verify_and_record_nmr_multimodal(
+                owner,
+                nmr_sessions.NMRVerifyMultimodalRequest(
+                    specimen_id=ibu_bundle["specimen_id"],
+                    formula="C13H18O2",
+                    solvent=ibu_bundle["planes_2d"][0]["solvent"],
+                    plane_2d_ids=[reg_2d["plane_id"]],
+                    candidates=[
+                        nmr_sessions.NMRCandidateInput(
+                            label="ibuprofen",
+                            structure="CC(C)Cc1ccc([C@@H](C)C(=O)O)cc1",
+                        ),
+                        nmr_sessions.NMRCandidateInput(
+                            label="nbutyl_ibuprofen",
+                            structure="CCCCc1ccc([C@@H](C)C(=O)O)cc1",
+                        ),
+                        nmr_sessions.NMRCandidateInput(
+                            label="ortho_ibuprofen",
+                            structure="CC(C)Cc1ccccc1[C@@H](C)C(=O)O",
+                        ),
+                        nmr_sessions.NMRCandidateInput(
+                            label="ethyl_ester_isomer",
+                            structure="CCOC(=O)Cc1ccc(C(C)C)cc1",
+                        ),
                     ],
-                    source_sha256=p2d["source_sha256"],
-                    parser_declaration=p2d.get("parser_declaration"),
+                    engine=engine,
                 ),
             )
+            ibu_top = mm_ibu["result"]["leaderboard"][0]
             print(
                 f"  Live Bruker 2D HSQC: {reg_2d['plane_id']} ({reg_2d['n_cross_peaks']} cross-peaks, "
-                f"sign={reg_2d['sign_convention']}, sha256={reg_2d['source_sha256'][:16]}...)"
+                f"sign={reg_2d['sign_convention']}, bundle={str(imported_ibu['source_bundle_sha256'])[:12]}...)"
+            )
+            print(
+                f"  2D-only top-1      : {ibu_top['label']} (score={ibu_top['score']:.2f}, "
+                f"P_top1={ibu_top['posterior_probability']:.3f}, "
+                f"tier={mm_ibu['result']['confidence_tier']})"
             )
 
-        # 6. Optionally verify & export offline HTML audit report for the recovered structure
+        # 6. Optionally verify & export offline HTML audit report via the MCP export tool
         if args.report_out is not None:
             sess = nmr_sessions.verify_and_record_nmr_session(
                 owner,
@@ -471,8 +474,20 @@ def main() -> None:
                     engine=engine,
                 ),
             )
-            nmr_report.write_nmr_report(args.report_out, sess, window_inspections=[win])
-            print(f"  Offline HTML report: {args.report_out}")
+            exported = nmr_sessions.export_nmr_report(
+                owner,
+                nmr_sessions.NMRExportReportRequest(
+                    evaluation_id=sess["evaluation_id"],
+                    window_inspection_ids=[win["inspection_id"]],
+                    title=f"Raw-FID NMR Verification Report ({mode_label})",
+                ),
+            )
+            args.report_out.parent.mkdir(parents=True, exist_ok=True)
+            args.report_out.write_text(exported["html"], encoding="utf-8")
+            print(
+                f"  Offline HTML report: {args.report_out} "
+                f"({exported['html_bytes']} bytes, sha256={exported['report_sha256'][:16]}...)"
+            )
 
 
 if __name__ == "__main__":

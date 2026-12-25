@@ -76,17 +76,20 @@ def _sec_method(**changes) -> dict:
     ).model_dump(mode="json")
 
 
-def _supports_noise_aware_window(result: dict) -> bool:
-    return result["diagnostics"]["integration_range_source"] == "automatic"
+def _require_automatic_window() -> None:
+    # An older measure.sec integrates the whole trace, which can fail outright
+    # where noise lies beyond the standards.
+    if not analysis_runtime.run_worker({"operation": "capabilities"})["sec_automatic_window"]:
+        pytest.skip("The installed measure.sec has no noise-aware integration window")
 
 
 @pytest.mark.r_backend
 def test_undeclared_sec_limits_ignore_detector_noise(r_worker):
+    _require_automatic_window()
     result = analysis_runtime.run_worker(
         {"operation": "sec", "trace": _polymer(0.005), "method": _sec_method()}
     )
-    if not _supports_noise_aware_window(result):
-        pytest.skip("The installed measure.sec has no noise-aware integration window")
+    assert result["diagnostics"]["integration_range_source"] == "automatic"
     summary = result["summary"]
     assert summary["mw_g_mol"] == pytest.approx(MW, rel=0.05)
     assert summary["mn_g_mol"] == pytest.approx(MW / DISPERSITY, rel=0.05)

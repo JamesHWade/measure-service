@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 101 tools.
+The current catalog contains 103 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,9 @@ The current catalog contains 101 tools.
 | `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
 | `measurement_nmr_compare_isomers` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_diagnose_residuals` | `nmr` | `request` | read | idempotent |
+| `measurement_nmr_export_report` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_get_session` | `nmr` | `session_id` | read | idempotent |
+| `measurement_nmr_import_evidence_bundle` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_inspect_window` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_predict_2d_discriminators` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_refine_candidates` | `nmr` | `request` | read | idempotent |
@@ -335,9 +337,17 @@ Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3
 
 Diagnose atom-localized 1H/13C, multiplicity, 2D phase, HRMS and FTIR/Raman residuals for a candidate structure and propose targeted chemical refinement hypotheses.
 
+### `measurement_nmr_export_report`
+
+Render a self-contained zero-dependency offline HTML verification audit report (mirror spectra, parity plots, measured 1D windows, 2D maps, and SHA-256 provenance) from an owned evaluation.
+
 ### `measurement_nmr_get_session`
 
 Retrieve an owner-scoped persisted NMR verification session, ranked evaluations, pairwise isomer comparisons and provenance digests.
+
+### `measurement_nmr_import_evidence_bundle`
+
+Atomically ingest a digest-pinned measure-nmr-evidence/1 JSON bundle from R measure, registering all nested 1D spectra and 2D planes under one validated specimen_id.
 
 ### `measurement_nmr_inspect_window`
 

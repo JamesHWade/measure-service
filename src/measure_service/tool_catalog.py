@@ -144,6 +144,8 @@ _CATALOG_ROWS = (
     ("measurement_nmr_verify_multimodal", "nmr"),
     ("measurement_nmr_diagnose_residuals", "nmr"),
     ("measurement_nmr_refine_candidates", "nmr"),
+    ("measurement_nmr_import_evidence_bundle", "nmr"),
+    ("measurement_nmr_export_report", "nmr"),
 )
 
 
@@ -698,6 +700,16 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "closed-loop NMR refinement",
         "analyze",
         declaration="Runs multi-round blind verify, residual diagnosis and formula-preserving constitutional/stereochemical mutation refinement over seed candidates.",
+    ),
+    "measurement_nmr_import_evidence_bundle": _registry_tool(
+        "measure-nmr-evidence/1 bundle",
+        "register",
+        declaration="Atomically ingests a digest-pinned measure-nmr-evidence/1 JSON bundle from R measure, registering all nested 1D spectra and 2D planes under one specimen_id.",
+    ),
+    "measurement_nmr_export_report": _registry_tool(
+        "offline HTML NMR audit report",
+        "evidence",
+        declaration="Renders a self-contained zero-dependency offline HTML verification audit report with SVG spectra, measured windows, 2D maps and SHA-256 provenance from an owned evaluation.",
     ),
 }
 
