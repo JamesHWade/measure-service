@@ -127,6 +127,7 @@ def _find_local_maxima_1d(
     ys: list[float | None],
     *,
     min_height: float,
+    min_prominence: float = 0.0,
     min_sep_pts: int = 2,
     min_separation_ppm: float = 0.0,
 ) -> list[dict[str, Any]]:
@@ -145,6 +146,29 @@ def _find_local_maxima_1d(
         left = ys[i - 1]
         right = ys[j + 1]
         if left is not None and right is not None and y > left and y >= right:
+            if min_prominence > 0.0:
+                left_min = float(left)
+                k = i - 2
+                while k >= 0:
+                    yk = ys[k]
+                    if yk is None or yk >= y:
+                        break
+                    if yk < left_min:
+                        left_min = float(yk)
+                    k -= 1
+                right_min = float(right)
+                k = j + 2
+                while k < n:
+                    yk = ys[k]
+                    if yk is None or yk >= y:
+                        break
+                    if yk < right_min:
+                        right_min = float(yk)
+                    k += 1
+                prom = float(y) - max(left_min, right_min)
+                if prom < min_prominence:
+                    i = j + 1
+                    continue
             center_idx = (i + j) // 2
             raw_ppm = float(xs[center_idx])
             peaks.append(
@@ -218,6 +242,7 @@ def group_1h_multiplet_lines(
     excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     cluster_ppm: float | None = None,
     max_span_ppm: float | None = None,
+    baseline: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Collapse resolved 1H spin-spin multiplet sub-lines into multiplet-level peaks."""
     if not raw_peaks:
@@ -254,7 +279,7 @@ def group_1h_multiplet_lines(
 
     grouped: list[dict[str, Any]] = []
     for cl in clusters:
-        weights = [max(float(p["intensity"]), 1e-12) for p in cl]
+        weights = [max(float(p["intensity"]) - baseline, 1e-12) for p in cl]
         w_sum = sum(weights)
         centroid = sum(float(p["raw_ppm"]) * w for p, w in zip(cl, weights)) / w_sum
         apex_int = max(float(p["intensity"]) for p in cl)
@@ -273,7 +298,7 @@ def group_1h_multiplet_lines(
             min_gap = min(gaps_ppm)
             max_gap = max(gaps_ppm)
             uniform = min_gap > 1e-9 and (max_gap / min_gap) <= 1.35
-            ints = [float(p["intensity"]) for p in cl]
+            ints = [max(float(p["intensity"]) - baseline, 0.0) for p in cl]
             if k == 2:
                 mult = "d" if (min(ints) / max(max(ints), 1e-12)) >= 0.40 else "m"
                 if gaps_hz:
@@ -344,8 +369,12 @@ def extract_initial_1d_peaks(
         raise ValueError("All spectral points fall inside excluded intervals")
 
     max_y = max(valid_ys)
+    sorted_ys = sorted(valid_ys)
+    baseline_y = float(sorted_ys[len(sorted_ys) // 2])
+    max_above_baseline = max(0.0, float(max_y) - baseline_y)
     noise_sigma = _robust_noise_sigma(valid_ys)
-    min_height = max(prominence_fraction * max_y, 5.0 * noise_sigma)
+    min_prominence = max(prominence_fraction * max_above_baseline, 5.0 * noise_sigma)
+    min_height = baseline_y + min_prominence
     is_1h = nucleus.upper() == "1H"
     if min_separation_ppm is None:
         if is_1h:
@@ -357,12 +386,17 @@ def extract_initial_1d_peaks(
         else:
             min_separation_ppm = 0.15
 
-    raw_peaks = _find_local_maxima_1d(
-        xs,
-        masked_ys,
-        min_height=min_height,
-        min_sep_pts=1,
-        min_separation_ppm=float(min_separation_ppm),
+    raw_peaks = (
+        _find_local_maxima_1d(
+            xs,
+            masked_ys,
+            min_height=min_height,
+            min_prominence=min_prominence,
+            min_sep_pts=1,
+            min_separation_ppm=float(min_separation_ppm),
+        )
+        if max_above_baseline > 0.0
+        else []
     )
     sat_flag, sat_count = _detect_flat_top_saturation(valid_ys, saturation_threshold)
 
@@ -371,6 +405,7 @@ def extract_initial_1d_peaks(
             raw_peaks,
             frequency_mhz=frequency_mhz,
             excluded_intervals=excl,
+            baseline=baseline_y,
         )
         if (is_1h and group_multiplets)
         else raw_peaks
@@ -379,8 +414,9 @@ def extract_initial_1d_peaks(
     peaks_out: list[dict[str, Any]] = []
     for pk in effective_peaks:
         pk_int = float(pk["intensity"])
-        snr = float(pk_int / noise_sigma) if noise_sigma > 0.0 else 999.0
-        rel_int = float(pk_int / max_y) if max_y > 0.0 else 0.0
+        pk_above = max(0.0, pk_int - baseline_y)
+        snr = float(pk_above / noise_sigma) if noise_sigma > 0.0 else 999.0
+        rel_int = float(pk_above / max_above_baseline) if max_above_baseline > 0.0 else 0.0
         entry: dict[str, Any] = {
             "shift_ppm": round(float(pk["shift_ppm"]), 4),
             "intensity": _round_scale_aware(pk_int, 4),
@@ -733,16 +769,24 @@ def slice_1d_ppm_window(
 
     noise_sigma = _robust_noise_sigma(unmasked_y) if len(unmasked_y) >= 4 else 0.0
     max_y = max(unmasked_y) if unmasked_y else None
-    local_peaks = (
-        _find_local_maxima_1d(
-            win_x,
-            win_y_masked,
-            min_height=max(0.05 * max_y, 5.0 * noise_sigma) if max_y is not None else 0.0,
-            min_sep_pts=2,
+    if unmasked_y and max_y is not None:
+        win_sorted = sorted(unmasked_y)
+        win_base = float(win_sorted[len(win_sorted) // 10])
+        win_above = max(0.0, float(max_y) - win_base)
+        win_prom = max(0.05 * win_above, 5.0 * noise_sigma)
+        local_peaks = (
+            _find_local_maxima_1d(
+                win_x,
+                win_y_masked,
+                min_height=win_base + win_prom,
+                min_prominence=win_prom,
+                min_sep_pts=2,
+            )
+            if win_above > 0.0
+            else []
         )
-        if unmasked_y and max_y is not None
-        else []
-    )
+    else:
+        local_peaks = []
 
     integral_area: float | None = None
     integral_refused_reason: str | None = None
