@@ -25,8 +25,8 @@ For example, this corrects a drifting SEC baseline before
 
 ```text
 {"title": "PS-100k, baseline corrected",
- "steps": [{"step": "trim", "range": [8, 20]},
-           {"step": "baseline", "method": "ends"}]}
+ "steps": [{"kind": "trim", "range": [8, 20]},
+           {"kind": "baseline", "method": "ends"}]}
 ```
 
 Each step is one `measure` recipe step. The response and the source record
