@@ -61,12 +61,12 @@ def _apply(traces: list[dict], recipe: Recipe):
 @pytest.mark.parametrize(
     ("step", "message"),
     [
-        ({"step": "system", "command": "ls"}, "does not match any of the expected tags"),
-        ({"step": "trim", "range": [5, 4]}, "lower limit"),
-        ({"step": "smooth", "window": 10}, "must be odd"),
-        ({"step": "smooth", "window": 5, "degree": 6}, "must exceed"),
-        ({"step": "baseline", "method": "snip", "stiffness": 10}, "does not use stiffness"),
-        ({"step": "normalize", "method": "max", "code": "x"}, "Extra inputs"),
+        ({"kind": "system", "command": "ls"}, "does not match any of the expected tags"),
+        ({"kind": "trim", "range": [5, 4]}, "lower limit"),
+        ({"kind": "smooth", "window": 10}, "must be odd"),
+        ({"kind": "smooth", "window": 5, "degree": 6}, "must exceed"),
+        ({"kind": "baseline", "method": "snip", "stiffness": 10}, "does not use stiffness"),
+        ({"kind": "normalize", "method": "max", "code": "x"}, "Extra inputs"),
     ],
 )
 def test_invalid_steps_are_refused(step, message):
@@ -81,10 +81,10 @@ def test_traces_are_selected_and_compared_before_r_starts():
     traces = [_trace("a", AXIS), _trace("b", AXIS, channel="UV", signal_unit="mAU")]
     parent = {"title": "raw", "traces": traces}
     for recipe, message in (
-        (_recipe({"step": "despike"}, trace_ids=["c"]), "no trace 'c'"),
-        (_recipe({"step": "despike"}, trace_ids=["a", "a"]), "listed once"),
-        (_recipe({"step": "normalize", "method": "msc"}), "one channel"),
-        (_recipe({"step": "normalize", "method": "msc"}, trace_ids=["a"]), "two traces"),
+        (_recipe({"kind": "despike"}, trace_ids=["c"]), "no trace 'c'"),
+        (_recipe({"kind": "despike"}, trace_ids=["a", "a"]), "listed once"),
+        (_recipe({"kind": "normalize", "method": "msc"}), "one channel"),
+        (_recipe({"kind": "normalize", "method": "msc"}, trace_ids=["a"]), "two traces"),
     ):
         with pytest.raises(ValueError, match=message):
             recipe_steps.apply("parent", parent, "a" * 64, recipe, no_worker)
@@ -105,7 +105,7 @@ def test_traces_are_selected_and_compared_before_r_starts():
 )
 def test_baselines_recover_the_peak(r_worker, baseline):
     raw = [_peak(t) + 0.4 + 0.03 * t for t in AXIS]
-    dataset, _, _ = _apply([_trace("a", raw)], _recipe({"step": "baseline", **baseline}))
+    dataset, _, _ = _apply([_trace("a", raw)], _recipe({"kind": "baseline", **baseline}))
     signal = dataset.traces[0].signal
     area = sum(signal) / 50
     assert area == pytest.approx(0.3 * math.sqrt(2 * math.pi), rel=0.05)
@@ -115,7 +115,7 @@ def test_baselines_recover_the_peak(r_worker, baseline):
 @pytest.mark.r_backend
 def test_derivative_area_and_grid_have_the_stated_units(r_worker):
     traces = [_trace("a", [_peak(t) for t in AXIS])]
-    slope, _, _ = _apply(traces, _recipe({"step": "derivative"}))
+    slope, _, _ = _apply(traces, _recipe({"kind": "derivative"}))
     # The steepest slope of a unit Gaussian is exp(-1/2) / sigma.
     assert max(slope.traces[0].signal) == pytest.approx(math.exp(-0.5) / 0.3, rel=0.01)
     assert slope.traces[0].signal_unit == "mV/min"
@@ -123,9 +123,9 @@ def test_derivative_area_and_grid_have_the_stated_units(r_worker):
     unit, _, _ = _apply(
         traces,
         _recipe(
-            {"step": "trim", "range": [3, 7]},
-            {"step": "resample", "spacing": 0.05},
-            {"step": "normalize", "method": "area"},
+            {"kind": "trim", "range": [3, 7]},
+            {"kind": "resample", "spacing": 0.05},
+            {"kind": "normalize", "method": "area"},
         ),
     )
     output = unit.traces[0]
@@ -142,7 +142,7 @@ def test_msc_removes_offset_and_gain_between_samples(r_worker):
         _trace(name, [offset + gain * value for value in shape])
         for name, offset, gain in (("a", 0.1, 1.0), ("b", 0.5, 1.7), ("c", -0.2, 0.6))
     ]
-    dataset, _, _ = _apply(traces, _recipe({"step": "normalize", "method": "msc"}))
+    dataset, _, _ = _apply(traces, _recipe({"kind": "normalize", "method": "msc"}))
     first, *others = (trace.signal for trace in dataset.traces)
     for other in others:
         assert max(abs(x - y) for x, y in zip(first, other, strict=True)) < 1e-8
@@ -154,10 +154,10 @@ def test_recorded_r_code_reproduces_the_result(r_worker, tmp_path):
     dataset, source, summary = _apply(
         [_trace("a", raw)],
         _recipe(
-            {"step": "despike"},
-            {"step": "baseline", "method": "arpls", "stiffness": 1e6},
-            {"step": "smooth", "window": 9},
-            {"step": "normalize", "method": "max"},
+            {"kind": "despike"},
+            {"kind": "baseline", "method": "arpls", "stiffness": 1e6},
+            {"kind": "smooth", "window": 9},
+            {"kind": "normalize", "method": "max"},
         ),
     )
     (tmp_path / "in.json").write_text(json.dumps({"axis": AXIS, "signal": raw}))
@@ -183,7 +183,7 @@ def test_recorded_r_code_reproduces_the_result(r_worker, tmp_path):
 def test_processed_dataset_is_stored_and_accepted_by_snapshots(r_worker, tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "store"))
     raw = [_peak(t) + 0.4 for t in AXIS]
-    dataset, source, _ = _apply([_trace("a", raw)], _recipe({"step": "baseline", "method": "ends"}))
+    dataset, source, _ = _apply([_trace("a", raw)], _recipe({"kind": "baseline", "method": "ends"}))
     receipt = server.register_dataset("local", dataset, source)
     stored, _ = server.dataset_for("local", receipt["dataset_id"])
     retained = server.source_for("local", receipt["dataset_id"])
@@ -200,7 +200,7 @@ def test_processed_dataset_is_stored_and_accepted_by_snapshots(r_worker, tmp_pat
 def test_worker_output_is_checked():
     traces = [_trace("a", AXIS)]
     parent = {"title": "raw", "traces": traces}
-    recipe = _recipe({"step": "despike"})
+    recipe = _recipe({"kind": "despike"})
     for output, message in (
         ([], "unexpected number"),
         ([{"axis": [1, 2], "signal": [1, 2]}], "fewer than three"),

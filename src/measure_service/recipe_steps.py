@@ -34,7 +34,7 @@ def _ascending(limits: list[float] | None) -> None:
 class Trim(StrictModel):
     """Keep one axis range."""
 
-    step: Literal["trim"]
+    kind: Literal["trim"]
     range: Limits
 
     @model_validator(mode="after")
@@ -46,7 +46,7 @@ class Trim(StrictModel):
 class Resample(StrictModel):
     """Interpolate linearly onto an even grid shared by all traces."""
 
-    step: Literal["resample"]
+    kind: Literal["resample"]
     spacing: float = Field(gt=0, description="Distance between points in axis units.")
     range: Limits | None = None
 
@@ -59,7 +59,7 @@ class Resample(StrictModel):
 class Despike(StrictModel):
     """Replace isolated spikes up to max_width points by interpolation."""
 
-    step: Literal["despike"]
+    kind: Literal["despike"]
     window: Window = 5
     threshold: float = Field(default=5, gt=0, le=1000, description="Robust standard deviations.")
     max_width: int = Field(default=3, ge=1, le=100)
@@ -73,7 +73,7 @@ class Baseline(StrictModel):
     `stiffness`. `snip` clips peaks over `iterations`. `polynomial` uses `degree`.
     """
 
-    step: Literal["baseline"]
+    kind: Literal["baseline"]
     method: Literal["ends", "als", "airpls", "arpls", "iarpls", "snip", "polynomial"]
     stiffness: float | None = Field(default=None, gt=0, le=1e12)
     asymmetry: float | None = Field(default=None, gt=0, lt=1)
@@ -105,7 +105,7 @@ class Baseline(StrictModel):
 class Smooth(StrictModel):
     """Smooth with a Savitzky-Golay filter, moving average or median. The window is odd."""
 
-    step: Literal["smooth"]
+    kind: Literal["smooth"]
     method: Literal["savitzky_golay", "moving_average", "median"] = "savitzky_golay"
     window: Window = 11
     degree: int = Field(default=2, ge=1, le=6, description="Savitzky-Golay polynomial degree.")
@@ -122,7 +122,7 @@ class Smooth(StrictModel):
 class Derivative(StrictModel):
     """Differentiate by the axis. Smooth first, because this amplifies noise."""
 
-    step: Literal["derivative"]
+    kind: Literal["derivative"]
     order: Literal[1, 2] = 1
 
 
@@ -134,13 +134,13 @@ class Normalize(StrictModel):
     must share one channel and grid.
     """
 
-    step: Literal["normalize"]
+    kind: Literal["normalize"]
     method: Literal["area", "sum", "max", "vector", "snv", "msc"]
 
 
 Step = Annotated[
     Trim | Resample | Despike | Baseline | Smooth | Derivative | Normalize,
-    Field(discriminator="step"),
+    Field(discriminator="kind"),
 ]
 
 

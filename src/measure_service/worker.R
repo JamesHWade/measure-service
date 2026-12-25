@@ -1033,7 +1033,7 @@ recipe_step_call <- function(step) {
   }
   axis_range <- if (!is.null(step$range)) as_num(step$range)
   switch(
-    step$step,
+    step$kind,
     trim = call("step_measure_trim", range = axis_range),
     resample = as.call(c(
       quote(step_measure_resample),
