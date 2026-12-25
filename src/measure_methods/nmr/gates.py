@@ -528,17 +528,21 @@ def evaluate_25_gates(
         )
 
     # G05: Exact IHD match
-    cand_ihd = compute_ihd(counts, charge)
-    if stoichiometry is not None:
-        ihd_ok = abs(cand_ihd - stoichiometry.ihd) < 1e-6
-        add(
-            "RDKIT_GATE_05",
-            "constitutional",
-            ihd_ok,
-            f"IHD {cand_ihd:g} vs expected {stoichiometry.ihd:g}",
-        )
+    try:
+        cand_ihd = compute_ihd(counts, charge)
+    except ValueError as exc:
+        add("RDKIT_GATE_05", "constitutional", False, f"IHD unavailable: {exc}")
     else:
-        add("RDKIT_GATE_05", "constitutional", cand_ihd >= 0, f"IHD {cand_ihd:g}")
+        if stoichiometry is not None:
+            ihd_ok = abs(cand_ihd - stoichiometry.ihd) < 1e-6
+            add(
+                "RDKIT_GATE_05",
+                "constitutional",
+                ihd_ok,
+                f"IHD {cand_ihd:g} vs expected {stoichiometry.ihd:g}",
+            )
+        else:
+            add("RDKIT_GATE_05", "constitutional", cand_ihd >= 0, f"IHD {cand_ihd:g}")
 
     # G06: Zero radical electrons
     radicals = sum(a.GetNumRadicalElectrons() for a in mol_no_h.GetAtoms())
