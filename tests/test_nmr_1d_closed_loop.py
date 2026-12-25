@@ -542,3 +542,33 @@ def test_high_resolution_window_preserves_unrounded_seed_and_enforces_auto_peak_
                 intensity=inten_many,
             ),
         )
+
+
+def test_nonuniform_ppm_axis_derives_local_linewidth_bounds(monkeypatch):
+    # Dense region [0..0.01] sampled at 1e-5 ppm + sparse tail [1, 2, 3]:
+    # global average spacing (~0.003) is 30x larger than true HWHM=0.0001 ppm.
+    xs = [i * 0.00001 for i in range(1001)] + [1.0, 2.0, 3.0]
+    gam = 0.0001
+    ys = [(gam**2) / ((x - 0.005) ** 2 + gam**2) for x in xs]
+
+    fit = deconvolve_lorentzian_window(xs, ys, max_components=1)
+    assert fit["r_squared"] > 0.99
+    assert fit["unexplained_residual_peak"] is False
+    assert fit["components"][0]["center_ppm"] == pytest.approx(0.005, abs=1e-4)
+    assert fit["components"][0]["hwhm_ppm"] == pytest.approx(0.0001, abs=5e-5)
+
+    # Pure-Python coordinate-descent fallback must also converge cleanly on the same grid
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _no_scipy(name, *args, **kwargs):
+        if name == "scipy" or name.startswith("scipy."):
+            raise ImportError("simulated missing scipy")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_scipy)
+    fit_py = deconvolve_lorentzian_window(xs, ys, max_components=1)
+    assert fit_py["solver"] == "pure_python_coordinate_descent"
+    assert fit_py["r_squared"] > 0.99
+    assert fit_py["unexplained_residual_peak"] is False
