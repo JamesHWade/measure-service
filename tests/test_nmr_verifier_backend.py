@@ -351,6 +351,59 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     assert empty_res["confidence_tier"] == "underdetermined"
     assert empty_res["leaderboard"][0]["score"] == 0.0
 
+    # Optimal equivalence-group slot allocation chooses the best group to split (not greedy order)
+    from measure_methods.nmr.scoring import align_1h_hungarian, align_13c_hungarian
+
+    opt_13c = align_13c_hungarian(
+        [20.0, 21.0, 100.0],
+        [
+            {"group_id": "C_hi", "shift_ppm": 100.0, "n_carbons": 2, "atom_indices": [0, 1]},
+            {"group_id": "C_lo", "shift_ppm": 20.0, "n_carbons": 2, "atom_indices": [2, 3]},
+        ],
+    )
+    assert opt_13c["mae_ppm"] == pytest.approx(1.0 / 3.0, abs=1e-3)
+    assert opt_13c["pred_coverage"] == pytest.approx(1.0)
+
+    opt_1h = align_1h_hungarian(
+        [
+            {"shift_ppm": 2.0, "multiplicity": "s"},
+            {"shift_ppm": 2.1, "multiplicity": "s"},
+            {"shift_ppm": 7.0, "multiplicity": "s"},
+        ],
+        [
+            {"group_id": "H_hi", "shift_ppm": 7.0, "n_protons": 2, "multiplicity": "s"},
+            {"group_id": "H_lo", "shift_ppm": 2.0, "n_protons": 2, "multiplicity": "s"},
+        ],
+    )
+    assert opt_1h["mae_ppm"] == pytest.approx(0.1 / 3.0, abs=1e-3)
+
+    # Supplying only 1 matching 13C peak for a multi-carbon candidate must penalize
+    # missing well-separated predicted resonances and abstain rather than high_confidence
+    partial_res = verify_candidate_pool(
+        formula="C9H8O4",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[170.2],
+        candidates=[{"label": "aspirin", "structure": "CC(=O)Oc1ccccc1C(=O)O"}],
+    )
+    assert partial_res["leaderboard"][0]["alignment_13c"]["pred_coverage"] < 0.5
+    assert partial_res["leaderboard"][0]["score"] < 70.0
+    assert partial_res["confidence_tier"] != "high_confidence"
+
+    # require_complete_stereo=True excludes candidates with unspecified stereocenters
+    stereo_req = verify_candidate_pool(
+        formula="C13H18O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[180.8, 140.9, 137.0, 129.4, 127.3, 45.0, 30.2, 22.4, 18.2],
+        candidates=[{"label": "rac_ibuprofen", "structure": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"}],
+        require_complete_stereo=True,
+    )
+    assert stereo_req["leaderboard"][0]["passed_stereochemical"] is False
+    assert stereo_req["leaderboard"][0]["score"] == 0.0
+    assert stereo_req["abstain"] is True
+    assert stereo_req["confidence_tier"] == "underdetermined"
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
