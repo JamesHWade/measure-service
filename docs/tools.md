@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 103 tools.
+The current catalog contains 105 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -62,6 +62,7 @@ The current catalog contains 103 tools.
 | `measurement_list_attempts` | `experiments` | `experiment_id` | read | idempotent |
 | `measurement_list_campaign_suggestion_attempts` | `campaigns` | `campaign_id` | read | idempotent |
 | `measurement_list_experiments` | `experiments` | — | read | idempotent |
+| `measurement_list_local_files` | `traces` | — | read | idempotent |
 | `measurement_list_methods` | `methods` | — | read | idempotent |
 | `measurement_list_results` | `experiments` | `attempt_id` | read | idempotent |
 | `measurement_lookup_by_term` | `discovery` | `vocabulary`, `term_id` | read | idempotent |
@@ -106,6 +107,7 @@ The current catalog contains 103 tools.
 | `measurement_register_csv` | `traces` | `title`, `csv_text`, `axis_column`, `signal_column`, `metadata` | write | creates new record |
 | `measurement_register_dataset` | `traces` | `dataset` | write | creates new record |
 | `measurement_register_gaussian_producer` | `observations` | `title`, `retention_model_id`, `spec`, `idempotency_key` | write | idempotent |
+| `measurement_register_local_files` | `traces` | `request` | write | creates new record |
 | `measurement_register_long_csv` | `traces` | `title`, `csv_text`, `axis_column`, `signal_column`, `group_columns`, `groups` | write | creates new record |
 | `measurement_register_method` | `methods` | `title`, `declaration`, `idempotency_key` | write | idempotent |
 | `measurement_register_observation_contract` | `observations` | `title`, `spec`, `idempotency_key` | write | idempotent |
@@ -309,6 +311,10 @@ List bounded owned suggestion-attempt summaries in stable order; after is a sugg
 
 List a bounded page of the current owner's experiments.
 
+### `measurement_list_local_files`
+
+List instrument files in folders the operator approved, most recent first. Vendor run folders count as one entry.
+
 ### `measurement_list_methods`
 
 List compact method identities in a bounded owner-scoped page.
@@ -447,7 +453,7 @@ Page exact retained UTF8 source bytes as base64 using byte offsets, including or
 
 ### `measurement_read_source`
 
-Read a bounded character page of the retained original CSV/TSV text and its import mapping.
+Read a bounded character page of the retained source and its import mapping: the original CSV/TSV text, or for local files a manifest of file names and digests.
 
 ### `measurement_record_attempt`
 
@@ -484,6 +490,10 @@ Register bounded one-dimensional traces and their sample, injection, detector an
 ### `measurement_register_gaussian_producer`
 
 Declare immutable synthetic Gaussian widths for an owned synthetic retention model before an experiment; does not fit physical peak widths or identify chemicals.
+
+### `measurement_register_local_files`
+
+Register traces straight from instrument files or text exports, without passing their numbers through the conversation. Retains the SHA-256 digest of each file. Prefer this over pasting data.
 
 ### `measurement_register_long_csv`
 

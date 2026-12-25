@@ -65,7 +65,7 @@ def test_production_mcp_filters_tools_and_enforces_runtime_trace_limit(tmp_path,
     async def run():
         async with create_connected_server_and_client_session(server.mcp._mcp_server) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 21
+            assert len(tools) == 23
             assert all(
                 tool.meta[tool_catalog.TOOL_GROUP_META_KEY] in {"discovery", "traces", "evidence"}
                 for tool in tools
@@ -90,7 +90,7 @@ def test_production_mcp_filters_tools_and_enforces_runtime_trace_limit(tmp_path,
             )
             assert rejected.isError
             assert "50000" in rejected.content[0].text or "50,000" in rejected.content[0].text
-            assert len(await server.mcp.registered_tools()) == 103
+            assert len(await server.mcp.registered_tools()) == 105
 
     asyncio.run(run())
     assert not (tmp_path / "absent").exists()
@@ -233,6 +233,6 @@ def test_json_catalog_export_uses_wire_metadata_alias_and_selection(tmp_path):
         timeout=15,
     )
     tools = json.loads(result.stdout)
-    assert len(tools) == 8
+    assert len(tools) == 10
     assert all(tool["_meta"][tool_catalog.TOOL_GROUP_META_KEY] == "traces" for tool in tools)
     assert all("meta" not in tool for tool in tools)
