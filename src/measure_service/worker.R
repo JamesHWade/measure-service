@@ -1074,10 +1074,6 @@ recipe_step_call <- function(step) {
         "step_measure_baseline_arpls",
         lambda = value("stiffness", 1e5)
       ),
-      iarpls = call(
-        "step_measure_baseline_iarpls",
-        lambda = value("stiffness", 1e6)
-      ),
       snip = call(
         "step_measure_baseline_snip",
         iterations = as.integer(value("iterations", 40))
@@ -1173,6 +1169,7 @@ analyze <- function(input) {
             names(formals(measure.sec::step_sec_mw_distribution))
         ),
       sec_automatic_window = sec_window_supported(),
+      savitzky_golay_support = requireNamespace("prospectr", quietly = TRUE),
       native_acquisition_support = requireNamespace(
         "measure",
         quietly = TRUE
