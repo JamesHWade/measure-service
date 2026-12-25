@@ -2222,6 +2222,103 @@ class NMRExportReportRequest(BaseModel):
         return self
 
 
+def _extract_solvent_label(obj: Any) -> str | None:
+    if isinstance(obj, dict):
+        val = obj.get("canonical_name") or obj.get("raw_name")
+        return str(val).strip() if val else None
+    if isinstance(obj, str) and obj.strip():
+        return obj.strip()
+    return None
+
+
+def _obs_13c_signature(matches: list[dict[str, Any]]) -> list[float]:
+    return sorted(round(float(m["obs_ppm"]), 4) for m in matches if m.get("obs_ppm") is not None)
+
+
+def _obs_1h_signature(
+    matches: list[dict[str, Any]],
+) -> list[tuple[float, bool, str, bool, float]]:
+    return sorted(
+        (
+            round(float(m["obs_ppm"]), 4),
+            m.get("obs_multiplicity") is not None,
+            "" if m.get("obs_multiplicity") is None else str(m.get("obs_multiplicity")),
+            m.get("obs_integral_h") is not None,
+            0.0 if m.get("obs_integral_h") is None else round(float(m.get("obs_integral_h")), 4),
+        )
+        for m in matches
+        if m.get("obs_ppm") is not None
+    )
+
+
+def _assert_multimodal_comparison_compatible(
+    comparison_id: str,
+    cmp_res: dict[str, Any],
+    eval_res: dict[str, Any],
+) -> None:
+    """Verify a standalone comparison shares engine, solvent, 1D peaks, and candidates with a multimodal evaluation."""
+    if cmp_res.get("engine") != eval_res.get("engine"):
+        raise ValueError(
+            f"Comparison {comparison_id!r} engine {cmp_res.get('engine')!r} does not match "
+            f"evaluation engine {eval_res.get('engine')!r}"
+        )
+    cmp_solv = _extract_solvent_label(cmp_res.get("solvent"))
+    eval_solv = _extract_solvent_label(eval_res.get("solvent"))
+    if (
+        not cmp_solv
+        or not eval_solv
+        or _canonical_solvent_key(cmp_solv) != _canonical_solvent_key(eval_solv)
+    ):
+        raise ValueError(
+            f"Comparison {comparison_id!r} solvent {cmp_solv!r} does not match "
+            f"evaluation solvent {eval_solv!r}"
+        )
+
+    leaderboard = eval_res.get("leaderboard") or []
+    eval_by_ik = {str(r["inchikey_27"]): r for r in leaderboard if r.get("inchikey_27")}
+    eval_by_smi = {str(r["level2_smiles"]): r for r in leaderboard if r.get("level2_smiles")}
+
+    matched_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for cand_key in ("candidate_a", "candidate_b"):
+        c_block = cmp_res.get(cand_key) or {}
+        c_std = c_block.get("standard") or {}
+        c_ik = c_std.get("inchikey_27")
+        c_smi = c_std.get("level2_smiles")
+        ev_row = (eval_by_ik.get(str(c_ik)) if c_ik else None) or (
+            eval_by_smi.get(str(c_smi)) if c_smi else None
+        )
+        if ev_row is None:
+            raise ValueError(
+                f"Comparison {comparison_id!r} {cand_key} is not present in the multimodal "
+                "evaluation leaderboard"
+            )
+        matched_pairs.append((c_block, ev_row))
+
+    # Require exact 1D observed peak-list agreement on at least one compared candidate
+    # (rejects attaching 1D comparisons to 2D-only evaluations or mismatched peak lists).
+    verified_obs = False
+    for c_block, ev_row in matched_pairs:
+        cmp_m1h = (c_block.get("alignment_1h") or {}).get("matches") or []
+        cmp_m13 = (c_block.get("alignment_13c") or {}).get("matches") or []
+        ev_m1h = (ev_row.get("alignment_1h") or {}).get("matches") or []
+        ev_m13 = (ev_row.get("alignment_13c") or {}).get("matches") or []
+        if not (ev_m1h or ev_m13):
+            continue
+        if _obs_1h_signature(cmp_m1h) != _obs_1h_signature(ev_m1h) or _obs_13c_signature(
+            cmp_m13
+        ) != _obs_13c_signature(ev_m13):
+            raise ValueError(
+                f"Comparison {comparison_id!r} experimental 1D peak evidence does not match "
+                "the multimodal evaluation"
+            )
+        verified_obs = True
+    if not verified_obs:
+        raise ValueError(
+            f"Comparison {comparison_id!r} cannot be attached to a multimodal evaluation "
+            "without matching 1D experimental peak evidence"
+        )
+
+
 def export_nmr_report(owner: str, request: NMRExportReportRequest) -> dict[str, Any]:
     """Render a self-contained offline HTML verification audit report from owned SQLite records."""
     with registry_connection(write=False) as con:
@@ -2303,20 +2400,27 @@ def export_nmr_report(owner: str, request: NMRExportReportRequest) -> dict[str, 
             if crow is None:
                 raise ValueError("Owned NMR isomer comparison was not found")
             cmp_session_id = str(crow[1]) if crow[1] is not None else None
+            cmp_result = json.loads(crow[2])
             eval_session_id = evaluation_record.get("session_id")
-            if (
-                cmp_session_id is not None
-                and eval_session_id is not None
-                and cmp_session_id != eval_session_id
-            ):
-                raise ValueError(
-                    f"Comparison {request.comparison_id!r} belongs to session {cmp_session_id!r}, "
-                    f"not evaluation session {eval_session_id!r}"
+            if evaluation_kind == "nmr_verification":
+                if cmp_session_id != eval_session_id:
+                    raise ValueError(
+                        f"Comparison {request.comparison_id!r} belongs to session {cmp_session_id!r}, "
+                        f"not evaluation session {eval_session_id!r}"
+                    )
+            else:
+                if cmp_session_id is not None:
+                    raise ValueError(
+                        f"Comparison {request.comparison_id!r} is bound to 1D session "
+                        f"{cmp_session_id!r} and cannot be attached to a multimodal evaluation"
+                    )
+                _assert_multimodal_comparison_compatible(
+                    request.comparison_id, cmp_result, evaluation_record["result"]
                 )
             comparison_record = {
                 "comparison_id": str(crow[0]),
                 "session_id": cmp_session_id,
-                "result": json.loads(crow[2]),
+                "result": cmp_result,
                 "provenance": json.loads(crow[3]),
                 "created_at": str(crow[4]),
             }

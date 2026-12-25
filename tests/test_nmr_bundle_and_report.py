@@ -370,6 +370,71 @@ def test_mcp_bundle_import_verify_and_export_report_end_to_end(tmp_path, monkeyp
             ),
         )
 
+    # 5. Comparison linkage checks across 1D and multimodal evaluations:
+    #    - Session-bound comparison from session A cannot be attached to a multimodal export
+    with pytest.raises(ValueError, match="bound to 1D session"):
+        nmr_sessions.export_nmr_report(
+            "local",
+            nmr_sessions.NMRExportReportRequest(
+                evaluation_id=ev_mm["evaluation_id"],
+                comparison_id=cmp_rec["comparison_id"],
+            ),
+        )
+
+    #    - Standalone comparison (session_id=None) cannot be attached to a 1D session export
+    cmp_standalone_match = nmr_sessions.compare_and_record_nmr_isomers(
+        "local",
+        nmr_sessions.NMRCompareRequest(
+            structure_a="CCOC(=O)C",
+            structure_b="CCC(=O)OC",
+            formula="C4H8O2",
+            solvent="CDCl3",
+            experimental_1h_peaks=[
+                nmr_sessions.NMR1HPeak(shift_ppm=p["shift_ppm"])
+                for p in imported["spectra_1d"]["1H"]["initial_revision"]["peaks"]
+            ],
+            experimental_13c_peaks=list(imported["spectra_1d"]["13C"]["initial_revision"]["peaks"]),
+        ),
+    )
+    with pytest.raises(ValueError, match="belongs to session"):
+        nmr_sessions.export_nmr_report(
+            "local",
+            nmr_sessions.NMRExportReportRequest(
+                evaluation_id=ev_1d["evaluation_id"],
+                comparison_id=cmp_standalone_match["comparison_id"],
+            ),
+        )
+
+    #    - Standalone comparison with unrelated candidates/peaks is rejected for multimodal export
+    cmp_unrelated = nmr_sessions.compare_and_record_nmr_isomers(
+        "local",
+        nmr_sessions.NMRCompareRequest(
+            structure_a="CC(=O)Oc1ccccc1C(=O)O",
+            structure_b="CC(=O)Oc1ccc(C(=O)O)cc1",
+            formula="C9H8O4",
+            solvent="CDCl3",
+            experimental_13c_peaks=[170.2, 169.8, 151.1],
+        ),
+    )
+    with pytest.raises(ValueError, match="not present in the multimodal evaluation leaderboard"):
+        nmr_sessions.export_nmr_report(
+            "local",
+            nmr_sessions.NMRExportReportRequest(
+                evaluation_id=ev_mm["evaluation_id"],
+                comparison_id=cmp_unrelated["comparison_id"],
+            ),
+        )
+
+    #    - Matching standalone comparison (same engine, solvent, 1D peaks, and candidates) succeeds
+    rep_mm_cmp = nmr_sessions.export_nmr_report(
+        "local",
+        nmr_sessions.NMRExportReportRequest(
+            evaluation_id=ev_mm["evaluation_id"],
+            comparison_id=cmp_standalone_match["comparison_id"],
+        ),
+    )
+    assert "Pairwise rdFMCS Localized Divergence Audit" in rep_mm_cmp["html"]
+
 
 @pytest.mark.nmr_backend
 def test_boltzmann_r6_noesy_and_stereoisomer_critic_prioritization():
