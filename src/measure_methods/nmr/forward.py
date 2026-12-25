@@ -927,9 +927,14 @@ def simulate_nmr_1d_2d(
     Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
     mol_no_h = Chem.RemoveHs(mol)
-    topicity = perceive_topicity(mol_no_h, solvent=solvent)
     mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
         mol_no_h, n_conformers=n_conformers, seed=seed
+    )
+    topicity = perceive_topicity(
+        mol_no_h,
+        solvent=solvent,
+        mol_h_3d=mol_h,
+        conf_id=weighted_confs[0][0],
     )
     AllChem.ComputeGasteigerCharges(mol_h)
     chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)

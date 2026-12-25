@@ -535,9 +535,10 @@ def test_boltzmann_r6_noesy_and_stereoisomer_critic_prioritization():
     cam_props = propose_structural_refinements(epicamphor, formula="C10H16O", max_proposals=24)
     assert any(p["inchikey_14"] == camphor_ik14 for p in cam_props)
 
-    # 4. Mislow-Raban carbon topicity splits diastereotopic geminal methyls in chiral
-    #    molecules (menthol, camphor, borneol, valine) while preserving enantiotopic
-    #    methyls (isopropanol) and 3-fold rotating tert-butyl methyls.
+    # 4. Mislow-Raban point-group topicity splits diastereotopic geminal methyls in chiral
+    #    molecules (menthol, camphor, borneol, valine) while merging enantiotopic mirror
+    #    pairs across symmetric rings (1,4-disubstituted cyclohexanes, cis-1,2-dimethyl-
+    #    cyclohexane, meso-2,3-butanediol) and keeping 3-fold rotating tert-butyl pooled.
     assert perceive_topicity(Chem.MolFromSmiles(menthol))["n_c_groups"] == 10
     assert (
         perceive_topicity(Chem.MolFromSmiles("CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2"))["n_c_groups"] == 10
@@ -548,7 +549,39 @@ def test_boltzmann_r6_noesy_and_stereoisomer_critic_prioritization():
     )
     assert perceive_topicity(Chem.MolFromSmiles("CC(C)[C@@H](N)C(=O)O"))["n_c_groups"] == 5
     assert perceive_topicity(Chem.MolFromSmiles("CC(C)O"))["n_c_groups"] == 2
-    assert perceive_topicity(Chem.MolFromSmiles("CC(C)(C)[C@H]1CC[C@H](O)CC1"))["n_c_groups"] == 8
+    assert perceive_topicity(Chem.MolFromSmiles("CC(C)(C)[C@H]1CC[C@H](O)CC1"))["n_c_groups"] == 6
+    assert perceive_topicity(Chem.MolFromSmiles("CC(C)(C)[C@H]1CC[C@@H](O)CC1"))["n_c_groups"] == 6
+    assert perceive_topicity(Chem.MolFromSmiles("C[C@H]1CC[C@@H](C)CC1"))["n_c_groups"] == 3
+    assert perceive_topicity(Chem.MolFromSmiles("C[C@H]1CCCC[C@@H]1C"))["n_c_groups"] == 4
+    assert perceive_topicity(Chem.MolFromSmiles("C[C@@H](O)[C@H](O)C"))["n_c_groups"] == 2
+
+    # 3D CIP mirror pairing on trans-4-tert-butylcyclohexanol pairs axial-with-axial
+    # and equatorial-with-equatorial across symmetry-equivalent C2/C6 and C3/C5 carbons.
+    import numpy as np
+
+    from measure_methods.nmr.forward import generate_boltzmann_conformers
+
+    tbu_mol = Chem.MolFromSmiles("CC(C)(C)[C@H]1CC[C@H](O)CC1")
+    tbu_mh, tbu_confs, _ = generate_boltzmann_conformers(tbu_mol, n_conformers=4)
+    tbu_top = perceive_topicity(tbu_mol, mol_h_3d=tbu_mh, conf_id=tbu_confs[0][0])
+    assert tbu_top["n_c_groups"] == 6
+    tbu_conf = tbu_mh.GetConformer(tbu_confs[0][0])
+    ring_atoms = tbu_mh.GetRingInfo().AtomRings()[0]
+    ring_pts = np.array([list(tbu_conf.GetAtomPosition(i)) for i in ring_atoms])
+    _, _, vh = np.linalg.svd(ring_pts - ring_pts.mean(axis=0))
+    ring_normal = vh[-1]
+    diast_groups = [g for g in tbu_top["h_groups"] if g["diastereotopic"]]
+    assert len(diast_groups) == 4
+    for grp in diast_groups:
+        orientations = set()
+        for h_i in grp["atom_indices"]:
+            p_i = tbu_mh.GetAtomWithIdx(h_i).GetNeighbors()[0].GetIdx()
+            vec = np.array(list(tbu_conf.GetAtomPosition(h_i))) - np.array(
+                list(tbu_conf.GetAtomPosition(p_i))
+            )
+            cos_ang = abs(float(np.dot(vec, ring_normal)) / float(np.linalg.norm(vec)))
+            orientations.add("AX" if cos_ang > 0.6 else "EQ")
+        assert len(orientations) == 1
 
     # 5. Stereochemically complete seeds never emit flat stereo-erased E/Z duplicates,
     #    while achiral seeds (CCCCO) still generate chiral constitutional isomers (CCC(C)O).
