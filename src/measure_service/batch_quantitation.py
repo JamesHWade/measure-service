@@ -146,6 +146,12 @@ def _check_frozen_method(method: dict[str, Any]) -> None:
             "Batch quantitation integrates the stored signal, but this batch's method applies an "
             "ALS baseline or smoothing. Create a batch with baseline='none' and smoothing='none'"
         )
+    # The stored method omits the default.
+    if method.get("overlap", "valley") != "valley":
+        raise ValueError(
+            "Batch quantitation integrates the stored signal, but this batch's method fits "
+            "overlapping peaks. Create a batch with overlap='valley'"
+        )
 
 
 def _check_traces(items: list[dict[str, Any]], window: list[float]) -> None:
