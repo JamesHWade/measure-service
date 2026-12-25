@@ -1096,3 +1096,559 @@ def predict_nmr_2d_discriminators(request: NMRPredict2DRequest) -> dict[str, Any
         "result": sidecar["result"],
         "provenance": sidecar["provenance"],
     }
+
+
+# --- Measured 2D NMR planes & specimen-linked MS/IR multimodal constraints (#145) ---
+
+
+class NMR2DCrossPeakInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    f2_ppm: float = Field(ge=-50.0, le=300.0)
+    f1_ppm: float = Field(ge=-50.0, le=300.0)
+    intensity: float | None = None
+    sign: Literal[-1, 1] | None = None
+    flag_t1_noise: bool = False
+    flag_edge_aliased: bool = False
+    flag_competing_assignment: bool = False
+
+    @field_validator("f2_ppm", "f1_ppm", mode="before")
+    @classmethod
+    def _check_coords(cls, v: Any) -> float:
+        return _finite_number(v, "2d_coord")
+
+    @field_validator("intensity", mode="before")
+    @classmethod
+    def _check_intensity(cls, v: Any) -> float | None:
+        if v is None:
+            return None
+        return _finite_number(v, "intensity")
+
+
+class NMRRegister2DPlaneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    specimen_id: str = Field(min_length=1, max_length=128)
+    aliquot_id: str | None = Field(default=None, min_length=1, max_length=128)
+    material_label: str | None = Field(default=None, min_length=1, max_length=128)
+    experiment: Literal["COSY", "HSQC", "HMBC", "NOESY"] = "HSQC"
+    f2_nucleus: Literal["1H"] = "1H"
+    f1_nucleus: Literal["1H", "13C"] = "13C"
+    sign_convention: Literal[
+        "unsigned",
+        "phase_sensitive",
+        "edited_ch_pos_ch2_neg",
+        "edited_ch_neg_ch2_pos",
+    ] = "unsigned"
+    solvent: str = Field(min_length=1, max_length=64)
+    f2_freq_mhz: float = Field(default=600.0, gt=1.0, le=2000.0)
+    f1_freq_mhz: float = Field(default=150.9, gt=1.0, le=2000.0)
+    status: Literal["acquired", "failed", "missing"] = "acquired"
+    cross_peaks: list[NMR2DCrossPeakInput] = Field(default_factory=list, max_length=512)
+    source_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    parser_declaration: dict[str, Any] | None = None
+
+    @field_validator("f2_freq_mhz", "f1_freq_mhz", mode="before")
+    @classmethod
+    def _check_freqs(cls, v: Any) -> float:
+        return _finite_number(v, "frequency_mhz")
+
+    @model_validator(mode="after")
+    def _validate_experiment_axes(self) -> NMRRegister2DPlaneRequest:
+        expected = ("1H", "1H") if self.experiment in {"COSY", "NOESY"} else ("1H", "13C")
+        if (self.f2_nucleus, self.f1_nucleus) != expected:
+            raise ValueError(
+                f"{self.experiment} planes require f2_nucleus={expected[0]!r} and "
+                f"f1_nucleus={expected[1]!r} (got {self.f2_nucleus!r}/{self.f1_nucleus!r})"
+            )
+        return self
+
+
+class MSCoelutingIonInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mz: float = Field(gt=0.0, le=10000.0)
+    rel_intensity: float = Field(ge=0.0, le=1.0)
+    label: str | None = Field(default=None, max_length=64)
+
+    @field_validator("mz", "rel_intensity", mode="before")
+    @classmethod
+    def _check_ion_nums(cls, v: Any) -> float:
+        return _finite_number(v, "coeluting_ion")
+
+
+class IRBandInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    wavenumber_cm1: float = Field(ge=100.0, le=5000.0)
+    intensity: Literal["strong", "medium", "weak", "broad"] = "medium"
+    assignment_note: str | None = Field(default=None, max_length=128)
+
+    @field_validator("wavenumber_cm1", mode="before")
+    @classmethod
+    def _check_wn(cls, v: Any) -> float:
+        return _finite_number(v, "wavenumber_cm1")
+
+
+class NMRRegisterModalityEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    specimen_id: str = Field(min_length=1, max_length=128)
+    aliquot_id: str | None = Field(default=None, min_length=1, max_length=128)
+    material_label: str | None = Field(default=None, min_length=1, max_length=128)
+    modality: Literal["ms_hrms", "ftir", "raman"]
+    status: Literal["acquired", "failed", "missing"] = "acquired"
+    source_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    # MS/HRMS fields (used when modality == "ms_hrms" and status == "acquired")
+    observed_mz: float | None = Field(default=None, gt=0.0, le=10000.0)
+    adduct: Literal["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+", "[M]+", "[M]-"] = "[M+H]+"
+    mass_tolerance_ppm: float = Field(default=10.0, gt=0.0, le=500.0)
+    observed_m_plus_1_ratio: float | None = Field(default=None, ge=0.0, le=5.0)
+    observed_m_plus_2_ratio: float | None = Field(default=None, ge=0.0, le=5.0)
+    coeluting_ions: list[MSCoelutingIonInput] = Field(default_factory=list, max_length=32)
+    # Vibrational FTIR/Raman fields (used when modality in {"ftir", "raman"})
+    bands: list[IRBandInput] = Field(default_factory=list, max_length=128)
+    confirmed_absent_groups: list[str] = Field(default_factory=list, max_length=16)
+    range_min_cm1: float = Field(default=400.0, ge=50.0, le=4000.0)
+    range_max_cm1: float = Field(default=4000.0, ge=500.0, le=5000.0)
+
+    @field_validator(
+        "observed_mz",
+        "mass_tolerance_ppm",
+        "observed_m_plus_1_ratio",
+        "observed_m_plus_2_ratio",
+        "range_min_cm1",
+        "range_max_cm1",
+        mode="before",
+    )
+    @classmethod
+    def _check_opt_nums(cls, v: Any) -> float | None:
+        if v is None:
+            return None
+        return _finite_number(v, "modality_numeric")
+
+    @model_validator(mode="after")
+    def _validate_modality_payload(self) -> NMRRegisterModalityEvidenceRequest:
+        if self.status == "acquired" and self.modality == "ms_hrms" and self.observed_mz is None:
+            raise ValueError("acquired ms_hrms evidence requires observed_mz")
+        return self
+
+
+class NMRVerifyMultimodalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    specimen_id: str = Field(min_length=1, max_length=128)
+    formula: str | None = Field(default=None, min_length=1, max_length=128)
+    solvent: str = Field(min_length=1, max_length=64)
+    experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
+    experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
+    spectrum_1h_id: str | None = Field(default=None, max_length=64)
+    peak_revision_1h_id: str | None = Field(default=None, max_length=64)
+    spectrum_13c_id: str | None = Field(default=None, max_length=64)
+    peak_revision_13c_id: str | None = Field(default=None, max_length=64)
+    plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
+    ms_evidence_id: str | None = Field(default=None, max_length=64)
+    ir_evidence_id: str | None = Field(default=None, max_length=64)
+    candidates: list[NMRCandidateInput] = Field(min_length=1, max_length=MAX_CANDIDATES)
+    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    require_complete_stereo: bool = False
+    allow_implicit_salt_split: bool = False
+    tol_2d_1h_ppm: float = Field(default=0.35, gt=0.0, le=3.0)
+    tol_2d_13c_ppm: float = Field(default=4.5, gt=0.0, le=25.0)
+
+    @field_validator("experimental_13c_peaks", mode="before")
+    @classmethod
+    def _check_mm_13c(cls, v: Any) -> list[float]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("experimental_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "experimental_13c_peaks") for x in v]
+
+    @field_validator("tol_2d_1h_ppm", "tol_2d_13c_ppm", mode="before")
+    @classmethod
+    def _check_mm_tols(cls, v: Any) -> float:
+        return _finite_number(v, "tolerance")
+
+    @model_validator(mode="after")
+    def _require_nmr_evidence(self) -> NMRVerifyMultimodalRequest:
+        has_nmr = bool(
+            self.experimental_1h_peaks
+            or self.experimental_13c_peaks
+            or self.spectrum_1h_id
+            or self.spectrum_13c_id
+            or self.plane_2d_ids
+        )
+        if not has_nmr:
+            raise ValueError("Multimodal verification requires at least one 1D or 2D NMR dataset")
+        if len(set(self.plane_2d_ids)) != len(self.plane_2d_ids):
+            raise ValueError("plane_2d_ids must not contain duplicate plane IDs")
+        if self.peak_revision_1h_id and not self.spectrum_1h_id:
+            raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
+        if self.peak_revision_13c_id and not self.spectrum_13c_id:
+            raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
+        if self.spectrum_1h_id and self.experimental_1h_peaks:
+            raise ValueError(
+                "Supply either experimental_1h_peaks or spectrum_1h_id (not both); "
+                "use measurement_nmr_revise_peaks to record peak edits on a linked spectrum"
+            )
+        if self.spectrum_13c_id and self.experimental_13c_peaks:
+            raise ValueError(
+                "Supply either experimental_13c_peaks or spectrum_13c_id (not both); "
+                "use measurement_nmr_revise_peaks to record peak edits on a linked spectrum"
+            )
+        return self
+
+
+def register_2d_nmr_plane(owner: str, request: NMRRegister2DPlaneRequest) -> dict[str, Any]:
+    """Persist an owned measured 2D NMR plane linked to an explicit specimen_id."""
+    plane_payload = {
+        "experiment": request.experiment,
+        "f2_nucleus": request.f2_nucleus,
+        "f1_nucleus": request.f1_nucleus,
+        "sign_convention": request.sign_convention,
+        "solvent": request.solvent,
+        "f2_freq_mhz": float(request.f2_freq_mhz),
+        "f1_freq_mhz": float(request.f1_freq_mhz),
+        "status": request.status,
+        "cross_peaks": [pk.model_dump(mode="json") for pk in request.cross_peaks],
+    }
+    plane_digest = sha256(plane_payload)
+    source_digest = request.source_sha256 or plane_digest
+    plane_id = f"nmr_2d_{uuid.uuid4().hex[:12]}"
+    timestamp = now()
+
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        con.execute(
+            """
+            INSERT INTO nmr_2d_planes (
+              id, owner, specimen_id, aliquot_id, material_label, title,
+              experiment, f2_nucleus, f1_nucleus, sign_convention, solvent,
+              status, source_sha256, plane_sha256, parser_declaration, payload, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                plane_id,
+                owner,
+                request.specimen_id,
+                request.aliquot_id,
+                request.material_label,
+                request.title,
+                request.experiment,
+                request.f2_nucleus,
+                request.f1_nucleus,
+                request.sign_convention,
+                request.solvent,
+                request.status,
+                source_digest,
+                plane_digest,
+                canonical(request.parser_declaration)
+                if request.parser_declaration is not None
+                else None,
+                canonical(plane_payload),
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": "nmr_2d_plane",
+        "observed_measurement": True,
+        "plane_id": plane_id,
+        "specimen_id": request.specimen_id,
+        "aliquot_id": request.aliquot_id,
+        "material_label": request.material_label,
+        "experiment": request.experiment,
+        "sign_convention": request.sign_convention,
+        "status": request.status,
+        "n_cross_peaks": len(request.cross_peaks),
+        "source_sha256": source_digest,
+        "plane_sha256": plane_digest,
+        "created_at": timestamp,
+    }
+
+
+def register_modality_evidence(
+    owner: str, request: NMRRegisterModalityEvidenceRequest
+) -> dict[str, Any]:
+    """Persist specimen-linked MS/HRMS or FTIR/Raman evidence for multimodal elucidation."""
+    ev_payload = request.model_dump(
+        mode="json",
+        exclude={"specimen_id", "aliquot_id", "material_label", "source_sha256"},
+    )
+    ev_digest = sha256(ev_payload)
+    source_digest = request.source_sha256 or ev_digest
+    ev_id = f"nmr_mod_{uuid.uuid4().hex[:12]}"
+    timestamp = now()
+
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        con.execute(
+            """
+            INSERT INTO nmr_modality_evidence (
+              id, owner, specimen_id, aliquot_id, material_label,
+              modality, status, source_sha256, evidence_sha256, payload, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ev_id,
+                owner,
+                request.specimen_id,
+                request.aliquot_id,
+                request.material_label,
+                request.modality,
+                request.status,
+                source_digest,
+                ev_digest,
+                canonical(ev_payload),
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": f"modality_{request.modality}",
+        "observed_measurement": True,
+        "evidence_id": ev_id,
+        "specimen_id": request.specimen_id,
+        "aliquot_id": request.aliquot_id,
+        "material_label": request.material_label,
+        "modality": request.modality,
+        "status": request.status,
+        "source_sha256": source_digest,
+        "evidence_sha256": ev_digest,
+        "created_at": timestamp,
+    }
+
+
+def _assert_same_specimen(
+    artifact_kind: str,
+    artifact_id: str,
+    artifact_specimen_id: str | None,
+    requested_specimen_id: str,
+) -> None:
+    """Enforce strict specimen_id linkage: sharing a material label never pairs two specimens."""
+    if not artifact_specimen_id or artifact_specimen_id != requested_specimen_id:
+        raise ValueError(
+            f"Specimen linkage mismatch for {artifact_kind} {artifact_id!r}: "
+            f"belongs to specimen {artifact_specimen_id!r}, not {requested_specimen_id!r} "
+            "(sharing a material label does not establish specimen pairing)"
+        )
+
+
+def verify_and_record_nmr_multimodal(
+    owner: str, request: NMRVerifyMultimodalRequest
+) -> dict[str, Any]:
+    """Run blind multimodal NMR + measured 2D + specimen-linked MS/IR verification."""
+    payload = request.model_dump(mode="json")
+    linked_provenance: dict[str, Any] = {"specimen_id": request.specimen_id}
+    measured_2d_planes: list[dict[str, Any]] = []
+    excluded_1h: list[dict[str, Any]] = []
+    excluded_13c: list[dict[str, Any]] = []
+    ms_evidence: dict[str, Any] | None = None
+    ir_evidence: dict[str, Any] | None = None
+
+    with registry_connection(write=False) as con:
+        has_tables = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
+        ).fetchone()
+
+        if request.spectrum_1h_id is not None:
+            if has_tables is None:
+                raise ValueError("Owned 1D NMR spectrum was not found")
+            ref_1h = _load_owned_spectrum_revision(
+                con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
+            )
+            _assert_same_specimen(
+                "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
+            )
+            _assert_matching_solvent(
+                "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
+            )
+            payload["experimental_1h_peaks"] = ref_1h["peaks"]
+            excluded_1h = ref_1h["excluded_intervals"]
+            linked_provenance["spectrum_1h"] = {
+                "spectrum_id": ref_1h["spectrum_id"],
+                "source_sha256": ref_1h["source_sha256"],
+                "curve_sha256": ref_1h["curve_sha256"],
+                "revision_id": ref_1h["revision_id"],
+                "revision_number": ref_1h["revision_number"],
+                "peaks_sha256": ref_1h["peaks_sha256"],
+            }
+
+        if request.spectrum_13c_id is not None:
+            if has_tables is None:
+                raise ValueError("Owned 1D NMR spectrum was not found")
+            ref_13c = _load_owned_spectrum_revision(
+                con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
+            )
+            _assert_same_specimen(
+                "13C spectrum", ref_13c["spectrum_id"], ref_13c["specimen_id"], request.specimen_id
+            )
+            _assert_matching_solvent(
+                "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
+            )
+            payload["experimental_13c_peaks"] = ref_13c["peaks"]
+            excluded_13c = ref_13c["excluded_intervals"]
+            linked_provenance["spectrum_13c"] = {
+                "spectrum_id": ref_13c["spectrum_id"],
+                "source_sha256": ref_13c["source_sha256"],
+                "curve_sha256": ref_13c["curve_sha256"],
+                "revision_id": ref_13c["revision_id"],
+                "revision_number": ref_13c["revision_number"],
+                "peaks_sha256": ref_13c["peaks_sha256"],
+            }
+
+        if request.plane_2d_ids:
+            has_2d_tbl = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_2d_planes'"
+            ).fetchone()
+            if has_2d_tbl is None:
+                raise ValueError("Owned 2D NMR plane was not found")
+            plane_prov_list = []
+            for pid in request.plane_2d_ids:
+                row = con.execute(
+                    """
+                    SELECT id, specimen_id, aliquot_id, experiment, sign_convention,
+                           solvent, status, source_sha256, plane_sha256, payload
+                    FROM nmr_2d_planes
+                    WHERE id = ? AND owner = ?
+                    """,
+                    (pid, owner),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Owned 2D NMR plane was not found")
+                _assert_same_specimen("2D NMR plane", str(row[0]), row[1], request.specimen_id)
+                _assert_matching_solvent("2D NMR plane", str(row[0]), str(row[5]), request.solvent)
+                p_obj = json.loads(row[9])
+                p_obj["plane_id"] = str(row[0])
+                p_obj["status"] = str(row[6])
+                measured_2d_planes.append(p_obj)
+                plane_prov_list.append(
+                    {
+                        "plane_id": str(row[0]),
+                        "aliquot_id": row[2],
+                        "experiment": str(row[3]),
+                        "sign_convention": str(row[4]),
+                        "solvent": str(row[5]),
+                        "status": str(row[6]),
+                        "source_sha256": str(row[7]),
+                        "plane_sha256": str(row[8]),
+                    }
+                )
+            linked_provenance["planes_2d"] = plane_prov_list
+
+        if request.ms_evidence_id is not None or request.ir_evidence_id is not None:
+            has_mod_tbl = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_modality_evidence'"
+            ).fetchone()
+            if has_mod_tbl is None:
+                raise ValueError("Owned modality evidence record was not found")
+
+        if request.ms_evidence_id is not None:
+            row = con.execute(
+                """
+                SELECT id, specimen_id, aliquot_id, modality, status,
+                       source_sha256, evidence_sha256, payload
+                FROM nmr_modality_evidence
+                WHERE id = ? AND owner = ?
+                """,
+                (request.ms_evidence_id, owner),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Owned MS modality evidence record was not found")
+            if str(row[3]) != "ms_hrms":
+                raise ValueError(f"Evidence {request.ms_evidence_id!r} is not ms_hrms")
+            _assert_same_specimen("MS evidence", str(row[0]), row[1], request.specimen_id)
+            ms_evidence = json.loads(row[7])
+            ms_evidence["status"] = str(row[4])
+            linked_provenance["ms_hrms"] = {
+                "evidence_id": str(row[0]),
+                "aliquot_id": row[2],
+                "status": str(row[4]),
+                "source_sha256": str(row[5]),
+                "evidence_sha256": str(row[6]),
+            }
+
+        if request.ir_evidence_id is not None:
+            row = con.execute(
+                """
+                SELECT id, specimen_id, aliquot_id, modality, status,
+                       source_sha256, evidence_sha256, payload
+                FROM nmr_modality_evidence
+                WHERE id = ? AND owner = ?
+                """,
+                (request.ir_evidence_id, owner),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Owned vibrational modality evidence record was not found")
+            if str(row[3]) not in {"ftir", "raman"}:
+                raise ValueError(f"Evidence {request.ir_evidence_id!r} is not ftir/raman")
+            _assert_same_specimen("IR/Raman evidence", str(row[0]), row[1], request.specimen_id)
+            ir_evidence = json.loads(row[7])
+            ir_evidence["status"] = str(row[4])
+            linked_provenance["vibrational_ir"] = {
+                "evidence_id": str(row[0]),
+                "aliquot_id": row[2],
+                "modality": str(row[3]),
+                "status": str(row[4]),
+                "source_sha256": str(row[5]),
+                "evidence_sha256": str(row[6]),
+            }
+
+    sidecar_payload = {
+        "formula": request.formula,
+        "solvent": request.solvent,
+        "experimental_1h_peaks": payload["experimental_1h_peaks"],
+        "experimental_13c_peaks": payload["experimental_13c_peaks"],
+        "candidates": payload["candidates"],
+        "measured_2d_planes": measured_2d_planes,
+        "ms_evidence": ms_evidence,
+        "ir_evidence": ir_evidence,
+        "engine": request.engine,
+        "require_complete_stereo": request.require_complete_stereo,
+        "allow_implicit_salt_split": request.allow_implicit_salt_split,
+        "tol_2d_1h_ppm": float(request.tol_2d_1h_ppm),
+        "tol_2d_13c_ppm": float(request.tol_2d_13c_ppm),
+        "excluded_1h_intervals": excluded_1h,
+        "excluded_13c_intervals": excluded_13c,
+    }
+    sidecar = run_nmr_sidecar("verify_multimodal", sidecar_payload)
+    result = sidecar["result"]
+    provenance = dict(sidecar["provenance"])
+    provenance["linked_evidence"] = linked_provenance
+
+    mm_id = f"nmr_mm_{uuid.uuid4().hex[:12]}"
+    timestamp = now()
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        con.execute(
+            """
+            INSERT INTO nmr_multimodal_evaluations (
+              id, owner, specimen_id, request_sha256, response_sha256,
+              confidence_tier, abstain, result_payload, provenance_payload, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                mm_id,
+                owner,
+                request.specimen_id,
+                provenance["request_sha256"],
+                provenance["response_sha256"],
+                str(result["confidence_tier"]),
+                1 if result.get("abstain") else 0,
+                canonical(result),
+                canonical(provenance),
+                timestamp,
+            ),
+        )
+
+    return {
+        "evidence_kind": "nmr_multimodal_verification",
+        "observed_measurement": False,
+        "evaluation_id": mm_id,
+        "specimen_id": request.specimen_id,
+        "created_at": timestamp,
+        "result": result,
+        "provenance": provenance,
+    }

@@ -286,6 +286,74 @@ def _svg_measured_window_deconvolution(inspection_record: dict[str, Any]) -> str
     )
 
 
+def _svg_2d_verification_map(plane_report: dict[str, Any]) -> str:
+    """Render an inline SVG 2D cross-peak verification map (observed vs candidate predicted)."""
+    matches = plane_report.get("peak_matches", [])
+    if not matches:
+        return '<div class="empty-plot">No observed 2D cross-peaks in plane</div>'
+
+    f2s = [float(m["obs_f2_ppm"]) for m in matches] + [
+        float(m["pred_f2_ppm"]) for m in matches if m.get("pred_f2_ppm") is not None
+    ]
+    f1s = [float(m["obs_f1_ppm"]) for m in matches] + [
+        float(m["pred_f1_ppm"]) for m in matches if m.get("pred_f1_ppm") is not None
+    ]
+    lo2, hi2 = min(f2s) - 0.6, max(f2s) + 0.6
+    lo1, hi1 = min(f1s) - 8.0, max(f1s) + 8.0
+    span2 = max(hi2 - lo2, 1e-6)
+    span1 = max(hi1 - lo1, 1e-6)
+
+    w, h = 540.0, 340.0
+    ml, mr, mt, mb = 56.0, 22.0, 34.0, 42.0
+    pw, ph = w - ml - mr, h - mt - mb
+
+    # Reversed IUPAC axes (high ppm left / top)
+    def sx(v: float) -> float:
+        return ml + (hi2 - v) / span2 * pw
+
+    def sy(v: float) -> float:
+        return mt + (v - lo1) / span1 * ph
+
+    elems = []
+    for m in matches:
+        ox, oy = sx(float(m["obs_f2_ppm"])), sy(float(m["obs_f1_ppm"]))
+        if m.get("matched") and m.get("pred_f2_ppm") is not None:
+            px, py = sx(float(m["pred_f2_ppm"])), sy(float(m["pred_f1_ppm"]))
+            elems.append(
+                f'<line x1="{ox:.1f}" y1="{oy:.1f}" x2="{px:.1f}" y2="{py:.1f}" '
+                'stroke="#94a3b8" stroke-dasharray="2 2" stroke-width="1"/>'
+            )
+            elems.append(
+                f'<rect x="{px - 3.5:.1f}" y="{py - 3.5:.1f}" width="7" height="7" '
+                'fill="none" stroke="#AA4619" stroke-width="1.3"/>'
+            )
+        color = "#dc2626" if m.get("obs_sign") == 1 else "#1d4ed8"
+        stroke = "#116329" if m.get("matched") else "#cf222e"
+        elems.append(
+            f'<circle cx="{ox:.1f}" cy="{oy:.1f}" r="4.5" fill="{color}" '
+            f'fill-opacity="0.82" stroke="{stroke}" stroke-width="1.4">'
+            f"<title>Obs ({m['obs_f2_ppm']}, {m['obs_f1_ppm']}) matched={m['matched']}</title></circle>"
+        )
+
+    title_txt = (
+        f"Measured 2D {plane_report.get('experiment', 'HSQC')} Verification "
+        f"(recall {plane_report.get('n_matched_obs')}/{plane_report.get('n_observed_peaks')})"
+    )
+    return (
+        f'<svg viewBox="0 0 {w:.0f} {h:.0f}" class="plot wide" role="img" '
+        f'aria-label="{_esc(title_txt)}">'
+        f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#fafbfc" stroke="#d0d7de"/>'
+        f"{''.join(elems)}"
+        f'<text x="{ml + pw / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">{_esc(title_txt)}</text>'
+        f'<text x="{ml + pw / 2:.1f}" y="{h - 10:.1f}" text-anchor="middle" font-size="11" fill="#57606a">F2 1H (ppm, reversed)</text>'
+        f'<text x="16" y="{mt + ph / 2:.1f}" text-anchor="middle" font-size="11" fill="#57606a" '
+        f'transform="rotate(-90 16 {mt + ph / 2:.1f})">F1 (ppm)</text>'
+        f'<text x="{ml}" y="{mt + ph + 14:.1f}" font-size="10" fill="#57606a">{hi2:.1f}</text>'
+        f'<text x="{ml + pw:.1f}" y="{mt + ph + 14:.1f}" text-anchor="end" font-size="10" fill="#57606a">{lo2:.1f}</text>'
+        f"</svg>"
+    )
+
+
 def render_nmr_report_html(
     evaluation_record: dict[str, Any],
     *,
@@ -470,6 +538,46 @@ def render_nmr_report_html(
             + "</section>"
         )
 
+    mm_html = ""
+    if top is not None and (
+        top.get("evidence_2d") or top.get("evidence_ms") or top.get("evidence_ir")
+    ):
+        mm_parts = ["<section><h2>Multimodal 2D NMR, MS/HRMS, and Vibrational Evidence</h2>"]
+        ev_2d = top.get("evidence_2d") or {}
+        for pl_rep in ev_2d.get("planes", []):
+            if pl_rep.get("applied"):
+                mm_parts.append(_svg_2d_verification_map(pl_rep))
+        ev_ms = top.get("evidence_ms") or {}
+        ev_ir = top.get("evidence_ir") or {}
+        ms_summary = (
+            f"obs={ev_ms.get('observed_mz')} vs theo={ev_ms.get('theoretical_mz')} "
+            f"({ev_ms.get('mass_error_ppm')} ppm)"
+            if ev_ms.get("applied")
+            else str(ev_ms.get("message", "Neutral"))
+        )
+        ir_summary = (
+            f"{len(ev_ir.get('checks', []))} functional-group gate(s)"
+            if ev_ir.get("applied")
+            else str(ev_ir.get("message", "Neutral"))
+        )
+        mm_parts.append(
+            "<table><thead><tr><th>Modality</th><th>Status</th><th>Consistent</th><th>Score delta</th><th>Summary</th></tr></thead><tbody>"
+            f"<tr><td>Measured 2D NMR</td><td>{_esc('applied' if ev_2d.get('applied') else 'none')}</td>"
+            f"<td>{_esc(ev_2d.get('n_active_planes', 0))} active plane(s)</td>"
+            f"<td>{_esc(ev_2d.get('score_delta', 0.0))}</td>"
+            f"<td>2D cross-peak coordinate and sign audit</td></tr>"
+            f"<tr><td>HRMS / LC-MS</td><td>{_esc(ev_ms.get('status', 'missing'))}</td>"
+            f"<td>{_esc(ev_ms.get('consistent'))}</td>"
+            f"<td>{_esc(ev_ms.get('score_delta', 0.0))}</td>"
+            f"<td>{_esc(ms_summary)}</td></tr>"
+            f"<tr><td>FTIR / Raman</td><td>{_esc(ev_ir.get('status', 'missing'))}</td>"
+            f"<td>{_esc(ev_ir.get('consistent'))}</td>"
+            f"<td>{_esc(ev_ir.get('score_delta', 0.0))}</td>"
+            f"<td>{_esc(ir_summary)}</td></tr>"
+            "</tbody></table></section>"
+        )
+        mm_html = "".join(mm_parts)
+
     linked_rows = ""
     linked_spectra = provenance.get("linked_spectra") or {}
     for nuc, info in linked_spectra.items():
@@ -478,6 +586,59 @@ def render_nmr_report_html(
             f"<td><code>{_esc(info.get('spectrum_id'))}</code> (rev {_esc(info.get('revision_number'))}, "
             f"<code>{_esc(info.get('revision_id'))}</code>, peaks SHA-256 <code>{_esc(str(info.get('peaks_sha256', ''))[:16])}</code>)</td></tr>"
         )
+
+    linked_evidence = provenance.get("linked_evidence") or {}
+    if linked_evidence:
+        spec_val = linked_evidence.get("specimen_id") or evaluation_record.get("specimen_id")
+        if spec_val:
+            linked_rows += f"<tr><th>Specimen ID</th><td><code>{_esc(spec_val)}</code></td></tr>"
+        for key, label in (("spectrum_1h", "1H"), ("spectrum_13c", "13C")):
+            sinfo = linked_evidence.get(key)
+            if sinfo:
+                rev_num = sinfo.get("revision_number")
+                rev_txt = f"rev {_esc(rev_num)}, " if rev_num is not None else ""
+                src_sha = str(sinfo.get("source_sha256", ""))[:16]
+                src_txt = f", source SHA-256 <code>{_esc(src_sha)}</code>" if src_sha else ""
+                linked_rows += (
+                    f"<tr><th>Linked {label} Spectrum / Revision</th>"
+                    f"<td><code>{_esc(sinfo.get('spectrum_id'))}</code> ({rev_txt}"
+                    f"<code>{_esc(sinfo.get('revision_id'))}</code>, "
+                    f"curve SHA-256 <code>{_esc(str(sinfo.get('curve_sha256', ''))[:16])}</code>, "
+                    f"peaks SHA-256 <code>{_esc(str(sinfo.get('peaks_sha256', ''))[:16])}</code>{src_txt})</td></tr>"
+                )
+        for pinfo in linked_evidence.get("planes_2d") or []:
+            aliquot_txt = (
+                f", aliquot <code>{_esc(pinfo.get('aliquot_id'))}</code>"
+                if pinfo.get("aliquot_id")
+                else ""
+            )
+            linked_rows += (
+                f"<tr><th>Linked 2D Plane ({_esc(pinfo.get('experiment'))})</th>"
+                f"<td><code>{_esc(pinfo.get('plane_id'))}</code> "
+                f"(status <code>{_esc(pinfo.get('status'))}</code>, "
+                f"sign <code>{_esc(pinfo.get('sign_convention'))}</code>{aliquot_txt}, "
+                f"source SHA-256 <code>{_esc(str(pinfo.get('source_sha256', ''))[:16])}</code>, "
+                f"plane SHA-256 <code>{_esc(str(pinfo.get('plane_sha256', ''))[:16])}</code>)</td></tr>"
+            )
+        for mkey, mtitle in (
+            ("ms_hrms", "Linked MS/HRMS Evidence"),
+            ("vibrational_ir", "Linked Vibrational Evidence"),
+        ):
+            minfo = linked_evidence.get(mkey)
+            if minfo:
+                mod_txt = f" ({_esc(minfo.get('modality'))})" if minfo.get("modality") else ""
+                aliquot_txt = (
+                    f", aliquot <code>{_esc(minfo.get('aliquot_id'))}</code>"
+                    if minfo.get("aliquot_id")
+                    else ""
+                )
+                linked_rows += (
+                    f"<tr><th>{mtitle}{mod_txt}</th>"
+                    f"<td><code>{_esc(minfo.get('evidence_id'))}</code> "
+                    f"(status <code>{_esc(minfo.get('status'))}</code>{aliquot_txt}, "
+                    f"source SHA-256 <code>{_esc(str(minfo.get('source_sha256', ''))[:16])}</code>, "
+                    f"evidence SHA-256 <code>{_esc(str(minfo.get('evidence_sha256', ''))[:16])}</code>)</td></tr>"
+                )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -509,7 +670,7 @@ def render_nmr_report_html(
   Engine: <code>{_esc(result.get("engine"))}</code> |
   Blind isolation: <code>{_esc(result.get("blind_isolation"))}</code> |
   Calibration applied: <code>{_esc(result.get("apply_calibration"))}</code> |
-  Formula: <code>{_esc(result.get("stoichiometry", {}).get("normalized_formula"))}</code> |
+  Formula: <code>{_esc((result.get("stoichiometry") or {}).get("normalized_formula") or "unspecified (inferred jointly)")}</code> |
   Solvent: <code>{_esc(result.get("solvent", {}).get("canonical_name") or result.get("solvent", {}).get("raw_name"))}</code>
 </div>
 {abstention_html}
@@ -524,6 +685,7 @@ def render_nmr_report_html(
 </section>
 {plots_html}
 {win_html}
+{mm_html}
 {cmp_html}
 <section>
 <h2>Provenance</h2>

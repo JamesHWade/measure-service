@@ -94,14 +94,40 @@ distinct from simulated verification runs in `nmr_evaluations`):
    outside declared excluded intervals surface as explicit mixture or impurity
    warnings rather than being silently dropped.
 
-## Example workflows
+## Measured 2D correlation planes and specimen-linked MS/IR constraints
 
-Run the bundled local examples using a temporary SQLite store and the `nmr`
-tool group:
+Single-modality 1D NMR elucidation requires a known molecular formula and stops
+at suggesting a follow-up 2D experiment. Three additional `nmr` tools connect
+owned measured 2D correlation planes and specimen-linked orthogonal analytical
+modalities:
+
+1. `measurement_nmr_register_2d_plane`: persists an owned measured 2D NMR plane
+   (`COSY`, multiplicity-edited `HSQC`, `HMBC`, or `NOESY`) linked to an
+   explicit `specimen_id` (and optional `aliquot_id`), preserving sign
+   conventions (`edited_ch_pos_ch2_neg`, `edited_ch_neg_ch2_pos`,
+   `phase_sensitive`, `unsigned`) and SHA-256 digests.
+2. `measurement_nmr_register_modality_evidence`: persists specimen-linked
+   HRMS (`ms_hrms`: exact adduct m/z, `M+1`/`M+2` isotope ratios, co-eluting
+   impurity ions) or vibrational (`ftir`/`raman`: diagnostic functional-group
+   bands) evidence, keeping explicit `missing` or `failed` acquisition states
+   distinct from measured absence.
+3. `measurement_nmr_verify_multimodal`: scores candidates jointly across 1D
+   NMR, measured 2D cross-peaks (including edited-HSQC `CH/CH3` versus `CH2`
+   phase sign), exact-mass formula constraints, and FTIR/Raman functional-group
+   gates. Strict `specimen_id` linkage is enforced across every artifact:
+   sharing a `material_label` across two distinct specimens never auto-pairs
+   them, cross-owner links are rejected, and missing or failed acquisitions
+   remain neutral.
+
+## Example workflows and frozen benchmark
+
+Run the bundled local examples and frozen blind multimodal evaluation:
 
 ```sh
 python examples/nmr_verification.py
 python examples/nmr_1d_closed_loop.py
+python examples/nmr_multimodal_elucidation.py
+python scripts/evaluate_nmr_multimodal.py
 ```
 
 `examples/nmr_verification.py` exercises candidate validation, verification,
@@ -111,11 +137,15 @@ spectrum, catching a peak-picking overlap artifact via bounded ppm-window
 Lorentzian deconvolution, recording an append-only peak revision, re-verifying
 with preserved history, and writing an offline HTML report that embeds the
 measured 1D window and Lorentzian fit SVG.
+`examples/nmr_multimodal_elucidation.py` links measured 600 MHz Ibuprofen
+edited-HSQC cross-peaks, HRMS `[M-H]-` exact mass, and FTIR functional-group
+bands to resolve formula and isomer structure without assuming a prior formula.
+`scripts/evaluate_nmr_multimodal.py` runs the frozen blind comparison of
+1D-only versus 1D plus measured 2D versus specimen-linked NMR plus MS/IR with
+paired Wilson 95% confidence intervals and negative controls.
 
-## Scope limits and roadmap
+## Scope limits
 
-- Measured 2D correlation plane verification and specimen-linked LC-MS/IR
-  multimodal constraints are tracked in issue #145.
 - Public literature benchmarks such as the 20-compound set in Tavassol et al.
   (`arXiv:2612.28288v2`) are small (`n = 20`) and draw from open-access
   PubMed Central articles, so runtime isolation prevents lookup during

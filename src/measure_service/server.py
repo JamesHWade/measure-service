@@ -2018,6 +2018,31 @@ def measurement_nmr_revise_peaks(
     return nmr_sessions.revise_1d_nmr_peaks(identity(ctx), request)
 
 
+@mcp.tool(annotations=WRITE, structured_output=True)
+def measurement_nmr_register_2d_plane(
+    request: nmr_sessions.NMRRegister2DPlaneRequest, ctx: Context
+) -> dict[str, Any]:
+    """Register an owned measured 2D NMR correlation plane (COSY, edited HSQC, HMBC, NOESY) with explicit specimen_id linkage, sign convention and SHA-256 digests."""
+    return nmr_sessions.register_2d_nmr_plane(identity(ctx), request)
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+def measurement_nmr_register_modality_evidence(
+    request: nmr_sessions.NMRRegisterModalityEvidenceRequest, ctx: Context
+) -> dict[str, Any]:
+    """Register specimen-linked MS/HRMS or FTIR/Raman evidence (including explicit missing or failed acquisition status) for multimodal NMR structure verification."""
+    return nmr_sessions.register_modality_evidence(identity(ctx), request)
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_nmr_verify_multimodal(
+    request: nmr_sessions.NMRVerifyMultimodalRequest, ctx: Context
+) -> dict[str, Any]:
+    """Verify candidate molecular structures combining 1D NMR, owned measured 2D correlation planes and specimen-linked MS/IR constraints with strict specimen_id checks."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.verify_and_record_nmr_multimodal, owner, request)
+
+
 mcp.validate_tool_catalog()
 
 app = wrap_http(

@@ -239,6 +239,8 @@ def align_1h_hungarian(
             if o_int is not None and float(o_int) > 0.0:
                 p_h_val = float(slot.get("n_protons", 1))
                 if is_extra:
+                    # Splitting a multi-proton group across multiple observations allows
+                    # per-peak integrals down to 1H; penalize only if o_int > p_h_val.
                     int_cost = 0.30 * max(0.0, float(o_int) - p_h_val) / max(1.0, float(o_int))
                 else:
                     int_cost = 0.30 * abs(float(o_int) - p_h_val) / max(1.0, float(o_int))
