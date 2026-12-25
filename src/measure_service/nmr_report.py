@@ -579,6 +579,25 @@ def render_nmr_report_html(
         mm_html = "".join(mm_parts)
 
     linked_rows = ""
+    neural_model = provenance.get("neural_model") or result.get("neural_model_provenance")
+    if isinstance(neural_model, dict):
+        ckpt_map = neural_model.get("checkpoint_sha256") or {}
+        ckpt_summary = ", ".join(
+            f"{nuc}[{','.join(f'{k}:{str(v)[:12]}' for k, v in sorted(d.items(), key=lambda kv: int(kv[0])))}]"
+            for nuc, d in sorted(ckpt_map.items())
+            if isinstance(d, dict) and d
+        )
+        linked_rows += (
+            "<tr><th>Neural Model Checkpoints</th>"
+            f"<td>manifest <code>{_esc(str(neural_model.get('manifest_sha256') or '')[:16])}</code>, "
+            f"dict <code>{_esc(str(neural_model.get('dict_sha256') or '')[:16])}</code>, "
+            f"device <code>{_esc(neural_model.get('device'))}</code>, "
+            f"1H folds <code>{_esc(neural_model.get('folds_1h'))}</code>, "
+            f"13C folds <code>{_esc(neural_model.get('folds_13c'))}</code>"
+            + (f", weights <code>{_esc(ckpt_summary)}</code>" if ckpt_summary else "")
+            + "</td></tr>"
+        )
+
     linked_spectra = provenance.get("linked_spectra") or {}
     for nuc, info in linked_spectra.items():
         linked_rows += (

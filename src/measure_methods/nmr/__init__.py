@@ -8,6 +8,12 @@ reused standalone or invoked through ``measure_service.nmr_worker``.
 from __future__ import annotations
 
 from .isolation import FORBIDDEN_MODULES, audit_no_network_or_db_imports, install_blind_file_guard
+from .nmrnet import (
+    NMRNET_MANIFEST_SCHEMA,
+    CheckpointStatus,
+    inspect_sota_5fold_checkpoints,
+    predict_mol_shifts_sota_5fold,
+)
 from .solvents import (
     EXCHANGE_REGIMES,
     SOLVENT_TABLE,
@@ -24,17 +30,21 @@ from .stoichiometry import (
 )
 
 __all__ = [
+    "CheckpointStatus",
     "EXCHANGE_REGIMES",
     "FORBIDDEN_MODULES",
+    "NMRNET_MANIFEST_SCHEMA",
     "SOLVENT_TABLE",
     "SolventSpec",
     "StoichiometrySummary",
     "audit_no_network_or_db_imports",
     "compute_ihd",
     "format_hill_formula",
+    "inspect_sota_5fold_checkpoints",
     "install_blind_file_guard",
     "list_solvents",
     "parse_formula",
+    "predict_mol_shifts_sota_5fold",
     "resolve_solvent",
     "summarize_stoichiometry",
 ]

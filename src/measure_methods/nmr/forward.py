@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 from typing import Any
 
 from .gates import (
@@ -12,6 +11,7 @@ from .gates import (
     parse_structure_input,
     perceive_topicity,
 )
+from .nmrnet import inspect_sota_5fold_checkpoints, predict_mol_shifts_sota_5fold
 from .solvents import SolventSpec
 
 SOTA_5FOLD_WEIGHTS: tuple[float, ...] = (0.3453, 0.1194, 0.2989, 0.1910, 0.0455)
@@ -876,18 +876,8 @@ def _synthesize_2d_correlations(
 
 
 def _check_sota_5fold_available() -> tuple[bool, str]:
-    ckpt_dir = os.environ.get("MEASURE_NMR_CHECKPOINT_DIR", "").strip()
-    if not ckpt_dir:
-        return (
-            False,
-            "sota_5fold neural inference adapter is not yet implemented "
-            "(and MEASURE_NMR_CHECKPOINT_DIR is not configured); use physics_fallback",
-        )
-    return (
-        False,
-        "sota_5fold neural inference adapter is not yet implemented in this release; "
-        "use physics_fallback",
-    )
+    status = inspect_sota_5fold_checkpoints()
+    return status.available, status.reason
 
 
 def simulate_nmr_1d_2d(
@@ -908,11 +898,12 @@ def simulate_nmr_1d_2d(
             f"Unsupported forward engine {engine!r}; choose from {SUPPORTED_FORWARD_ENGINES}"
         )
     if engine == "sota_5fold":
-        _, reason = _check_sota_5fold_available()
-        raise RuntimeError(
-            f"Forward engine 'sota_5fold' is unavailable ({reason}); "
-            "refusing silent fallback to physics_fallback"
-        )
+        sota_ok, reason = _check_sota_5fold_available()
+        if not sota_ok:
+            raise RuntimeError(
+                f"Forward engine 'sota_5fold' is unavailable ({reason}); "
+                "refusing silent fallback to physics_fallback"
+            )
 
     Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
@@ -924,13 +915,46 @@ def simulate_nmr_1d_2d(
     AllChem.ComputeGasteigerCharges(mol_h)
     chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
 
-    # Boltzmann-averaged per-atom shifts
+    # Boltzmann-averaged per-atom shifts (and per-fold predictions when neural engine active)
     atom_h_shifts: dict[int, float] = {}
     atom_c_shifts: dict[int, float] = {}
+    fold_h_shifts: list[dict[int, float]] = []
+    fold_c_shifts: list[dict[int, float]] = []
+    neural_meta: dict[str, Any] | None = None
 
+    if engine == "sota_5fold":
+        neural_out = predict_mol_shifts_sota_5fold(mol_h, weighted_confs)
+        atom_h_shifts = dict(neural_out["atom_h_shifts"])
+        atom_c_shifts = dict(neural_out["atom_c_shifts"])
+        fold_h_shifts = list(neural_out.get("fold_h_shifts", []))
+        fold_c_shifts = list(neural_out.get("fold_c_shifts", []))
+        neural_meta = {
+            "n_folds_1h": neural_out["n_folds_1h"],
+            "n_folds_13c": neural_out["n_folds_13c"],
+            "folds_1h": list(neural_out.get("folds_1h") or []),
+            "folds_13c": list(neural_out.get("folds_13c") or []),
+            "device": neural_out["device"],
+            "zenodo_doi": neural_out["zenodo_doi"],
+            "manifest_sha256": neural_out.get("manifest_sha256"),
+            "dict_sha256": neural_out.get("dict_sha256"),
+            "checkpoint_sha256": {
+                k: dict(v) for k, v in (neural_out.get("checkpoint_sha256") or {}).items()
+            },
+        }
+
+    # Fill physics shifts for physics_fallback; fail closed if sota_5fold missed any H/C atom
     for atom in mol_h.GetAtoms():
         idx = atom.GetIdx()
         z = atom.GetAtomicNum()
+        if z == 6 and idx in atom_c_shifts:
+            continue
+        if z == 1 and idx in atom_h_shifts:
+            continue
+        if engine == "sota_5fold" and z in (1, 6):
+            raise RuntimeError(
+                f"Forward engine 'sota_5fold' did not produce a shift for atom {idx} (Z={z}); "
+                "refusing silent fallback to physics_fallback"
+            )
         try:
             q = float(atom.GetProp("_GasteigerCharge"))
         except Exception:
@@ -946,6 +970,18 @@ def simulate_nmr_1d_2d(
                 avg_h += weight * _predict_h1_atom_physics(mol_h, conf, idx, chelated_h, q, solvent)
             atom_h_shifts[idx] = avg_h
 
+    def _fold_pooled_std(
+        fold_maps: list[dict[int, float]], atom_idxs: list[int], digits: int
+    ) -> float | None:
+        if not fold_maps:
+            return None
+        fold_means = [sum(f_map[i] for i in atom_idxs) / len(atom_idxs) for f_map in fold_maps]
+        if len(fold_means) <= 1:
+            return 0.0
+        mean_val = sum(fold_means) / len(fold_means)
+        var = sum((v - mean_val) ** 2 for v in fold_means) / len(fold_means)
+        return round(float(math.sqrt(max(0.0, var))), digits)
+
     # Symmetry-pool within equivalence groups so equivalent atoms have identical shifts
     h_shift_by_atom: dict[int, float] = {}
     h_group_by_atom: dict[int, str] = {}
@@ -959,6 +995,7 @@ def simulate_nmr_1d_2d(
     for grp in topicity["h_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_h_shifts[i] for i in idxs) / len(idxs)
+        pooled_std = _fold_pooled_std(fold_h_shifts, idxs, 4) if engine == "sota_5fold" else None
         if (
             apply_calibration
             and grp["is_labile"]
@@ -972,20 +1009,21 @@ def simulate_nmr_1d_2d(
             h_shift_by_atom[i] = pooled_r
             h_group_by_atom[i] = grp["group_id"]
         mult, j_hz = _estimate_h1_multiplicity(mol_h, idxs, solvent, exchanged_set)
-        predicted_1h.append(
-            {
-                "group_id": grp["group_id"],
-                "shift_ppm": pooled_r,
-                "n_protons": grp["n_protons"],
-                "multiplicity": mult,
-                "j_hz": j_hz,
-                "is_labile": grp["is_labile"],
-                "is_chelated": grp["is_chelated"],
-                "exchanged_in_solvent": grp["exchanged_in_solvent"],
-                "atom_indices": idxs,
-                "parent_atom_indices": grp["parent_atom_indices"],
-            }
-        )
+        h_entry: dict[str, Any] = {
+            "group_id": grp["group_id"],
+            "shift_ppm": pooled_r,
+            "n_protons": grp["n_protons"],
+            "multiplicity": mult,
+            "j_hz": j_hz,
+            "is_labile": grp["is_labile"],
+            "is_chelated": grp["is_chelated"],
+            "exchanged_in_solvent": grp["exchanged_in_solvent"],
+            "atom_indices": idxs,
+            "parent_atom_indices": grp["parent_atom_indices"],
+        }
+        if pooled_std is not None:
+            h_entry["epistemic_std_ppm"] = pooled_std
+        predicted_1h.append(h_entry)
 
     c_shift_by_atom: dict[int, float] = {}
     c_group_by_atom: dict[int, str] = {}
@@ -993,19 +1031,21 @@ def simulate_nmr_1d_2d(
     for grp in topicity["c_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_c_shifts[i] for i in idxs) / len(idxs)
+        pooled_std = _fold_pooled_std(fold_c_shifts, idxs, 3) if engine == "sota_5fold" else None
         pooled_r = round(float(pooled), 3)
         for i in idxs:
             c_shift_by_atom[i] = pooled_r
             c_group_by_atom[i] = grp["group_id"]
-        predicted_13c.append(
-            {
-                "group_id": grp["group_id"],
-                "shift_ppm": pooled_r,
-                "n_carbons": grp["n_carbons"],
-                "dept_type": grp["dept_type"],
-                "atom_indices": idxs,
-            }
-        )
+        c_entry: dict[str, Any] = {
+            "group_id": grp["group_id"],
+            "shift_ppm": pooled_r,
+            "n_carbons": grp["n_carbons"],
+            "dept_type": grp["dept_type"],
+            "atom_indices": idxs,
+        }
+        if pooled_std is not None:
+            c_entry["epistemic_std_ppm"] = pooled_std
+        predicted_13c.append(c_entry)
 
     correlations_2d: dict[str, list[dict[str, Any]]] | None = None
     if include_2d:
@@ -1020,7 +1060,7 @@ def simulate_nmr_1d_2d(
             include_4j_w=include_4j_w,
         )
 
-    return {
+    out_sim: dict[str, Any] = {
         "engine": engine,
         "apply_calibration": bool(apply_calibration),
         "embed_path": embed_path,
@@ -1030,3 +1070,6 @@ def simulate_nmr_1d_2d(
         "predicted_13c": sorted(predicted_13c, key=lambda r: -r["shift_ppm"]),
         "correlations_2d": correlations_2d,
     }
+    if neural_meta is not None:
+        out_sim["neural_metadata"] = neural_meta
+    return out_sim

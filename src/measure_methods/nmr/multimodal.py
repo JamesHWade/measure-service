@@ -15,6 +15,7 @@ from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .scoring import (
     _candidate_score,
+    _merge_neural_metadata,
     _require_scipy,
     align_1h_hungarian,
     align_13c_hungarian,
@@ -751,6 +752,7 @@ def verify_multimodal_candidate_pool(
 
     dedup_by_key: dict[str, dict[str, Any]] = {}
     evaluated: list[dict[str, Any]] = []
+    neural_provenance: dict[str, Any] | None = None
 
     for idx, item in enumerate(candidates):
         raw_struct = str(item["structure"])
@@ -797,6 +799,9 @@ def verify_multimodal_candidate_pool(
                 apply_calibration=False,
                 include_2d=has_usable_2d,
                 input_format=fmt,
+            )
+            neural_provenance = _merge_neural_metadata(
+                neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
@@ -1039,6 +1044,7 @@ def verify_multimodal_candidate_pool(
         "blind_isolation": True,
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "modalities_applied": {
             "nmr_1h": has_1h,
             "nmr_13c": has_13c,

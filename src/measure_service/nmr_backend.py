@@ -76,7 +76,12 @@ def _sidecar_env() -> dict[str, str]:
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
     }
-    for passthrough in ("MEASURE_NMR_CHECKPOINT_DIR", "NMR_BENCHMARK_DATA_DIR", "PYTHONPATH"):
+    for passthrough in (
+        "MEASURE_NMR_CHECKPOINT_DIR",
+        "MEASURE_NMR_DEVICE",
+        "NMR_BENCHMARK_DATA_DIR",
+        "PYTHONPATH",
+    ):
         val = os.environ.get(passthrough)
         if val:
             env[passthrough] = val
@@ -244,17 +249,21 @@ def run_nmr_sidecar(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
 
     resp_digest = sha256(result)
+    provenance: dict[str, Any] = {
+        "request_schema": REQUEST_SCHEMA,
+        "response_schema": RESPONSE_SCHEMA,
+        "operation": operation,
+        "resolution_mode": resolution_mode,
+        "blind_isolation": bool(parsed.get("blind_isolation", False)),
+        "request_sha256": req_digest,
+        "response_sha256": resp_digest,
+        "source_sha256": source_hashes,
+        "subprocess_elapsed_seconds": elapsed,
+    }
+    neural_model = result.get("neural_model_provenance")
+    if neural_model is not None:
+        provenance["neural_model"] = neural_model
     return {
         "result": result,
-        "provenance": {
-            "request_schema": REQUEST_SCHEMA,
-            "response_schema": RESPONSE_SCHEMA,
-            "operation": operation,
-            "resolution_mode": resolution_mode,
-            "blind_isolation": bool(parsed.get("blind_isolation", False)),
-            "request_sha256": req_digest,
-            "response_sha256": resp_digest,
-            "source_sha256": source_hashes,
-            "subprocess_elapsed_seconds": elapsed,
-        },
+        "provenance": provenance,
     }

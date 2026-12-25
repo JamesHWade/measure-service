@@ -30,6 +30,9 @@ nmr = [
   "scipy>=1.13",
   "nmrsim>=0.6",
 ]
+nmr-neural = [
+  "torch>=2.1",
+]
 docs = [
   "great-docs>=0.17.0",
 ]

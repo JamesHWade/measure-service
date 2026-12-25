@@ -666,12 +666,12 @@ def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypat
     assert caps["capabilities"]["packages"]["rdkit"] is not None
     assert caps["capabilities"]["sota_5fold_available"] is False
 
-    # Even if MEASURE_NMR_CHECKPOINT_DIR points to an existing directory, sota_5fold
-    # must not falsely advertise availability while the neural adapter is unimplemented
+    # An empty checkpoint directory without manifest.json must still fail closed
+    # and never falsely advertise sota_5fold availability
     monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(tmp_path))
     sota_ok, sota_note = _check_sota_5fold_available()
     assert sota_ok is False
-    assert "not yet implemented" in sota_note
+    assert "manifest.json not found" in sota_note
 
     # Requesting sota_5fold without checkpoints must fail closed (no silent fallback)
     with pytest.raises(nmr_backend.NMRBackendError, match="sota_5fold"):
