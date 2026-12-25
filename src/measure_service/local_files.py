@@ -263,14 +263,18 @@ def _sha256(path: Path) -> str:
 
 
 def _unique_stems(names: list[str]) -> list[str]:
-    """Use file names as injection IDs, with the path where names repeat."""
+    """Use file names as injection IDs, adding the path or extension where names repeat."""
     stems = [PurePosixPath(name).stem for name in names]
-    return [
+    ids = [
         stem
         if stems.count(stem) == 1
         else str(PurePosixPath(name).with_suffix("")).replace("/", ":")
         for stem, name in zip(stems, names, strict=True)
     ]
+    if len(set(ids)) == len(ids):
+        return ids
+    # Only the extension differs, as in run-1.csv and run-1.txt.
+    return [name.replace("/", ":") for name in names]
 
 
 def read_dataset(
