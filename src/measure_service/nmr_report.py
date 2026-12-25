@@ -411,14 +411,14 @@ def render_nmr_report_html(
 
     def _obs_1h_sig(
         match_list: list[dict[str, Any]],
-    ) -> list[tuple[float, str | None, float | None]]:
+    ) -> list[tuple[float, bool, str, bool, float]]:
         return sorted(
             (
                 round(float(m["obs_ppm"]), 4),
-                m.get("obs_multiplicity"),
-                round(float(m["obs_integral_h"]), 4)
-                if m.get("obs_integral_h") is not None
-                else None,
+                m.get("obs_multiplicity") is not None,
+                "" if m.get("obs_multiplicity") is None else str(m.get("obs_multiplicity")),
+                m.get("obs_integral_h") is not None,
+                0.0 if m.get("obs_integral_h") is None else round(float(m["obs_integral_h"]), 4),
             )
             for m in match_list
             if m.get("obs_ppm") is not None
