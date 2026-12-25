@@ -347,9 +347,26 @@ def test_charged_seed_refinement_normalizes_formulas_consistently():
     )
     assert res["n_total_candidates"] >= 2
 
-    # Doubly charged RDKit formula string ("C4H14N2+2") normalizes cleanly too
+    # Doubly charged RDKit formula string ("C4H14N2+2") normalizes cleanly in both
+    # proposal generation and closed-loop diagnosis when formula is omitted.
     props_2plus = propose_structural_refinements(
         "[NH3+]CCCC[NH3+]", formula="C4H14N2+2", max_proposals=16
     )
     assert len(props_2plus) >= 1
     assert all(p["formula"] == "[C4H14N2]2+" for p in props_2plus)
+
+    res_2plus = elucidate_closed_loop(
+        seed_structures=[{"label": "diaminobutane_2plus", "structure": "[NH3+]CCCC[NH3+]"}],
+        solvent_name="D2O",
+        formula=None,
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.05, "multiplicity": "t", "integral_h": 4.0},
+            {"shift_ppm": 1.75, "multiplicity": "m", "integral_h": 4.0},
+        ],
+        experimental_13c_peaks=[39.5, 24.5],
+        engine="physics_fallback",
+        max_rounds=1,
+        beam_width=1,
+    )
+    assert res_2plus["n_total_candidates"] >= 2
+    assert res_2plus["final_diagnosis"] is not None

@@ -56,7 +56,9 @@ def diagnose_candidate_residuals(
     solvent, solvent_warnings = resolve_solvent(solvent_name)
     has_13c = bool(experimental_13c_peaks)
     stoich = (
-        summarize_stoichiometry(formula, has_13c_peaks=has_13c) if formula is not None else None
+        summarize_stoichiometry(_coerce_formula_notation(formula), has_13c_peaks=has_13c)
+        if formula is not None
+        else None
     )
     gate_eval = evaluate_25_gates(
         structure,
@@ -331,13 +333,18 @@ def diagnose_candidate_residuals(
     }
 
 
-def _normalize_target_formula(formula: str) -> str:
-    """Normalize molecular formulas (including RDKit multi-charge suffixes like C4H14N2+2)."""
+def _coerce_formula_notation(formula: str) -> str:
+    """Convert RDKit multi-charge suffixes (e.g., C4H14N2+2) into bracketed notation."""
     text = formula.strip()
     m = re.fullmatch(r"([A-Za-z0-9]+)([+-])(\d+)", text)
     if m:
-        text = f"[{m.group(1)}]{m.group(3)}{m.group(2)}"
-    return summarize_stoichiometry(text).normalized_formula
+        return f"[{m.group(1)}]{m.group(3)}{m.group(2)}"
+    return text
+
+
+def _normalize_target_formula(formula: str) -> str:
+    """Normalize molecular formulas (including RDKit multi-charge suffixes like C4H14N2+2)."""
+    return summarize_stoichiometry(_coerce_formula_notation(formula)).normalized_formula
 
 
 def _mol_canonical_key(Chem: Any, mol: Any) -> tuple[str, str, str] | None:
