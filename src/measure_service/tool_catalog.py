@@ -104,6 +104,8 @@ _CATALOG_ROWS = (
     ("measurement_register_csv", "traces"),
     ("measurement_register_wide_csv", "traces"),
     ("measurement_register_long_csv", "traces"),
+    ("measurement_list_local_files", "traces"),
+    ("measurement_register_local_files", "traces"),
     ("measurement_inspect_dataset", "traces"),
     ("measurement_read_source", "evidence"),
     ("measurement_create_chromatogram_batch", "batches"),
@@ -391,6 +393,17 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "unregistered grouped-long CSV",
         "register",
         declaration="Registers a new grouped-long CSV/TSV dataset; not applied to an already-registered record.",
+    ),
+    "measurement_list_local_files": _registry_tool(
+        "operator-approved local folder",
+        "discover",
+        declaration="Lists instrument files in operator-approved local folders for a stdio client.",
+    ),
+    "measurement_register_local_files": _registry_tool(
+        "operator-approved local folder",
+        "register",
+        declaration="Registers 1D traces from operator-approved local instrument files with their digests.",
+        requires_r_backend=True,
     ),
     "measurement_inspect_dataset": ToolApplicability(
         scope="data_record",

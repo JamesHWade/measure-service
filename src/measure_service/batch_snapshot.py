@@ -30,6 +30,8 @@ from .batch_models import (
 from .batch_models import (
     SCHEMA_VERSION as BATCH_SCHEMA_VERSION,
 )
+from .local_files import SOURCE_KIND as LOCAL_SOURCE_KIND
+from .local_files import SOURCE_PROFILE as LOCAL_SOURCE_PROFILE
 from .storage import canonical, sha256
 
 SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
@@ -614,6 +616,37 @@ def _mapping(value: Any, trace_ids: set[str], *, require_exact: bool = True) -> 
     return value
 
 
+def _local_files_mapping(
+    value: Any, trace_ids: set[str], *, require_exact: bool = True
+) -> dict[str, Any]:
+    """Validate which file supplied each trace of a local import."""
+    value = _exact(value, {"profile", "traces"}, "local file mapping")
+    if value["profile"] != LOCAL_SOURCE_PROFILE:
+        _fail("local file mapping has an unsupported profile")
+    entries = value["traces"]
+    if type(entries) is not list or not 1 <= len(entries) <= MAX_BATCH_ITEMS:
+        _fail("local file mapping has an invalid traces list")
+    seen: set[str] = set()
+    for entry in entries:
+        entry = _exact(entry, {"trace_id", "file", "source_sha256"}, "local file entry")
+        trace_id = _identifier(entry["trace_id"], "local file trace_id")
+        _text(entry["file"], "local file name")
+        _sha(entry["source_sha256"], "local file source_sha256")
+        if trace_id in seen:
+            _fail("local file mapping contains duplicate traces")
+        seen.add(trace_id)
+    if not (seen == trace_ids if require_exact else trace_ids <= seen):
+        _fail("local file mapping does not cover the dataset traces")
+    return value
+
+
+def _source_mapping(
+    kind: str, value: Any, trace_ids: set[str], *, require_exact: bool = True
+) -> dict[str, Any]:
+    validate = _local_files_mapping if kind == LOCAL_SOURCE_KIND else _mapping
+    return validate(value, trace_ids, require_exact=require_exact)
+
+
 def _source(value: Any, mode: str, trace_ids: set[str], expected: dict[str, Any] | None) -> None:
     if value is None:
         if expected is not None:
@@ -630,7 +663,7 @@ def _source(value: Any, mode: str, trace_ids: set[str], expected: dict[str, Any]
         _fail("dataset source digest does not match the frozen batch source")
     if value["mapping"] != expected["mapping"]:
         _fail("dataset source mapping does not match the frozen batch source")
-    _mapping(value["mapping"], trace_ids, require_exact=mode == "self_contained")
+    _source_mapping(kind, value["mapping"], trace_ids, require_exact=mode == "self_contained")
     if mode == "self_contained":
         content = _text(
             value["content"], "source content", maximum=MAX_STRING_BYTES, nonblank=False
@@ -647,8 +680,22 @@ def _validate_source_replay(source: dict[str, Any], payload: dict[str, Any]) -> 
     The parser and CSV models are loaded lazily from the service module so
     this check uses the same importer semantics without opening a store or
     invoking R.  It is only possible for self-contained snapshots, where the
-    complete normalized dataset is available for comparison.
+    complete normalized dataset is available for comparison. A local file
+    import retains file digests and not file contents, so only the agreement of
+    its manifest with the mapping can be checked.
     """
+    if source["kind"] == LOCAL_SOURCE_KIND:
+        try:
+            manifest = json.loads(source["content"])
+        except json.JSONDecodeError as exc:
+            raise ValueError("local file manifest is not valid JSON") from exc
+        if (
+            type(manifest) is not dict
+            or manifest.get("profile") != source["mapping"]["profile"]
+            or manifest.get("traces") != source["mapping"]["traces"]
+        ):
+            _fail("local file manifest does not match its mapping")
+        return
     try:
         from .server import CSVChannel, CSVGroup, parse_csv, parse_long_csv
 
@@ -830,13 +877,13 @@ def _validate_batch(batch: Any) -> tuple[str, dict[str, Any], dict[int, dict[str
         if source is not None:
             source = _exact(source, _SOURCE_MANIFEST_FIELDS, "manifest source")
             _text(source["kind"], "manifest source kind", maximum=100)
-            if source["kind"] != "delimited_text":
+            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND}:
                 _fail("manifest source kind is unsupported")
             if _sha(source["source_sha256"], "manifest source_sha256") != _sha_or_none:
                 _fail("manifest source digest is inconsistent")
             if _sha_or_none is None:
                 _fail("manifest source_sha256 is missing")
-            _mapping(source["mapping"], {trace_id}, require_exact=False)
+            _source_mapping(source["kind"], source["mapping"], {trace_id}, require_exact=False)
         elif _sha_or_none is not None:
             _fail("structured manifest input cannot have a source digest")
         trace = _trace_metadata(item["trace"], "manifest trace")

@@ -1,7 +1,8 @@
 """A small, constrained MCP service for measurement and separations analysis.
 
-This prototype deliberately accepts structured, bounded traces rather than
-arbitrary server paths or executable code. Connect deployment requires the
+This prototype deliberately accepts structured, bounded traces, or files inside
+folders the operator approved, rather than arbitrary server paths or executable
+code. Connect deployment requires the
 explicit proxy/identity configuration documented in docs/deployment.md.
 """
 
@@ -38,6 +39,7 @@ from . import (
     dad_plane,
     design_lineage,
     gaussian_producer,
+    local_files,
     method_registry,
     ms_trace_evidence,
     nmr_sessions,
@@ -1270,6 +1272,8 @@ async def measurement_capabilities(ctx: Context) -> dict[str, Any]:
             "delimited_single_trace",
             "delimited_wide",
             "delimited_long",
+            *(["local_text_files"] if result.get("local_file_support") else []),
+            *(["local_vendor_files"] if result.get("vendor_file_support") else []),
             *(["measure-acquisition/1"] if result.get("native_acquisition_support") else []),
         ],
         "techniques": {
@@ -1466,6 +1470,43 @@ def measurement_register_long_csv(
     return register_dataset(owner, Dataset(title=title, traces=traces), source, annotations)
 
 
+def _require_local_identity(ctx: Context) -> str:
+    owner = identity(ctx)
+    if owner != "local":
+        raise ValueError("Local files are available only to a local stdio client")
+    return owner
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_list_local_files(
+    ctx: Context,
+    folder: Annotated[
+        str | None,
+        Field(description="Approved folder or a subfolder of one. Null lists all of them."),
+    ] = None,
+    pattern: Annotated[
+        str | None,
+        Field(max_length=100, description="File name pattern such as *.arw."),
+    ] = None,
+    limit: Annotated[int, Field(ge=1, le=local_files.MAX_LISTED)] = 50,
+) -> dict[str, Any]:
+    """List instrument files in folders the operator approved, most recent first. Vendor run folders count as one entry."""
+    _require_local_identity(ctx)
+    return local_files.list_files(folder, pattern, limit)
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_register_local_files(
+    request: local_files.LocalImport, ctx: Context
+) -> dict[str, Any]:
+    """Register traces straight from instrument files or text exports, without passing their numbers through the conversation. Retains the SHA-256 digest of each file. Prefer this over pasting data."""
+    owner = _require_local_identity(ctx)
+    dataset, source, receipts = await asyncio.to_thread(
+        local_files.read_dataset, request, run_worker
+    )
+    return register_dataset(owner, dataset, source) | {"traces": receipts}
+
+
 @mcp.tool(annotations=READ, structured_output=True)
 def measurement_inspect_dataset(dataset_id: str, ctx: Context) -> dict[str, Any]:
     """Inspect available traces, sample/injection identities, axes and units without returning raw arrays."""
@@ -1507,7 +1548,7 @@ def measurement_read_source(
     offset: Annotated[int, Field(ge=0)] = 0,
     limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 1000,
 ) -> dict[str, Any]:
-    """Read a bounded character page of the retained original CSV/TSV text and its import mapping."""
+    """Read a bounded character page of the retained source and its import mapping: the original CSV/TSV text, or for local files a manifest of file names and digests."""
     owner = identity(ctx)
     dataset_for(owner, dataset_id)
     source = source_for(owner, dataset_id)
