@@ -246,10 +246,7 @@ def align_1h_hungarian(
                     int_cost = 0.30 * abs(float(o_int) - p_h_val) / max(1.0, float(o_int))
             # Multiplicity and proton-stoichiometry costs break shift ties without overriding large shift errors
             cost[i, j] = (
-                abs(o_ppm - p_ppm)
-                + 0.35 * (1.0 - m_score)
-                + int_cost
-                + (1e-4 if is_extra else 0.0)
+                abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + int_cost + (1e-4 if is_extra else 0.0)
             )
 
     row_ind, col_ind = linear_sum_assignment(cost)
@@ -316,7 +313,8 @@ def align_1h_hungarian(
             )
 
     # Reconcile proton integrals at the predicted-group level so a 2H group expanded
-    # across two 1H observations sums to 2H (0.0 error) instead of incurring a 100% penalty.
+    # across two 1H observations sums to 2H (0.0 error) while incompatible per-peak
+    # integral redistributions (e.g., 1H/4H vs 3H/2H) are penalized cleanly.
     grouped_obs_ints: dict[str, tuple[int, list[float]]] = {}
     for m in matches:
         if m["unmatched"]:
@@ -329,7 +327,7 @@ def align_1h_hungarian(
             grouped_obs_ints[gid][1].append(float(obs_h))
     for pred_h, obs_list in grouped_obs_ints.values():
         obs_total = sum(obs_list)
-        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / obs_total))
+        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, float(pred_h))))
 
     # Check coverage of non-labile predicted 1H resonances (labile OH/NH/COOH may broaden
     # or exchange in solution; legitimate accidental overlap within 0.35 ppm is permitted).
@@ -424,7 +422,7 @@ def _candidate_score(
             score -= 8.0 * (1.0 - m_score)
         int_err = align_1h.get("mean_integral_rel_error")
         if int_err is not None:
-            score -= min(12.0, 10.0 * int_err)
+            score -= min(18.0, 18.0 * int_err)
         cov_1h = float(align_1h.get("pred_coverage", 1.0))
         if cov_1h < 1.0:
             score -= min(35.0, 35.0 * (1.0 - cov_1h))
