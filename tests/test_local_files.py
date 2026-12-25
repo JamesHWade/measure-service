@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from measure_service import local_files, server
+from measure_service import batch_capture, batches, local_files, server
+from measure_service.batch_models import BatchSpec
+from measure_service.batch_snapshot import decode_snapshot
 
 
 @pytest.fixture
@@ -125,6 +127,62 @@ def test_reader_digest_must_match_the_file(runs):
     outside = good | {"source_name": "../secret.csv"}
     with pytest.raises(ValueError, match="outside the requested run"):
         local_files.read_dataset(_request(), lambda payload: {"runs": [{"curves": [outside]}]})
+
+
+def test_run_folder_with_a_link_inside_is_refused(runs, tmp_path):
+    def no_worker(payload):
+        raise AssertionError("R must not start")
+
+    for target in (tmp_path / "secret.csv", tmp_path):
+        link = runs / "blank.D" / "dad1B.ch"
+        os.symlink(target, link)
+        with pytest.raises(ValueError, match="contains a link"):
+            local_files.read_dataset(_request(files=["runs/blank.D"], text=None), no_worker)
+        link.unlink()
+
+
+def test_link_created_while_reading_is_refused(runs, tmp_path):
+    detector = runs / "blank.D" / "dad1A.ch"
+
+    def worker(payload):
+        detector.unlink()
+        os.symlink(tmp_path / "secret.csv", detector)
+        curve = _curve(detector, source_name="blank.D/dad1A.ch")
+        return {"runs": [{"curves": [curve]}]}
+
+    with pytest.raises(ValueError, match="outside the requested run"):
+        local_files.read_dataset(_request(files=["runs/blank.D"], text=None), worker)
+
+
+@pytest.mark.parametrize("mode", ["references", "self_contained"])
+def test_batches_of_imported_traces_can_be_exported(runs, tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "store"))
+    files = ["runs/a.csv", "runs/december/b.csv"]
+    paths = [runs / "a.csv", runs / "december" / "b.csv"]
+    dataset, source, _ = local_files.read_dataset(
+        _request(files=files, separation="LC"),
+        lambda payload: {"runs": [{"curves": [_curve(path)]} for path in paths]},
+    )
+    receipt = server.register_dataset("owner", dataset, source)
+    batch = batches.create_batch(
+        "owner",
+        BatchSpec(
+            title="imported",
+            method={},
+            inputs=[
+                {
+                    "dataset_id": receipt["dataset_id"],
+                    "trace_id": dataset.traces[0].trace_id,
+                    "role": "unknown",
+                }
+            ],
+        ),
+        "create",
+    )
+    document = decode_snapshot(
+        batch_capture.capture_snapshot("owner", batch["batch_id"], batch["revision"], mode)
+    )
+    assert document["datasets"][0]["source"]["kind"] == "local_files"
 
 
 def test_units_are_never_guessed(runs):

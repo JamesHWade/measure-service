@@ -1535,12 +1535,10 @@ def _validate_datasets(
         )
         if mode == "references" and expected_source is not None:
             mapping = expected_source["mapping"]
-            mapped_trace_ids = {
-                entry["trace_id"]
-                for entry in (
-                    mapping["signal_columns"] if "signal_columns" in mapping else mapping["groups"]
-                )
-            }
+            entries = next(
+                mapping[name] for name in ("signal_columns", "groups", "traces") if name in mapping
+            )
+            mapped_trace_ids = {entry["trace_id"] for entry in entries}
             if dataset["trace_count"] != len(mapped_trace_ids):
                 _fail("reference dataset trace_count does not cover its source mapping")
             if dataset["point_count"] < selected_points + 3 * (
