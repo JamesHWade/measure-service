@@ -424,6 +424,8 @@ async def _qualify_numerics(client: Any) -> dict[str, Any]:
     sec_method = {
         "standards": standards,
         "fit_type": "quadratic",
+        # The reference moments cover the whole trace.
+        "integration_range": [1.0, 3.0],
         "standard_description": "Synthetic quadratic reference standards",
         "baseline_corrected": True,
         "signal_proportional_to_weight_concentration": True,
@@ -500,7 +502,6 @@ async def _qualify_numerics(client: Any) -> dict[str, Any]:
     sec = await _read(client, "measurement_get_analysis", {"analysis_id": sec_id}, records)
     normalized_sec_method = sec_method | {
         "extrapolation": "none",
-        "integration_range": None,
     }
     _check_analysis_binding(
         sec,

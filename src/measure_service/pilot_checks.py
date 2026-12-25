@@ -425,6 +425,12 @@ def _check_numeric_evidence(value: Any, account: dict[str, Any]) -> bool:
         or type(chrom_record.get("warnings")) is not list
     ):
         return False
+    # Checkpoints from before noise-aware limits left them undeclared, which then
+    # meant the whole trace.
+    stored_sec_method = sec_record.get("method")
+    undeclared = (
+        type(stored_sec_method) is dict and stored_sec_method.get("integration_range") is None
+    )
     sec_method = {
         "standards": [
             {"location": float(x), "molecular_weight_g_mol": 10 ** (6 - 0.4 * x + 0.03 * x * x)}
@@ -432,7 +438,7 @@ def _check_numeric_evidence(value: Any, account: dict[str, Any]) -> bool:
         ],
         "fit_type": "quadratic",
         "extrapolation": "none",
-        "integration_range": None,
+        "integration_range": None if undeclared else [1.0, 3.0],
         "standard_description": "Synthetic quadratic reference standards",
         "baseline_corrected": True,
         "signal_proportional_to_weight_concentration": True,

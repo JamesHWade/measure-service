@@ -295,6 +295,7 @@ def test_stdio_end_to_end(tmp_path):
                     "standards": standards,
                     "fit_type": "quadratic",
                     "standard_description": "Synthetic standards",
+                    "integration_range": [1.0, 3.0],
                     "baseline_corrected": True,
                     "signal_proportional_to_weight_concentration": True,
                 }
@@ -333,7 +334,6 @@ def test_stdio_end_to_end(tmp_path):
                 )
                 assert retrieved["method"] == method | {
                     "extrapolation": "none",
-                    "integration_range": None,
                 }
                 assert retrieved["diagnostics"]["r_squared"] == pytest.approx(1)
                 second = result(

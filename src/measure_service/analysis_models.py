@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 MAX_TRACES = 32
 MAX_POINTS = 50_000
@@ -178,3 +185,20 @@ class ChromatogramMethod(StrictModel):
             "peak range. Negative corrected integrand values are clipped to zero."
         ),
     )
+    overlap: Literal["valley", "gaussian", "emg"] = Field(
+        default="valley",
+        description=(
+            "How to divide signal between touching peaks. valley cuts at the lowest point and "
+            "shifts area between unequal neighbours; gaussian or emg (tailing) fits all detected "
+            "peaks together and reports fitted areas. Fitting needs a corrected baseline and "
+            "cannot find a peak that detection missed."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def omit_default_overlap(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep the stored form, digest and retry identity of methods written before `overlap`."""
+        data = handler(self)
+        if data.get("overlap") == "valley":
+            del data["overlap"]
+        return data

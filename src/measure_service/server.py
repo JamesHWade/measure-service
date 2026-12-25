@@ -127,10 +127,21 @@ class Standard(StrictModel):
 class SECMethod(StrictModel):
     standards: list[Standard] = Field(min_length=2, max_length=100)
     fit_type: Literal["linear", "quadratic", "cubic"] = "linear"
-    extrapolation: Literal["none", "linear", "warn"] = "none"
+    extrapolation: Literal["none", "linear", "warn"] = Field(
+        default="none",
+        description=(
+            "Calibration beyond the outermost standards. none refuses signal there. linear and "
+            "warn extend the curve, which can multiply Mz many times over; add standards or "
+            "narrow integration_range instead, and read the warnings."
+        ),
+    )
     integration_range: tuple[float, float] | None = Field(
         default=None,
-        description="Inclusive limits on the original elution axis; uses sampled points without interpolating boundaries.",
+        description=(
+            "Inclusive limits on the original elution axis; uses sampled points without "
+            "interpolating boundaries. Null finds where the signal rises above detector noise; "
+            "the result reports the limits it used. Set limits to leave out a solvent peak."
+        ),
     )
     standard_description: str = Field(
         min_length=1,
