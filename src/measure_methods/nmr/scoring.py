@@ -226,16 +226,27 @@ def align_1h_hungarian(
     for i, pk in enumerate(obs):
         o_ppm = float(pk["shift_ppm"])
         o_mult = pk.get("multiplicity")
+        o_int = pk.get("integral_h")
         for j, (slot, is_extra) in enumerate(slots):
             p_ppm = float(slot["shift_ppm"])
             m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
-            # Small multiplicity mismatch cost (up to 0.35 ppm) breaks shift ties without overriding large shift errors
-            cost[i, j] = abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + (1e-4 if is_extra else 0.0)
+            int_cost = 0.0
+            if o_int is not None and float(o_int) > 0.0:
+                p_h_val = float(slot.get("n_protons", 1))
+                if is_extra:
+                    int_cost = 0.30 * max(0.0, float(o_int) - p_h_val) / max(1.0, float(o_int))
+                else:
+                    int_cost = 0.30 * abs(float(o_int) - p_h_val) / max(1.0, float(o_int))
+            # Multiplicity and proton-stoichiometry costs break shift ties without overriding large shift errors
+            cost[i, j] = (
+                abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + int_cost + (1e-4 if is_extra else 0.0)
+            )
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
     mult_scores: list[float] = []
+    int_rel_errs: list[float] = []
     n_unmatched = 0
     matched_gids: set[str] = set()
     for i, j in zip(row_ind, col_ind):
@@ -245,6 +256,8 @@ def align_1h_hungarian(
             n_unmatched += 1
             abs_errs.append(UNMATCHED_1H_PENALTY_PPM)
             mult_scores.append(0.0)
+            if pk.get("integral_h") is not None and float(pk["integral_h"]) > 0.0:
+                int_rel_errs.append(1.0)
             matches.append(
                 {
                     "obs_ppm": round(o_ppm, 4),
@@ -252,6 +265,7 @@ def align_1h_hungarian(
                     "obs_integral_h": pk.get("integral_h"),
                     "pred_ppm": None,
                     "pred_multiplicity": None,
+                    "pred_n_protons": None,
                     "residual_ppm": None,
                     "abs_error_ppm": UNMATCHED_1H_PENALTY_PPM,
                     "multiplicity_score": 0.0,
@@ -267,6 +281,7 @@ def align_1h_hungarian(
             res = p_ppm - o_ppm
             err = abs(res)
             m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
+            p_h = int(slot.get("n_protons", 1))
             abs_errs.append(err)
             mult_scores.append(m_score)
             matched_gids.add(str(slot["group_id"]))
@@ -277,6 +292,7 @@ def align_1h_hungarian(
                     "obs_integral_h": pk.get("integral_h"),
                     "pred_ppm": round(p_ppm, 4),
                     "pred_multiplicity": slot.get("multiplicity"),
+                    "pred_n_protons": p_h,
                     "residual_ppm": round(res, 4),
                     "abs_error_ppm": round(err, 4),
                     "multiplicity_score": round(m_score, 3),
@@ -286,6 +302,23 @@ def align_1h_hungarian(
                     "unmatched": False,
                 }
             )
+
+    # Reconcile proton integrals at the predicted-group level so a 2H group expanded
+    # across two 1H observations sums to 2H (0.0 error) while incompatible per-peak
+    # integral redistributions (e.g., 1H/4H vs 3H/2H) are penalized cleanly.
+    grouped_obs_ints: dict[str, tuple[int, list[float]]] = {}
+    for m in matches:
+        if m["unmatched"]:
+            continue
+        obs_h = m.get("obs_integral_h")
+        if obs_h is not None and float(obs_h) > 0.0:
+            gid = str(m["group_id"])
+            if gid not in grouped_obs_ints:
+                grouped_obs_ints[gid] = (int(m["pred_n_protons"]), [])
+            grouped_obs_ints[gid][1].append(float(obs_h))
+    for pred_h, obs_list in grouped_obs_ints.values():
+        obs_total = sum(obs_list)
+        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, float(pred_h))))
 
     # Check coverage of non-labile predicted 1H resonances (labile OH/NH/COOH may broaden
     # or exchange in solution; legitimate accidental overlap within 0.35 ppm is permitted).
@@ -304,11 +337,13 @@ def align_1h_hungarian(
 
     mae = float(sum(abs_errs) / len(abs_errs))
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
+    mean_int_err = float(sum(int_rel_errs) / len(int_rel_errs)) if int_rel_errs else None
     return {
         "mae_ppm": round(mae, 4),
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
         "mean_multiplicity_score": round(float(sum(mult_scores) / len(mult_scores)), 4),
+        "mean_integral_rel_error": round(mean_int_err, 4) if mean_int_err is not None else None,
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
         "n_unmatched_obs": n_unmatched,
@@ -350,6 +385,9 @@ def _candidate_score(
         m_score = align_1h.get("mean_multiplicity_score")
         if m_score is not None:
             score -= 8.0 * (1.0 - m_score)
+        int_err = align_1h.get("mean_integral_rel_error")
+        if int_err is not None:
+            score -= min(18.0, 18.0 * int_err)
         cov_1h = float(align_1h.get("pred_coverage", 1.0))
         if cov_1h < 1.0:
             score -= min(35.0, 35.0 * (1.0 - cov_1h))
