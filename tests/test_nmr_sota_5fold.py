@@ -398,3 +398,81 @@ def test_sota_5fold_persists_neural_checkpoint_identities_in_results_and_provena
         engine="physics_fallback",
     )
     assert fb["neural_model_provenance"] is None
+
+
+@pytest.mark.nmr_backend
+def test_sota_5fold_all_ensemble_runs_forward_pass_once_for_both_nuclei(tmp_path, monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    torch = pytest.importorskip("torch")
+    from measure_methods.nmr import nmrnet as nmrnet_mod
+
+    root = tmp_path / "nmrnet_all_only"
+    root.mkdir(parents=True, exist_ok=True)
+    vocab = ["[PAD]", "[CLS]", "[SEP]", "[UNK]", "C", "N", "O", "S", "H"]
+    dict_path = root / "mol_dict.txt"
+    dict_path.write_text("\n".join(vocab) + "\n", encoding="utf-8")
+    dict_sha = hashlib.sha256(dict_path.read_bytes()).hexdigest()
+
+    all_dir = root / "All"
+    all_dir.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(7)
+    model = _build_unimat_module(
+        torch,
+        vocab_size=len(vocab) + 1,
+        embed_dim=16,
+        ffn_embed_dim=32,
+        attention_heads=4,
+        encoder_layers=2,
+        gaussian_k=128,
+        node_head_name="nmr_head",
+        padding_idx=0,
+    )
+    sd = {k: v.detach().half() for k, v in model.state_dict().items()}
+    pt_file = all_dir / "fold_0.pt"
+    torch.save(sd, pt_file)
+    manifest = {
+        "schema": NMRNET_MANIFEST_SCHEMA,
+        "zenodo_record_id": "synthetic-all",
+        "zenodo_doi": "10.5281/zenodo.synthetic-all",
+        "dict_file": "mol_dict.txt",
+        "dict_sha256": dict_sha,
+        "ensembles": {
+            "All": {
+                "scaler_file": "All/scaler.json",
+                "mean": [30.0],
+                "scale": [20.0],
+                "folds": {
+                    "0": {
+                        "file": "All/fold_0.pt",
+                        "n_tensors": len(sd),
+                        "dtype": "float16",
+                        "encoder_layers": 2,
+                        "node_head_name": "nmr_head",
+                        "sha256": hashlib.sha256(pt_file.read_bytes()).hexdigest(),
+                    }
+                },
+            }
+        },
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(root))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+
+    ensemble = nmrnet_mod._get_loaded_ensemble()
+    calls: list[str] = []
+    orig_predict = ensemble.predict_conformers
+
+    def _counting_predict(*args, **kwargs):
+        calls.append(str(kwargs.get("nucleus_key")))
+        return orig_predict(*args, **kwargs)
+
+    monkeypatch.setattr(ensemble, "predict_conformers", _counting_predict)
+    sim = simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
+    assert calls == ["All"]
+    assert len(sim["predicted_1h"]) >= 2
+    assert len(sim["predicted_13c"]) == 2
+    assert sim["neural_metadata"]["folds_1h"] == [0]
+    assert sim["neural_metadata"]["folds_13c"] == [0]
+    assert "All" in sim["neural_metadata"]["checkpoint_sha256"]
