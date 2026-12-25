@@ -922,7 +922,7 @@ def _validate_batch(batch: Any) -> tuple[str, dict[str, Any], dict[int, dict[str
         if source is not None:
             source = _exact(source, _SOURCE_MANIFEST_FIELDS, "manifest source")
             _text(source["kind"], "manifest source kind", maximum=100)
-            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND}:
+            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND, RECIPE_SOURCE_KIND}:
                 _fail("manifest source kind is unsupported")
             if _sha(source["source_sha256"], "manifest source_sha256") != _sha_or_none:
                 _fail("manifest source digest is inconsistent")
