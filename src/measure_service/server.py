@@ -2043,6 +2043,24 @@ async def measurement_nmr_verify_multimodal(
     return await asyncio.to_thread(nmr_sessions.verify_and_record_nmr_multimodal, owner, request)
 
 
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_diagnose_residuals(
+    request: nmr_sessions.NMRDiagnoseResidualsRequest, ctx: Context
+) -> dict[str, Any]:
+    """Diagnose atom-localized 1H/13C, multiplicity, 2D phase, HRMS and FTIR/Raman residuals for a candidate structure and propose targeted chemical refinement hypotheses."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.diagnose_nmr_residuals, owner, request)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_refine_candidates(
+    request: nmr_sessions.NMRRefineCandidatesRequest, ctx: Context
+) -> dict[str, Any]:
+    """Run multi-round blind residual-guided structural refinement (verify, diagnose localized mismatches, propose formula-preserving constitutional and stereochemical neighbors, and re-verify)."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.refine_nmr_candidates, owner, request)
+
+
 mcp.validate_tool_catalog()
 
 app = wrap_http(

@@ -140,6 +140,8 @@ _CATALOG_ROWS = (
     ("measurement_nmr_register_2d_plane", "nmr"),
     ("measurement_nmr_register_modality_evidence", "nmr"),
     ("measurement_nmr_verify_multimodal", "nmr"),
+    ("measurement_nmr_diagnose_residuals", "nmr"),
+    ("measurement_nmr_refine_candidates", "nmr"),
 )
 
 
@@ -673,6 +675,16 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "multimodal NMR verification",
         "analyze",
         declaration="Verifies candidate structures combining 1D NMR, measured 2D correlation planes and specimen-linked MS/IR constraints with strict specimen linkage.",
+    ),
+    "measurement_nmr_diagnose_residuals": _registry_tool(
+        "NMR residual critique",
+        "analyze",
+        declaration="Diagnoses atom-localized 1H/13C, multiplicity, 2D phase, HRMS and FTIR/Raman mismatches for a candidate structure and returns chemical refinement hypotheses.",
+    ),
+    "measurement_nmr_refine_candidates": _registry_tool(
+        "closed-loop NMR refinement",
+        "analyze",
+        declaration="Runs multi-round blind verify, residual diagnosis and formula-preserving constitutional/stereochemical mutation refinement over seed candidates.",
     ),
 }
 

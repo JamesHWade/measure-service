@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 99 tools.
+The current catalog contains 101 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -68,9 +68,11 @@ The current catalog contains 99 tools.
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
 | `measurement_nmr_compare_isomers` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_diagnose_residuals` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_get_session` | `nmr` | `session_id` | read | idempotent |
 | `measurement_nmr_inspect_window` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_predict_2d_discriminators` | `nmr` | `request` | read | idempotent |
+| `measurement_nmr_refine_candidates` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_register_1d_spectrum` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_register_2d_plane` | `nmr` | `request` | write | creates new record |
 | `measurement_nmr_register_modality_evidence` | `nmr` | `request` | write | creates new record |
@@ -329,6 +331,10 @@ Report the optional isolated NMR verification sidecar runtime, supported forward
 
 Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3) and six-part spectroscopic evidence summary between two candidate isomers.
 
+### `measurement_nmr_diagnose_residuals`
+
+Diagnose atom-localized 1H/13C, multiplicity, 2D phase, HRMS and FTIR/Raman residuals for a candidate structure and propose targeted chemical refinement hypotheses.
+
 ### `measurement_nmr_get_session`
 
 Retrieve an owner-scoped persisted NMR verification session, ranked evaluations, pairwise isomer comparisons and provenance digests.
@@ -340,6 +346,10 @@ Inspect a bounded ppm window on an owned 1D NMR spectrum with Lorentzian deconvo
 ### `measurement_nmr_predict_2d_discriminators`
 
 Predict coordinate-locked 2D COSY, edited HSQC, HMBC and NOESY correlations and discriminating cross-peak windows separating two candidate isomers.
+
+### `measurement_nmr_refine_candidates`
+
+Run multi-round blind residual-guided structural refinement (verify, diagnose localized mismatches, propose formula-preserving constitutional and stereochemical neighbors, and re-verify).
 
 ### `measurement_nmr_register_1d_spectrum`
 

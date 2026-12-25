@@ -7,6 +7,11 @@ reused standalone or invoked through ``measure_service.nmr_worker``.
 
 from __future__ import annotations
 
+from .elucidator import (
+    diagnose_candidate_residuals,
+    elucidate_closed_loop,
+    propose_structural_refinements,
+)
 from .isolation import FORBIDDEN_MODULES, audit_no_network_or_db_imports, install_blind_file_guard
 from .nmrnet import (
     NMRNET_MANIFEST_SCHEMA,
@@ -39,12 +44,15 @@ __all__ = [
     "StoichiometrySummary",
     "audit_no_network_or_db_imports",
     "compute_ihd",
+    "diagnose_candidate_residuals",
+    "elucidate_closed_loop",
     "format_hill_formula",
     "inspect_sota_5fold_checkpoints",
     "install_blind_file_guard",
     "list_solvents",
     "parse_formula",
     "predict_mol_shifts_sota_5fold",
+    "propose_structural_refinements",
     "resolve_solvent",
     "summarize_stoichiometry",
 ]

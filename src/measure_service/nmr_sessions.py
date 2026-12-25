@@ -1652,3 +1652,405 @@ def verify_and_record_nmr_multimodal(
         "result": result,
         "provenance": provenance,
     }
+
+
+# --- Residual-guided critic and iterative closed-loop refinement (#151) ---
+
+
+class NMRDiagnoseResidualsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    structure: str = Field(min_length=1, max_length=2000)
+    input_format: Literal["auto", "smiles", "inchi", "molblock"] = "auto"
+    formula: str | None = Field(default=None, min_length=1, max_length=128)
+    solvent: str = Field(min_length=1, max_length=64)
+    specimen_id: str | None = Field(default=None, min_length=1, max_length=128)
+    experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
+    experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
+    spectrum_1h_id: str | None = Field(default=None, max_length=64)
+    peak_revision_1h_id: str | None = Field(default=None, max_length=64)
+    spectrum_13c_id: str | None = Field(default=None, max_length=64)
+    peak_revision_13c_id: str | None = Field(default=None, max_length=64)
+    plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
+    ms_evidence_id: str | None = Field(default=None, max_length=64)
+    ir_evidence_id: str | None = Field(default=None, max_length=64)
+    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    top_k_outliers: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("experimental_13c_peaks", mode="before")
+    @classmethod
+    def _check_diag_13c(cls, v: Any) -> list[float]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("experimental_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "experimental_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _validate_diag(self) -> NMRDiagnoseResidualsRequest:
+        if len(set(self.plane_2d_ids)) != len(self.plane_2d_ids):
+            raise ValueError("plane_2d_ids must not contain duplicate plane IDs")
+        if self.peak_revision_1h_id and not self.spectrum_1h_id:
+            raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
+        if self.peak_revision_13c_id and not self.spectrum_13c_id:
+            raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
+        if self.spectrum_1h_id and self.experimental_1h_peaks:
+            raise ValueError("Supply either experimental_1h_peaks or spectrum_1h_id (not both)")
+        if self.spectrum_13c_id and self.experimental_13c_peaks:
+            raise ValueError("Supply either experimental_13c_peaks or spectrum_13c_id (not both)")
+        if (
+            self.plane_2d_ids or self.ms_evidence_id or self.ir_evidence_id
+        ) and not self.specimen_id:
+            raise ValueError("specimen_id is required when linking 2D, MS, or IR artifacts")
+        has_nmr = bool(
+            self.experimental_1h_peaks
+            or self.experimental_13c_peaks
+            or self.spectrum_1h_id
+            or self.spectrum_13c_id
+            or self.plane_2d_ids
+        )
+        if not has_nmr:
+            raise ValueError("Residual diagnosis requires at least one 1D or 2D NMR dataset")
+        return self
+
+
+class NMRRefineCandidatesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seed_structures: list[NMRCandidateInput] = Field(min_length=1, max_length=16)
+    formula: str | None = Field(default=None, min_length=1, max_length=128)
+    solvent: str = Field(min_length=1, max_length=64)
+    specimen_id: str | None = Field(default=None, min_length=1, max_length=128)
+    experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
+    experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
+    spectrum_1h_id: str | None = Field(default=None, max_length=64)
+    peak_revision_1h_id: str | None = Field(default=None, max_length=64)
+    spectrum_13c_id: str | None = Field(default=None, max_length=64)
+    peak_revision_13c_id: str | None = Field(default=None, max_length=64)
+    plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
+    ms_evidence_id: str | None = Field(default=None, max_length=64)
+    ir_evidence_id: str | None = Field(default=None, max_length=64)
+    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    max_rounds: int = Field(default=2, ge=0, le=4)
+    beam_width: int = Field(default=2, ge=1, le=4)
+    max_proposals_per_round: int = Field(default=18, ge=1, le=32)
+    include_stereoisomers: bool = True
+
+    @field_validator("experimental_13c_peaks", mode="before")
+    @classmethod
+    def _check_ref_13c(cls, v: Any) -> list[float]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("experimental_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "experimental_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _validate_ref(self) -> NMRRefineCandidatesRequest:
+        if len(set(self.plane_2d_ids)) != len(self.plane_2d_ids):
+            raise ValueError("plane_2d_ids must not contain duplicate plane IDs")
+        if self.peak_revision_1h_id and not self.spectrum_1h_id:
+            raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
+        if self.peak_revision_13c_id and not self.spectrum_13c_id:
+            raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
+        if self.spectrum_1h_id and self.experimental_1h_peaks:
+            raise ValueError("Supply either experimental_1h_peaks or spectrum_1h_id (not both)")
+        if self.spectrum_13c_id and self.experimental_13c_peaks:
+            raise ValueError("Supply either experimental_13c_peaks or spectrum_13c_id (not both)")
+        if (
+            self.plane_2d_ids or self.ms_evidence_id or self.ir_evidence_id
+        ) and not self.specimen_id:
+            raise ValueError("specimen_id is required when linking 2D, MS, or IR artifacts")
+        has_nmr = bool(
+            self.experimental_1h_peaks
+            or self.experimental_13c_peaks
+            or self.spectrum_1h_id
+            or self.spectrum_13c_id
+            or self.plane_2d_ids
+        )
+        if not has_nmr:
+            raise ValueError("Candidate refinement requires at least one 1D or 2D NMR dataset")
+        return self
+
+
+def _load_optional_linked_evidence(
+    owner: str,
+    request: NMRDiagnoseResidualsRequest | NMRRefineCandidatesRequest,
+    payload: dict[str, Any],
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+]:
+    """Resolve optional owned 1D/2D/MS/IR records with strict owner, specimen, and solvent checks."""
+    measured_2d_planes: list[dict[str, Any]] = []
+    ms_evidence: dict[str, Any] | None = None
+    ir_evidence: dict[str, Any] | None = None
+    excluded_1h: list[dict[str, Any]] = []
+    excluded_13c: list[dict[str, Any]] = []
+    linked_provenance: dict[str, Any] = {}
+    if request.specimen_id:
+        linked_provenance["specimen_id"] = request.specimen_id
+
+    needs_db = bool(
+        request.spectrum_1h_id
+        or request.spectrum_13c_id
+        or request.plane_2d_ids
+        or request.ms_evidence_id
+        or request.ir_evidence_id
+    )
+    if not needs_db:
+        return (
+            measured_2d_planes,
+            ms_evidence,
+            ir_evidence,
+            excluded_1h,
+            excluded_13c,
+            linked_provenance,
+        )
+
+    with registry_connection(write=False) as con:
+        has_1d = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
+        ).fetchone()
+        ref_1h: dict[str, Any] | None = None
+        ref_13c: dict[str, Any] | None = None
+        if request.spectrum_1h_id is not None:
+            if has_1d is None:
+                raise ValueError("Owned 1D NMR spectrum was not found")
+            ref_1h = _load_owned_spectrum_revision(
+                con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
+            )
+            if request.specimen_id is not None:
+                _assert_same_specimen(
+                    "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
+                )
+            _assert_matching_solvent(
+                "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
+            )
+            payload["experimental_1h_peaks"] = ref_1h["peaks"]
+            excluded_1h = ref_1h["excluded_intervals"]
+            linked_provenance["spectrum_1h"] = {
+                "spectrum_id": ref_1h["spectrum_id"],
+                "specimen_id": ref_1h["specimen_id"],
+                "revision_id": ref_1h["revision_id"],
+                "revision_number": ref_1h["revision_number"],
+                "peaks_sha256": ref_1h["peaks_sha256"],
+            }
+
+        if request.spectrum_13c_id is not None:
+            if has_1d is None:
+                raise ValueError("Owned 1D NMR spectrum was not found")
+            ref_13c = _load_owned_spectrum_revision(
+                con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
+            )
+            if request.specimen_id is not None:
+                _assert_same_specimen(
+                    "13C spectrum",
+                    ref_13c["spectrum_id"],
+                    ref_13c["specimen_id"],
+                    request.specimen_id,
+                )
+            _assert_matching_solvent(
+                "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
+            )
+            payload["experimental_13c_peaks"] = ref_13c["peaks"]
+            excluded_13c = ref_13c["excluded_intervals"]
+            linked_provenance["spectrum_13c"] = {
+                "spectrum_id": ref_13c["spectrum_id"],
+                "specimen_id": ref_13c["specimen_id"],
+                "revision_id": ref_13c["revision_id"],
+                "revision_number": ref_13c["revision_number"],
+                "peaks_sha256": ref_13c["peaks_sha256"],
+            }
+
+        if ref_1h is not None and ref_13c is not None and request.specimen_id is None:
+            spec_1h = ref_1h["specimen_id"]
+            spec_13c = ref_13c["specimen_id"]
+            if not spec_1h or not spec_13c:
+                raise ValueError(
+                    "Specimen linkage mismatch: combining owned 1H and 13C spectra requires "
+                    "both spectra to carry the same non-empty specimen_id "
+                    f"(got 1H={spec_1h!r}, 13C={spec_13c!r})"
+                )
+            _assert_same_specimen("13C spectrum", ref_13c["spectrum_id"], spec_13c, spec_1h)
+            linked_provenance["specimen_id"] = spec_1h
+        elif request.specimen_id is None:
+            single_spec = (ref_1h["specimen_id"] if ref_1h is not None else None) or (
+                ref_13c["specimen_id"] if ref_13c is not None else None
+            )
+            if single_spec is not None:
+                linked_provenance["specimen_id"] = single_spec
+
+        if request.plane_2d_ids:
+            has_2d = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_2d_planes'"
+            ).fetchone()
+            if has_2d is None:
+                raise ValueError("Owned 2D NMR plane was not found")
+            plane_prov = []
+            for pid in request.plane_2d_ids:
+                row = con.execute(
+                    """
+                    SELECT id, specimen_id, experiment, sign_convention,
+                           solvent, status, source_sha256, plane_sha256, payload
+                    FROM nmr_2d_planes
+                    WHERE id = ? AND owner = ?
+                    """,
+                    (pid, owner),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Owned 2D NMR plane was not found")
+                _assert_same_specimen("2D NMR plane", str(row[0]), row[1], str(request.specimen_id))
+                _assert_matching_solvent("2D NMR plane", str(row[0]), str(row[4]), request.solvent)
+                p_obj = json.loads(row[8])
+                p_obj["plane_id"] = str(row[0])
+                p_obj["status"] = str(row[5])
+                measured_2d_planes.append(p_obj)
+                plane_prov.append(
+                    {
+                        "plane_id": str(row[0]),
+                        "experiment": str(row[2]),
+                        "status": str(row[5]),
+                        "plane_sha256": str(row[7]),
+                    }
+                )
+            linked_provenance["planes_2d"] = plane_prov
+
+        if request.ms_evidence_id is not None or request.ir_evidence_id is not None:
+            has_mod = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_modality_evidence'"
+            ).fetchone()
+            if has_mod is None:
+                raise ValueError("Owned modality evidence record was not found")
+
+        if request.ms_evidence_id is not None:
+            row = con.execute(
+                """
+                SELECT id, specimen_id, modality, status, evidence_sha256, payload
+                FROM nmr_modality_evidence
+                WHERE id = ? AND owner = ?
+                """,
+                (request.ms_evidence_id, owner),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Owned MS modality evidence record was not found")
+            if str(row[2]) != "ms_hrms":
+                raise ValueError(f"Evidence {request.ms_evidence_id!r} is not ms_hrms")
+            _assert_same_specimen("MS evidence", str(row[0]), row[1], str(request.specimen_id))
+            ms_evidence = json.loads(row[5])
+            ms_evidence["status"] = str(row[3])
+            linked_provenance["ms_hrms"] = {
+                "evidence_id": str(row[0]),
+                "status": str(row[3]),
+                "evidence_sha256": str(row[4]),
+            }
+
+        if request.ir_evidence_id is not None:
+            row = con.execute(
+                """
+                SELECT id, specimen_id, modality, status, evidence_sha256, payload
+                FROM nmr_modality_evidence
+                WHERE id = ? AND owner = ?
+                """,
+                (request.ir_evidence_id, owner),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Owned vibrational modality evidence record was not found")
+            if str(row[2]) not in {"ftir", "raman"}:
+                raise ValueError(f"Evidence {request.ir_evidence_id!r} is not ftir/raman")
+            _assert_same_specimen(
+                "IR/Raman evidence", str(row[0]), row[1], str(request.specimen_id)
+            )
+            ir_evidence = json.loads(row[5])
+            ir_evidence["status"] = str(row[3])
+            linked_provenance["vibrational_ir"] = {
+                "evidence_id": str(row[0]),
+                "modality": str(row[2]),
+                "status": str(row[3]),
+                "evidence_sha256": str(row[4]),
+            }
+
+    return (
+        measured_2d_planes,
+        ms_evidence,
+        ir_evidence,
+        excluded_1h,
+        excluded_13c,
+        linked_provenance,
+    )
+
+
+def diagnose_nmr_residuals(owner: str, request: NMRDiagnoseResidualsRequest) -> dict[str, Any]:
+    """Run blind atom-localized residual diagnosis for a single candidate structure."""
+    payload = request.model_dump(mode="json")
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+        owner, request, payload
+    )
+    sidecar = run_nmr_sidecar(
+        "diagnose_residuals",
+        {
+            "structure": request.structure,
+            "input_format": request.input_format,
+            "formula": request.formula,
+            "solvent": request.solvent,
+            "experimental_1h_peaks": payload["experimental_1h_peaks"],
+            "experimental_13c_peaks": payload["experimental_13c_peaks"],
+            "measured_2d_planes": planes_2d,
+            "ms_evidence": ms_ev,
+            "ir_evidence": ir_ev,
+            "engine": request.engine,
+            "top_k_outliers": int(request.top_k_outliers),
+            "excluded_1h_intervals": excl_1h,
+            "excluded_13c_intervals": excl_13c,
+        },
+    )
+    provenance = dict(sidecar["provenance"])
+    if linked_prov:
+        provenance["linked_evidence"] = linked_prov
+    return {
+        "evidence_kind": "nmr_residual_diagnosis",
+        "observed_measurement": False,
+        "result": sidecar["result"],
+        "provenance": provenance,
+    }
+
+
+def refine_nmr_candidates(owner: str, request: NMRRefineCandidatesRequest) -> dict[str, Any]:
+    """Run multi-round blind residual-guided structural refinement over seed candidates."""
+    payload = request.model_dump(mode="json")
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+        owner, request, payload
+    )
+    sidecar = run_nmr_sidecar(
+        "refine_candidates",
+        {
+            "seed_structures": payload["seed_structures"],
+            "formula": request.formula,
+            "solvent": request.solvent,
+            "experimental_1h_peaks": payload["experimental_1h_peaks"],
+            "experimental_13c_peaks": payload["experimental_13c_peaks"],
+            "measured_2d_planes": planes_2d,
+            "ms_evidence": ms_ev,
+            "ir_evidence": ir_ev,
+            "engine": request.engine,
+            "max_rounds": int(request.max_rounds),
+            "beam_width": int(request.beam_width),
+            "max_proposals_per_round": int(request.max_proposals_per_round),
+            "include_stereoisomers": bool(request.include_stereoisomers),
+            "excluded_1h_intervals": excl_1h,
+            "excluded_13c_intervals": excl_13c,
+        },
+    )
+    provenance = dict(sidecar["provenance"])
+    if linked_prov:
+        provenance["linked_evidence"] = linked_prov
+    return {
+        "evidence_kind": "nmr_closed_loop_refinement",
+        "observed_measurement": False,
+        "result": sidecar["result"],
+        "provenance": provenance,
+    }

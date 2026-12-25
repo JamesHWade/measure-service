@@ -123,15 +123,44 @@ modalities:
    them, cross-owner links are rejected, and missing or failed acquisitions
    remain neutral.
 
-## Example workflows and frozen benchmark
+## Atom-localized residual critique and closed-loop structural refinement
 
-Run the bundled local examples and frozen blind multimodal evaluation:
+Two additional `nmr` tools turn verification residuals into actionable
+chemistry-guided structural refinement without an internal LLM or any web
+lookup:
+
+1. `measurement_nmr_diagnose_residuals`: computes atom-localized 1H/13C
+   residuals (carrying 5-fold `epistemic_std_ppm` under `sota_5fold`),
+   multiplicity conflicts, edited-HSQC `CH/CH3` versus `CH2` phase conflicts,
+   HRMS mass/isotope conflicts, and FTIR/Raman band conflicts, emitting
+   prioritized refinement hypotheses.
+2. `measurement_nmr_refine_candidates`: runs a deterministic multi-round beam
+   search (verify, diagnose localized mismatches, enumerate formula-preserving
+   constitutional and stereochemical neighbors—aromatic/heterocyclic ring
+   positional swaps, heterocyclic N-alkyl shifts, ring carbonyl/heteroatom
+   rearrangements, ester/amide orientation flips, alkyl branching
+   rearrangements, carbonyl/heteroatom slides, and `(R)/(S)`/`(E)/(Z)`
+   stereoisomers—and re-verify) while preserving round-by-round lineage and
+   strict `specimen_id` linkage.
+
+When `sota_5fold` supplies per-resonance 5-fold epistemic uncertainty
+(`epistemic_std_ppm`), 1H candidate ranking also uses heteroscedastic
+inverse-variance weighting (`weighted_mae_ppm`) combining ensemble epistemic
+variance with textbook solvent/exchange variance on labile `-OH`/`-NH`/`-COOH`
+protons while continuing to report raw unweighted `mae_ppm`, `rmse_ppm`, and
+`max_abs_error_ppm`.
+
+## Example workflows and frozen benchmarks
+
+Run the bundled local examples and frozen blind evaluations:
 
 ```sh
 python examples/nmr_verification.py
 python examples/nmr_1d_closed_loop.py
 python examples/nmr_multimodal_elucidation.py
+python examples/nmr_raw_fid_to_structure.py
 python scripts/evaluate_nmr_multimodal.py
+python scripts/evaluate_nmr_20compound_benchmark.py
 ```
 
 `examples/nmr_verification.py` exercises candidate validation, verification,
@@ -145,9 +174,21 @@ measured 1D window and Lorentzian fit SVG.
 Ibuprofen edited-HSQC cross-peaks, HRMS `[M-H]-` exact mass, and FTIR
 functional-group bands to resolve formula and isomer structure without assuming
 a prior formula.
+`examples/nmr_raw_fid_to_structure.py` runs end-to-end from a
+`measure-nmr-evidence/1` bundle (either standalone synthetic Lorentzian trace
+or live via `--measure-repo` invoking R `measure::measure_read_bruker_fid()`,
+`measure::measure_process_nmr_fid()`, `measure::measure_read_bruker_2d()`, and
+`measure::measure_export_nmr_evidence()`) through 1D window deconvolution,
+append-only peak revision, and closed-loop structural refinement starting only
+from a wrong regioisomer seed.
 `scripts/evaluate_nmr_multimodal.py` runs the frozen blind comparison of
 1D-only versus 1D plus measured 2D versus specimen-linked NMR plus MS/IR with
 paired Wilson 95% confidence intervals and negative controls.
+`scripts/evaluate_nmr_20compound_benchmark.py` runs a 20-compound frozen blind
+benchmark plus 3 hard negative controls comparing `physics_fallback` against
+`sota_5fold` across forward shift MAE, 1D-only ranking, multimodal
+1D+2D+MS+IR elucidation, and de novo closed-loop critic recovery from wrong
+isomer seeds.
 
 ## Scope limits
 

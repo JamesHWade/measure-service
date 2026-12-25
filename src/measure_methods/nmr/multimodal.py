@@ -532,6 +532,7 @@ def score_measured_2d_planes(
             n_slots = len(slots)
             unmatched_cost = max(1000.0, 10.0 * (n_obs + n_slots))
             cost_mat = np.full((n_obs, n_slots), unmatched_cost, dtype=float)
+            d_norm_mat = np.full((n_obs, n_slots), unmatched_cost, dtype=float)
             sign_ok_mat: list[list[bool | None]] = [[None] * n_slots for _ in range(n_obs)]
 
             for o_idx, pk in enumerate(obs_peaks):
@@ -559,6 +560,7 @@ def score_measured_2d_planes(
                         )
                         sign_pen = 0.9 if sign_ok is False else 0.0
                         cost_mat[o_idx, s_idx] = d_norm + sign_pen
+                        d_norm_mat[o_idx, s_idx] = d_norm
                         sign_ok_mat[o_idx][s_idx] = sign_ok
 
             row_ind, col_ind = linear_sum_assignment(cost_mat)
@@ -568,7 +570,12 @@ def score_measured_2d_planes(
                 c_val = float(cost_mat[o_idx, s_idx])
                 if c_val < unmatched_cost * 0.5:
                     p_idx, direction = slots[s_idx]
-                    assigned_obs[o_idx] = (p_idx, direction, c_val, sign_ok_mat[o_idx][s_idx])
+                    assigned_obs[o_idx] = (
+                        p_idx,
+                        direction,
+                        float(d_norm_mat[o_idx, s_idx]),
+                        sign_ok_mat[o_idx][s_idx],
+                    )
 
         matched_obs = len(assigned_obs)
         sign_matches = 0
@@ -647,18 +654,26 @@ def score_measured_2d_planes(
                         0, obs_ch_ch3 - pred_ch_ch3
                     )
 
+        matched_dists = [
+            float(pk["normalized_distance"])
+            for pk in peak_details
+            if pk["matched"] and pk["normalized_distance"] is not None
+        ]
+        mean_matched_dist = sum(matched_dists) / len(matched_dists) if matched_dists else 0.0
+
         # Reward matched cross-peaks & consistent edited-HSQC phase; penalize unmatched peaks,
-        # unsubstantiated extra predicted lines, and phase-sign / CH2-count discrepancies.
+        # unsubstantiated extra predicted lines, cross-peak coordinate error, and phase/CH2 conflicts.
         plane_delta = (
             12.0 * obs_recall
             + 6.0 * pred_coverage
             - 10.0 * (1.0 - obs_recall)
             - 6.0 * (1.0 - pred_coverage)
+            - 6.0 * mean_matched_dist
             + 2.0 * sign_matches
             - 9.0 * sign_mismatches
             - mult_count_penalty
         )
-        plane_delta = max(-28.0, min(20.0, plane_delta))
+        plane_delta = max(-28.0, min(28.0, plane_delta))
         total_delta += plane_delta
 
         plane_reports.append(
@@ -680,11 +695,13 @@ def score_measured_2d_planes(
             }
         )
 
+    cap_pos = 28.0 * max(1, n_active)
+    cap_neg = -35.0 * max(1, n_active)
     return {
         "applied": n_active > 0,
         "n_planes": len(measured_planes),
         "n_active_planes": n_active,
-        "score_delta": round(max(-35.0, min(28.0, total_delta)), 4),
+        "score_delta": round(max(cap_neg, min(cap_pos, total_delta)), 4),
         "planes": plane_reports,
     }
 
