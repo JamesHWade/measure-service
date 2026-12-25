@@ -193,6 +193,7 @@ def test_changed_source_data_is_rejected():
     [
         ({"method": {"baseline": "als"}}, {}, "ALS baseline or smoothing"),
         ({"method": {"smoothing": "gaussian"}}, {}, "ALS baseline or smoothing"),
+        ({"method": {"overlap": "emg"}}, {}, "fits overlapping peaks"),
         ({"changes": {5: {"signal_unit": "AU"}}}, {}, "same signal_unit"),
         ({"changes": {5: {"channel": "UV 280 nm"}}}, {}, "same channel"),
         ({"changes": {i: {"separation": "SEC"} for i in range(6)}}, {}, "does not support SEC"),

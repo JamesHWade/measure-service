@@ -224,7 +224,6 @@ class FakeClient:
             self.methods = getattr(self, "methods", {})
             self.methods["analysis-sec"] = arguments["method"] | {
                 "extrapolation": "none",
-                "integration_range": None,
             }
             return _tool_result(
                 {

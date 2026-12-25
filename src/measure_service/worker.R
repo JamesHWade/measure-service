@@ -40,10 +40,28 @@ package_code_fingerprints <- function() {
       if (!file.exists(code_file)) {
         return(NULL)
       }
-      unname(as.character(tools::md5sum(code_file)))
+      compiled <- sort(list.files(
+        system.file("libs", package = name),
+        full.names = TRUE,
+        recursive = TRUE
+      ))
+      digests <- unname(as.character(tools::md5sum(c(code_file, compiled))))
+      if (length(digests) == 1L) {
+        return(digests)
+      }
+      # A package with compiled code gets one digest over all of its parts.
+      combined <- tempfile("measure-code-")
+      on.exit(unlink(combined))
+      writeLines(digests, combined, sep = "\n")
+      unname(as.character(tools::md5sum(combined)))
     }),
     names
   )
+}
+
+sec_window_supported <- function() {
+  requireNamespace("measure.sec", quietly = TRUE) &&
+    "scope" %in% names(formals(measure.sec::step_sec_integration_window))
 }
 
 as_num <- function(x) as.numeric(unlist(x, use.names = FALSE))
@@ -914,6 +932,7 @@ analyze <- function(input) {
           c("mw_col", "mw_scale", "integration_range") %in%
             names(formals(measure.sec::step_sec_mw_distribution))
         ),
+      sec_automatic_window = sec_window_supported(),
       native_acquisition_support = requireNamespace(
         "measure",
         quietly = TRUE
@@ -1112,20 +1131,48 @@ analyze <- function(input) {
       min_prominence = method$min_prominence,
       min_distance = method$min_distance
     )
+    # Stored methods from before this option have no `overlap` field.
+    fitted_overlap <- method$overlap %in% c("gaussian", "emg")
+    if (isTRUE(fitted_overlap)) {
+      rec <- measure::step_measure_peaks_deconvolve(
+        rec,
+        model = method$overlap,
+        measures_col = "signal"
+      )
+    }
     rec <- measure::step_measure_peaks_integrate(
       rec,
       measures = "signal",
       method = "trapezoid",
       baseline = method$integration_baseline
     )
+    # Multistart fits draw random starting points.
+    set.seed(1L)
     out <- recipes::bake(recipes::prep(rec), new_data = NULL)
+    # measure integrates a fitted component between the detected bounds, which
+    # cuts off the tail under a neighbour. That tail is what the fit recovers.
+    if (isTRUE(fitted_overlap) && !is.null(out$.peaks[[1]]$fit_model)) {
+      fitted <- out$.peaks[[1]]
+      fitted$area <- vapply(
+        seq_len(nrow(fitted)),
+        function(i) {
+          measure::peak_model_area(
+            fitted$fit_model[[i]],
+            fitted$fit_params[[i]],
+            x_range = range(x)
+          )
+        },
+        numeric(1)
+      )
+      out$.peaks <- list(fitted)
+    }
     peaks <- project_peak_rows(out$.peaks[[1]])
-    if (peak_ranges_overlap(peaks)) {
+    if (!isTRUE(fitted_overlap) && peak_ranges_overlap(peaks)) {
       warning(
         "Peak integration ranges overlap in their interiors; stored peak areas are unchanged and shared signal may contribute to more than one area."
       )
     }
-    return(list(
+    result <- list(
       kind = "chromatogram",
       peak_count = if (is.data.frame(peaks)) nrow(peaks) else 0L,
       peaks = peaks,
@@ -1140,7 +1187,23 @@ analyze <- function(input) {
       packages = package_versions(),
       installed_r_code_md5 = package_code_fingerprints(),
       r_version = as.character(getRversion())
-    ))
+    )
+    if (isTRUE(fitted_overlap)) {
+      r_squared <- as_num(out$.peaks[[1]]$fit_r_squared)
+      result$diagnostics <- list(
+        overlap_model = method$overlap,
+        overlap_fit_r_squared = if (length(r_squared) > 0L) {
+          r_squared[[1L]]
+        } else {
+          NA_real_
+        }
+      )
+      result$notes[[1L]] <- paste(
+        "Peak areas are whole fitted components over the measured axis, so they can extend past the listed bounds.",
+        "A good fit does not prove that the number of peaks is right."
+      )
+    }
+    return(result)
   }
 
   if (identical(input$operation, "sec")) {
@@ -1197,10 +1260,25 @@ analyze <- function(input) {
         "The integration range must contain at least two positive signal points."
       )
     }
+    # Without declared limits, integrate where signal rises above noise. An
+    # older measure.sec has no noise-aware detector, so it uses the whole trace.
+    window_source <- if (!is.null(limits)) {
+      "declared"
+    } else if (sec_window_supported()) {
+      rec <- measure.sec::step_sec_integration_window(rec, measures = "signal")
+      "automatic"
+    } else {
+      "whole_trace"
+    }
+    curve <- recipes::bake(recipes::prep(rec), new_data = NULL)$calibrated_mw
+    has_fit <- !is.null(
+      attr(curve, "sec_mw_curve", exact = TRUE)$calibration$covariance
+    )
     rec <- measure.sec::step_sec_mw_averages(
       rec,
       measures = "signal",
-      integration_range = limits
+      integration_range = limits,
+      include_uncertainty = has_fit
     )
     rec <- measure.sec::step_sec_mw_distribution(
       rec,
@@ -1215,6 +1293,26 @@ analyze <- function(input) {
     if (diag$degrees_of_freedom <= 0) {
       warning(
         "Calibration has no residual degrees of freedom; fit uncertainty cannot be estimated from these standards."
+      )
+    }
+    used <- switch(
+      window_source,
+      declared = limits,
+      automatic = c(
+        out$.integration_window[[1]]$start,
+        out$.integration_window[[1]]$end
+      ),
+      whole_trace = range(x)
+    )
+    uncertainty <- if (has_fit) {
+      list(
+        kind = "standard",
+        degrees_of_freedom = diag$degrees_of_freedom,
+        mn_g_mol = out$mw_mn_uncertainty[[1]],
+        mw_g_mol = out$mw_mw_uncertainty[[1]],
+        mz_g_mol = out$mw_mz_uncertainty[[1]],
+        dispersity = out$mw_dispersity_uncertainty[[1]],
+        sources = c("calibration fit", "white detector noise")
       )
     }
     differential <- out$signal_differential[[1]]
@@ -1234,6 +1332,9 @@ analyze <- function(input) {
         rmse_log_mw = diag$rmse_log_mw,
         max_abs_pct_deviation = diag$max_abs_pct_deviation,
         residual_degrees_of_freedom = diag$degrees_of_freedom,
+        integration_range = used,
+        integration_range_source = window_source,
+        uncertainty = uncertainty,
         standard_results = as.data.frame(diag$standard_results)
       ),
       distribution = list(
@@ -1243,7 +1344,8 @@ analyze <- function(input) {
       ),
       notes = c(
         "Relative SEC calibration depends on the standards and their polymer/solvent applicability.",
-        "The supplied signal is assumed proportional to weight concentration and already baseline-corrected."
+        "The supplied signal is assumed proportional to weight concentration and already baseline-corrected.",
+        "Uncertainty, when reported, leaves out baseline placement, integration limits, band broadening and polymer mismatch."
       ),
       packages = package_versions(),
       installed_r_code_md5 = package_code_fingerprints(),

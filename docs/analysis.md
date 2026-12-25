@@ -46,6 +46,18 @@ applied by this tool, even where an R backend has other validation functions.
 To calibrate from a whole batch, with its blanks, QCs and dilution factors,
 [quantify the batch](chromatogram-batches.md#quantify-the-batch).
 
+## Touching peaks
+
+By default the area between two touching peaks is cut at the valley, which
+moves area from the smaller peak to its neighbour. For two Gaussian peaks with
+areas 1.0 and 0.3 at resolution 1.0, the cut gives the small peak less than 0.2.
+
+Set `overlap` to `gaussian`, or to `emg` for tailing peaks, to fit every
+detected peak together and report the area of each fitted component. Correct the
+baseline first. `diagnostics.overlap_fit_r_squared` describes the fit to the
+whole trace. A good value does not show that the number of peaks is right, and a
+peak that detection missed stays missing.
+
 ## Relative SEC
 
 `measurement_analyze_sec` requires a trace marked `SEC` with time in `min` or
@@ -57,8 +69,25 @@ The backend fits log10 molecular weight against elution location using a
 linear, quadratic or cubic calibration. Those choices require at least two,
 three or four distinct locations, respectively. Integration range boundaries
 select existing sampled points; boundary values are not interpolated. At least
-two usable positive-weight points are needed. The configured extrapolation
-policy determines treatment outside the calibration domain.
+two usable positive-weight points are needed.
+
+Leave `integration_range` null to integrate where the signal rises above
+detector noise. This needs a `measure.sec` with a noise-aware
+`step_sec_integration_window()`; an older one uses the whole trace. The result
+states the limits in `diagnostics.integration_range` and how they were chosen in
+`diagnostics.integration_range_source`: `declared`, `automatic` or
+`whole_trace`. A solvent peak above noise counts as signal, so declare limits
+that leave it out.
+
+The default `extrapolation` of `none` refuses signal outside the standards.
+`linear` and `warn` extend the calibration. A small area far beyond the largest
+standard can then multiply Mz many times over. Prefer more standards or
+narrower limits, and read the warnings, which give the extrapolated share.
+
+`diagnostics.uncertainty` holds standard uncertainties from the calibration fit
+and white detector noise when the installed `measure.sec` supplies them. It
+leaves out baseline placement, integration limits, band broadening and polymer
+mismatch.
 
 Output includes relative Mn, Mw, Mz, peak molecular weight, dispersity,
 calibration diagnostics and a distribution. These depend on the supplied
@@ -77,8 +106,8 @@ Each saved analysis records SHA-256 digests of normalized input, method and
 worker code, plus the original text digest when available. Backend metadata
 include the R version, selected package versions (`measure`, `measure.sec`,
 `recipes` and `Matrix`), and MD5 fingerprints of the installed `measure` and
-`measure.sec` R code databases. Matrix supplies the
-sparse ALS solve; fresh capability responses and analyses record its installed
+`measure.sec` code, including compiled libraries. Matrix supplied the sparse ALS
+solve before `measure` compiled its own; fresh capability responses and analyses record its installed
 version when available. An unavailable package
 is recorded as `null`; this metadata does not require a particular version or
 make Matrix an additional service admission check for older backends.
