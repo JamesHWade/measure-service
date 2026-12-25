@@ -11,6 +11,7 @@ verifies complete offline blind isolation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,45 @@ from typing import Any
 
 # Default manifest schema written by scripts/download_nmrnet_weights.py
 NMRNET_MANIFEST_SCHEMA = "measure-nmrnet-manifest/1"
+_SHA256_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_within_root(root: Path, rel: str, label: str) -> Path:
+    candidate = (root / rel).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise RuntimeError(f"NMRNet {label} path {rel!r} escapes checkpoint root {root}") from exc
+    return candidate
+
+
+def _verify_file_digest(path: Path, expected_sha256: Any, label: str) -> str:
+    if not isinstance(expected_sha256, str):
+        raise RuntimeError(
+            f"NMRNet {label} is missing a recorded SHA-256 digest in manifest.json; "
+            "refusing to load unverified weights"
+        )
+    expected = expected_sha256.strip().lower()
+    if len(expected) != 64 or any(ch not in _SHA256_HEX_CHARS for ch in expected):
+        raise RuntimeError(
+            f"NMRNet {label} has a malformed SHA-256 digest in manifest.json; "
+            "refusing to load unverified weights"
+        )
+    actual = _sha256_file(path)
+    if actual != expected:
+        raise RuntimeError(
+            f"NMRNet {label} SHA-256 digest mismatch (expected {expected[:16]}, got {actual[:16]}); "
+            "refusing to load modified or corrupted file"
+        )
+    return actual
 
 
 @dataclass(frozen=True)
@@ -125,7 +165,19 @@ def inspect_sota_5fold_checkpoints(checkpoint_dir: str | Path | None = None) -> 
         )
 
     dict_rel = manifest.get("dict_file", "mol_dict.txt")
-    if not (root / dict_rel).is_file():
+    try:
+        dict_path = _resolve_within_root(root, str(dict_rel), f"dictionary {dict_rel!r}")
+    except RuntimeError as exc:
+        return CheckpointStatus(
+            available=False,
+            reason=str(exc),
+            checkpoint_dir=str(root),
+            device=None,
+            manifest_schema=manifest.get("schema"),
+            zenodo_doi=manifest.get("zenodo_doi"),
+            ensembles={},
+        )
+    if not dict_path.is_file():
         return CheckpointStatus(
             available=False,
             reason=f"Dictionary file {dict_rel!r} missing under {root}",
@@ -135,6 +187,19 @@ def inspect_sota_5fold_checkpoints(checkpoint_dir: str | Path | None = None) -> 
             zenodo_doi=manifest.get("zenodo_doi"),
             ensembles={},
         )
+    if "dict_sha256" in manifest:
+        try:
+            _verify_file_digest(dict_path, manifest.get("dict_sha256"), f"dictionary {dict_rel!r}")
+        except RuntimeError as exc:
+            return CheckpointStatus(
+                available=False,
+                reason=str(exc),
+                checkpoint_dir=str(root),
+                device=None,
+                manifest_schema=manifest.get("schema"),
+                zenodo_doi=manifest.get("zenodo_doi"),
+                ensembles={},
+            )
 
     ensembles_raw = manifest.get("ensembles", {})
     summary: dict[str, dict[str, Any]] = {}
@@ -147,9 +212,29 @@ def inspect_sota_5fold_checkpoints(checkpoint_dir: str | Path | None = None) -> 
         fold_digests: dict[str, str] = {}
         for fold_key, fmeta in sorted(folds_map.items(), key=lambda kv: int(kv[0])):
             rel = fmeta.get("file")
-            if rel and (root / rel).is_file():
-                present_folds.append(int(fold_key))
-                fold_digests[str(fold_key)] = str(fmeta.get("sha256", ""))[:16]
+            if not rel:
+                continue
+            try:
+                pt_path = _resolve_within_root(root, str(rel), f"checkpoint {rel!r}")
+                if not pt_path.is_file():
+                    raise RuntimeError(
+                        f"NMRNet checkpoint {rel!r} listed in manifest.json is missing under {root}"
+                    )
+                verified_sha = _verify_file_digest(
+                    pt_path, fmeta.get("sha256"), f"checkpoint {rel!r}"
+                )
+            except RuntimeError as exc:
+                return CheckpointStatus(
+                    available=False,
+                    reason=str(exc),
+                    checkpoint_dir=str(root),
+                    device=_select_device(torch),
+                    manifest_schema=manifest.get("schema"),
+                    zenodo_doi=manifest.get("zenodo_doi"),
+                    ensembles={},
+                )
+            present_folds.append(int(fold_key))
+            fold_digests[str(fold_key)] = verified_sha[:16]
         if present_folds:
             summary[nuc] = {
                 "n_folds": len(present_folds),
@@ -379,11 +464,15 @@ class _LoadedEnsemble:
         self.device = device
         self.torch = torch
 
+        dict_rel = str(manifest.get("dict_file", "mol_dict.txt"))
+        dict_path = _resolve_within_root(root, dict_rel, f"dictionary {dict_rel!r}")
+        if not dict_path.is_file():
+            raise RuntimeError(f"NMRNet dictionary file {dict_rel!r} missing under {root}")
+        if "dict_sha256" in manifest:
+            _verify_file_digest(dict_path, manifest.get("dict_sha256"), f"dictionary {dict_rel!r}")
         dict_lines = [
             line.strip().split()[0]
-            for line in (root / manifest.get("dict_file", "mol_dict.txt"))
-            .read_text(encoding="utf-8")
-            .splitlines()
+            for line in dict_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
         if "[MASK]" not in dict_lines:
@@ -403,9 +492,13 @@ class _LoadedEnsemble:
             scale_val = float(ens["scale"][0])
             fold_models: list[Any] = []
             for fold_key, fmeta in sorted(ens.get("folds", {}).items(), key=lambda kv: int(kv[0])):
-                pt_path = root / fmeta["file"]
+                rel = str(fmeta["file"])
+                pt_path = _resolve_within_root(root, rel, f"checkpoint {rel!r}")
                 if not pt_path.is_file():
-                    continue
+                    raise RuntimeError(
+                        f"NMRNet checkpoint {rel!r} listed in manifest.json is missing under {root}"
+                    )
+                _verify_file_digest(pt_path, fmeta.get("sha256"), f"checkpoint {rel!r}")
                 sd = torch.load(pt_path, map_location="cpu", weights_only=True)
                 # Promote float16 storage weights to float32 for numerically exact MPS/CPU inference
                 sd_f32 = {k: (v.float() if v.is_floating_point() else v) for k, v in sd.items()}
