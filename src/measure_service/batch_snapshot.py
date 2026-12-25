@@ -32,6 +32,8 @@ from .batch_models import (
 )
 from .local_files import SOURCE_KIND as LOCAL_SOURCE_KIND
 from .local_files import SOURCE_PROFILE as LOCAL_SOURCE_PROFILE
+from .recipe_steps import SOURCE_KIND as RECIPE_SOURCE_KIND
+from .recipe_steps import SOURCE_PROFILE as RECIPE_SOURCE_PROFILE
 from .storage import canonical, sha256
 
 SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
@@ -640,10 +642,42 @@ def _local_files_mapping(
     return value
 
 
+def _recipe_mapping(
+    value: Any, trace_ids: set[str], *, require_exact: bool = True
+) -> dict[str, Any]:
+    """Validate which parent trace each processed trace came from."""
+    value = _exact(
+        value,
+        {"profile", "parent_dataset_id", "parent_input_sha256", "traces"},
+        "recipe mapping",
+    )
+    if value["profile"] != RECIPE_SOURCE_PROFILE:
+        _fail("recipe mapping has an unsupported profile")
+    _identifier(value["parent_dataset_id"], "recipe parent_dataset_id")
+    _sha(value["parent_input_sha256"], "recipe parent_input_sha256")
+    entries = value["traces"]
+    if type(entries) is not list or not 1 <= len(entries) <= MAX_BATCH_ITEMS:
+        _fail("recipe mapping has an invalid traces list")
+    seen: set[str] = set()
+    for entry in entries:
+        entry = _exact(entry, {"trace_id", "parent_trace_sha256"}, "recipe entry")
+        trace_id = _identifier(entry["trace_id"], "recipe trace_id")
+        _sha(entry["parent_trace_sha256"], "recipe parent_trace_sha256")
+        if trace_id in seen:
+            _fail("recipe mapping contains duplicate traces")
+        seen.add(trace_id)
+    if not (seen == trace_ids if require_exact else trace_ids <= seen):
+        _fail("recipe mapping does not cover the dataset traces")
+    return value
+
+
 def _source_mapping(
     kind: str, value: Any, trace_ids: set[str], *, require_exact: bool = True
 ) -> dict[str, Any]:
-    validate = _local_files_mapping if kind == LOCAL_SOURCE_KIND else _mapping
+    validate = {
+        LOCAL_SOURCE_KIND: _local_files_mapping,
+        RECIPE_SOURCE_KIND: _recipe_mapping,
+    }.get(kind, _mapping)
     return validate(value, trace_ids, require_exact=require_exact)
 
 
@@ -681,9 +715,20 @@ def _validate_source_replay(source: dict[str, Any], payload: dict[str, Any]) -> 
     this check uses the same importer semantics without opening a store or
     invoking R.  It is only possible for self-contained snapshots, where the
     complete normalized dataset is available for comparison. A local file
-    import retains file digests and not file contents, so only the agreement of
-    its manifest with the mapping can be checked.
+    import retains file digests and not file contents, and a recipe retains its
+    steps and the digest of its parent, so for these only the agreement of the
+    manifest with the mapping can be checked.
     """
+    if source["kind"] == RECIPE_SOURCE_KIND:
+        try:
+            manifest = json.loads(source["content"])
+        except json.JSONDecodeError as exc:
+            raise ValueError("recipe manifest is not valid JSON") from exc
+        if type(manifest) is not dict or any(
+            manifest.get(name) != value for name, value in source["mapping"].items()
+        ):
+            _fail("recipe manifest does not match its mapping")
+        return
     if source["kind"] == LOCAL_SOURCE_KIND:
         try:
             manifest = json.loads(source["content"])
@@ -877,7 +922,7 @@ def _validate_batch(batch: Any) -> tuple[str, dict[str, Any], dict[int, dict[str
         if source is not None:
             source = _exact(source, _SOURCE_MANIFEST_FIELDS, "manifest source")
             _text(source["kind"], "manifest source kind", maximum=100)
-            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND}:
+            if source["kind"] not in {"delimited_text", LOCAL_SOURCE_KIND, RECIPE_SOURCE_KIND}:
                 _fail("manifest source kind is unsupported")
             if _sha(source["source_sha256"], "manifest source_sha256") != _sha_or_none:
                 _fail("manifest source digest is inconsistent")

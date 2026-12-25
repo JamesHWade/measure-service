@@ -44,6 +44,7 @@ from . import (
     ms_trace_evidence,
     nmr_sessions,
     observations,
+    recipe_steps,
     result_tables,
     retention,
     tool_catalog,
@@ -1505,6 +1506,19 @@ async def measurement_register_local_files(
         local_files.read_dataset, request, run_worker
     )
     return register_dataset(owner, dataset, source) | {"traces": receipts}
+
+
+@mcp.tool(annotations=WRITE, structured_output=True)
+async def measurement_process_dataset(
+    dataset_id: str, recipe: recipe_steps.Recipe, ctx: Context
+) -> dict[str, Any]:
+    """Apply baseline, smoothing, derivative, normalization or grid steps to stored traces and save the result as a new dataset for any analysis tool. The original stays unchanged; the new source record keeps the steps, the parent digest and equivalent R code."""
+    owner = identity(ctx)
+    parent, digest = dataset_for(owner, dataset_id)
+    dataset, source, summary = await asyncio.to_thread(
+        recipe_steps.apply, dataset_id, parent, digest, recipe, run_worker
+    )
+    return register_dataset(owner, dataset, source) | summary
 
 
 @mcp.tool(annotations=READ, structured_output=True)
