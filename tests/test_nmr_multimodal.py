@@ -949,3 +949,48 @@ def test_vibrational_scorer_requires_explicit_absence_for_omitted_bands():
     )
     assert res_complete["score_delta"] <= -18.0
     assert res_complete["consistent"] is False
+
+
+@pytest.mark.nmr_backend
+def test_selenium_isotope_ratio_and_skipped_charge_coeluting_impurity_warning():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr.multimodal import expected_isotope_ratios, score_hrms_constraints
+
+    # 1. Natural selenium contributes ~0.1760 M+2/M (82Se / 80Se) so C2H6Se with
+    #    exact mass match and observed_m_plus_2_ratio=0.176 scores consistent=True (+5 pts).
+    ratios = expected_isotope_ratios({"C": 2, "H": 6, "Se": 1})
+    assert ratios["m_plus_2_ratio"] == pytest.approx(0.1760, abs=0.002)
+    hrms_se = score_hrms_constraints(
+        {"C": 2, "H": 6, "Se": 1},
+        {
+            "status": "acquired",
+            "observed_mz": 110.97074,
+            "adduct": "[M+H]+",
+            "mass_tolerance_ppm": 10.0,
+            "observed_m_plus_2_ratio": 0.176,
+        },
+    )
+    assert hrms_se["consistent"] is True
+    assert hrms_se["score_delta"] > 0.0
+
+    # 2. Co-eluting MS impurity >= 15% base peak MUST remain preserved and force
+    #    abstain=True even when the leading candidate has an incompatible charge/adduct.
+    res_charged_imp = verify_multimodal_candidate_pool(
+        formula="[CH6N]+",
+        solvent_name="D2O",
+        experimental_1h_peaks=[{"shift_ppm": 2.60, "multiplicity": "s", "integral_h": 3.0}],
+        experimental_13c_peaks=[26.0],
+        ms_evidence={
+            "status": "acquired",
+            "observed_mz": 32.04948,
+            "adduct": "[M+H]+",
+            "coeluting_ions": [{"mz": 95.0, "rel_intensity": 0.32, "label": "coeluting"}],
+        },
+        candidates=[{"label": "methylammonium", "structure": "C[NH3+]"}],
+    )
+    ms_row = res_charged_imp["leaderboard"][0]["evidence_ms"]
+    assert ms_row["status"] == "incompatible_charge_adduct"
+    assert ms_row["coeluting_impurity_warning"] is True
+    assert res_charged_imp["abstain"] is True
+    assert any("co-eluting impurity" in msg for msg in res_charged_imp["abstention_reasons"])

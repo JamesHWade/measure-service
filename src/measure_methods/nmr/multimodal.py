@@ -143,17 +143,28 @@ def expected_isotope_ratios(counts: dict[str, int]) -> dict[str, float]:
     n_h = counts.get("H", 0)
     n_n = counts.get("N", 0)
     n_o = counts.get("O", 0)
+    n_si = counts.get("Si", 0)
     n_s = counts.get("S", 0)
     n_cl = counts.get("Cl", 0)
+    n_se = counts.get("Se", 0)
     n_br = counts.get("Br", 0)
-    # Natural abundance ratios relative to monoisotopic peak M
-    m1 = 0.010816 * n_c + 0.000115 * n_h + 0.00369 * n_n + 0.00038 * n_o + 0.0079 * n_s
+    # Natural abundance ratios relative to most abundant / monoisotopic peak M (NIST)
+    m1 = (
+        0.010816 * n_c
+        + 0.000115 * n_h
+        + 0.00369 * n_n
+        + 0.00038 * n_o
+        + 0.05080 * n_si
+        + 0.0079 * n_s
+    )
     m2 = (
         0.0000585 * n_c * max(0, n_c - 1)
         + 0.00205 * n_o
-        + 0.0443 * n_s
-        + 0.3198 * n_cl
-        + 0.9728 * n_br
+        + 0.03353 * n_si
+        + 0.04474 * n_s
+        + 0.31996 * n_cl
+        + 0.17597 * n_se
+        + 0.97278 * n_br
     )
     return {"m_plus_1_ratio": round(m1, 4), "m_plus_2_ratio": round(m2, 4)}
 
@@ -192,6 +203,16 @@ def score_hrms_constraints(
             "message": f"Linked MS acquisition status is {status!r} (neutral; never penalized)",
         }
 
+    # Co-eluting impurity ion detection (acquisition-level property evaluated before
+    # candidate-specific early returns so incompatible charges or unsupported masses
+    # never suppress an explicitly reported >=15% co-eluting impurity ion).
+    coeluting_ions = [
+        ion
+        for ion in ms_evidence.get("coeluting_ions", [])
+        if float(ion.get("rel_intensity", 0.0)) >= 0.15
+    ]
+    coeluting_warning = len(coeluting_ions) > 0
+
     obs_mz = float(ms_evidence["observed_mz"])
     adduct = str(ms_evidence.get("adduct", "[M+H]+"))
     tol_ppm = float(ms_evidence.get("mass_tolerance_ppm", 10.0))
@@ -211,6 +232,8 @@ def score_hrms_constraints(
                 "applied": False,
                 "score_delta": 0.0,
                 "consistent": None,
+                "coeluting_impurity_warning": coeluting_warning,
+                "coeluting_ions": coeluting_ions,
                 "message": str(exc),
             }
     delta_mass, adduct_charge = ADDUCT_MASS_DELTA[adduct]
@@ -230,6 +253,8 @@ def score_hrms_constraints(
             "applied": False,
             "score_delta": 0.0,
             "consistent": None,
+            "coeluting_impurity_warning": coeluting_warning,
+            "coeluting_ions": coeluting_ions,
             "message": (
                 f"Candidate formal charge {formal_charge:+d} is incompatible with "
                 f"adduct {adduct!r} (expected charge {adduct_charge:+d} from a neutral molecule)"
@@ -264,14 +289,6 @@ def score_hrms_constraints(
             iso_checks["m_plus_2_diff"] = round(diff_m2, 4)
             if not m2_ok:
                 iso_penalty += 10.0
-
-    # Co-eluting impurity ion detection (unexplained secondary ions > 15% base peak)
-    coeluting_ions = [
-        ion
-        for ion in ms_evidence.get("coeluting_ions", [])
-        if float(ion.get("rel_intensity", 0.0)) >= 0.15
-    ]
-    coeluting_warning = len(coeluting_ions) > 0
 
     if mass_ok:
         score_delta = 5.0 - iso_penalty
@@ -1013,7 +1030,17 @@ def verify_multimodal_candidate_pool(
         reasons.append(
             "Unmatched extra high-SNR 1D NMR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
         )
-    if evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning"):
+    acq_ms_coeluting = bool(
+        has_ms
+        and ms_evidence is not None
+        and any(
+            float(ion.get("rel_intensity", 0.0)) >= 0.15
+            for ion in ms_evidence.get("coeluting_ions", [])
+        )
+    )
+    if acq_ms_coeluting or (
+        evaluated and evaluated[0]["evidence_ms"].get("coeluting_impurity_warning")
+    ):
         abstain = True
         reasons.append(
             "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
