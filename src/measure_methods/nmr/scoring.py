@@ -70,15 +70,17 @@ def align_13c_hungarian(
         }
     obs = sorted(float(v) for v in observed_13c)
     n_obs = len(obs)
-    # Build all stoichiometrically permitted slots up front so the Hungarian
-    # assignment itself optimizes which multi-carbon equivalence groups split
-    # when observations outnumber predicted equivalence groups.
-    slots: list[tuple[dict[str, Any], bool]] = []
-    for grp in predicted_13c:
-        slots.append((grp, False))
-        extra_cap = min(n_obs, max(0, int(grp.get("n_carbons", 1)) - 1))
-        for _ in range(extra_cap):
-            slots.append((grp, True))
+    # Build stoichiometrically permitted slots: never split equivalence groups when
+    # len(obs) <= len(predicted_13c); when observations outnumber predicted groups,
+    # expose all stoichiometrically allowed split slots so Hungarian optimization
+    # chooses the optimal group(s) to split rather than greedy shift order.
+    slots: list[tuple[dict[str, Any], bool]] = [(grp, False) for grp in predicted_13c]
+    if n_obs > len(predicted_13c):
+        needed = n_obs - len(predicted_13c)
+        for grp in predicted_13c:
+            extra_cap = min(needed, max(0, int(grp.get("n_carbons", 1)) - 1))
+            for _ in range(extra_cap):
+                slots.append((grp, True))
 
     n_slots = len(slots)
     if n_slots == 0:
@@ -207,13 +209,16 @@ def align_1h_hungarian(
         active_preds = list(predicted_1h)
 
     n_obs = len(obs)
-    # Expose all stoichiometrically permitted split slots to the Hungarian optimizer
-    slots: list[tuple[dict[str, Any], bool]] = []
-    for grp in active_preds:
-        slots.append((grp, False))
-        extra_cap = min(n_obs, max(0, int(grp.get("n_protons", 1)) - 1))
-        for _ in range(extra_cap):
-            slots.append((grp, True))
+    # Never split equivalence groups when len(obs) <= len(active_preds); when
+    # observations outnumber active groups, expose all stoichiometrically allowed
+    # split slots so the Hungarian optimizer chooses the optimal group(s) to split.
+    slots: list[tuple[dict[str, Any], bool]] = [(grp, False) for grp in active_preds]
+    if n_obs > len(active_preds):
+        needed = n_obs - len(active_preds)
+        for grp in active_preds:
+            extra_cap = min(needed, max(0, int(grp.get("n_protons", 1)) - 1))
+            for _ in range(extra_cap):
+                slots.append((grp, True))
 
     n_slots = len(slots)
     n_cols = max(n_slots, n_obs)
