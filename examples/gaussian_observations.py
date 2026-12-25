@@ -20,6 +20,7 @@ async def run(data_dir: str) -> dict:
         args=["-m", "measure_service"],
         env=dict(
             os.environ,
+            MEASURE_MCP_TOOL_GROUPS="all",
             MEASURE_MCP_DATA_DIR=data_dir,
             MEASURE_MCP_IDENTITY="local",
             MEASURE_MCP_R="/not-required/R",

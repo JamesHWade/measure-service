@@ -19,7 +19,6 @@ from mcp.types import TextContent
 
 from . import dad_cli, local_files, ms_trace_cli, pilot_numerics, tool_catalog
 
-DEFAULT_GROUPS = ("discovery", "traces", "evidence")
 CHECK_TIMEOUT_SECONDS = 120
 CHECK_PROFILE = "measure-service-client-check/1"
 CLIENT_SETTINGS_KEY = "measure-service"
@@ -59,13 +58,6 @@ def _runtime_paths(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
         "r": r_path,
         "r_library": r_library,
     }
-
-
-def _groups(include_sec: bool) -> tuple[str, ...]:
-    selected = set(DEFAULT_GROUPS)
-    if include_sec:
-        selected.add("sec")
-    return tuple(group for group in tool_catalog.TOOL_GROUPS if group in selected)
 
 
 def _environment(
@@ -534,7 +526,11 @@ def _add_connection_options(parser: argparse.ArgumentParser, *, config: bool) ->
         required=True,
         help="absolute service data directory (configuration output does not create it)",
     )
-    parser.add_argument("--include-sec", action="store_true", help="include the SEC tool group")
+    parser.add_argument(
+        "--include-sec",
+        action="store_true",
+        help="accepted for older scripts; SEC tools are always included",
+    )
     parser.add_argument(
         "--schema-profile",
         choices=(tool_catalog.CANONICAL_SCHEMA_PROFILE, tool_catalog.FUNCTION_HOST_SCHEMA_PROFILE),
@@ -558,7 +554,7 @@ def _add_connection_options(parser: argparse.ArgumentParser, *, config: bool) ->
         parser.add_argument(
             "--numerical",
             action="store_true",
-            help="also run the installed synthetic numerical qualification (requires --include-sec)",
+            help="also run the installed synthetic numerical qualification",
         )
 
 
@@ -579,7 +575,11 @@ def _parser() -> argparse.ArgumentParser:
         "check", help="check installed stdio startup, tool selection and restart persistence"
     )
     check.add_argument("--python", help="absolute Python executable; defaults to this interpreter")
-    check.add_argument("--include-sec", action="store_true", help="include the SEC tool group")
+    check.add_argument(
+        "--include-sec",
+        action="store_true",
+        help="accepted for older scripts; SEC tools are always included",
+    )
     check.add_argument(
         "--schema-profile",
         choices=(tool_catalog.CANONICAL_SCHEMA_PROFILE, tool_catalog.FUNCTION_HOST_SCHEMA_PROFILE),
@@ -591,7 +591,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--numerical",
         action="store_true",
-        help="also run the installed synthetic numerical qualification (requires --include-sec)",
+        help="also run the installed synthetic numerical qualification",
     )
     check.add_argument(
         "--timeout",
@@ -611,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
         return dad_cli.run(args, parser)
     if args.command == "config":
         paths = _runtime_paths(args, parser)
-        groups = _groups(args.include_sec)
+        groups = tool_catalog.TOOL_SETS["core"]
         try:
             import_dirs = tuple(_absolute_path(item, "--import-dir") for item in args.import_dir)
         except ValueError as exc:
@@ -638,8 +638,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     if (r is None) != (r_library is None):
         parser.error("--r and --r-library must be provided together")
-    if args.numerical and "sec" not in _groups(args.include_sec):
-        parser.error("--numerical requires --include-sec")
     if args.numerical and (r is None or r_library is None):
         parser.error("--numerical requires both --r and --r-library absolute paths")
     if (r is not None or r_library is not None) and not args.numerical:
@@ -647,7 +645,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout < 1 or args.timeout > CHECK_TIMEOUT_SECONDS:
         parser.error(f"--timeout must be between 1 and {CHECK_TIMEOUT_SECONDS} seconds")
 
-    groups = _groups(args.include_sec)
+    groups = tool_catalog.TOOL_SETS["core"]
     report = _base_report(groups, args.schema_profile, args.numerical)
     try:
         asyncio.run(

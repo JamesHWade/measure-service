@@ -26,15 +26,15 @@ assigns each registered tool to exactly one stable group. MCP
 [The generated reference](tools.md) lists every tool and its group.
 
 Tool descriptions take up an agent's context on every request. The full
-catalog costs about 53,000 tokens. Most work on chromatograms and SEC needs
-about 14,000 of them:
+catalog costs about 54,000 tokens. Most work on chromatograms and SEC needs
+about 14,000 of them, so the server starts with the `core` set: `discovery`,
+`traces`, `sec` and `evidence`. To turn on every group:
 
 ```sh
-MEASURE_MCP_TOOL_GROUPS=core measure-service
+MEASURE_MCP_TOOL_GROUPS=all measure-service
 ```
 
-`core` selects `discovery`, `traces`, `sec` and `evidence`. `all` selects every
-group. For another selection, give a JSON array of group names:
+For another selection, give a JSON array of group names:
 
 ```sh
 MEASURE_MCP_TOOL_GROUPS='["discovery", "traces", "evidence"]' measure-service
@@ -43,7 +43,9 @@ MEASURE_MCP_TOOL_GROUPS='["discovery", "traces", "evidence"]' measure-service
 `measurement_registry_capabilities` lists the groups that are turned off, so an
 agent can say which one a request needs.
 
-If the variable is unset, all registered tools are enabled. `[]` enables none. The
+If the variable is unset, `core` is used. Versions before this change enabled
+every tool, so set `all` if a saved configuration relies on another group.
+`[]` enables none. The
 value is limited to 1,024 UTF-8 bytes and one entry per known group. Invalid
 JSON, a non-array value, duplicate names, unknown names, or an oversized value
 fails configuration validation without echoing the supplied value. Group
@@ -56,8 +58,8 @@ access, retention, or storage policy.
 The trace-only example offers 24 tools. Add `sec` or `batches` for those
 workflows; groups do not implicitly enable other groups. The installed
 two-account numerical pilot additionally needs `experiments` and `sec` along
-with `discovery`, `traces` and `evidence`. Select the full default catalog when
-qualifying workflows that span other groups.
+with `discovery`, `traces` and `evidence`. Select `all` when qualifying
+workflows that span other groups.
 
 ## Canonical JSON Schemas
 

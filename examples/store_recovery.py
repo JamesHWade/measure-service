@@ -87,6 +87,7 @@ def _private_output_root(value: str) -> tuple[Path, Path]:
 def _server_parameters(data_dir: Path) -> StdioServerParameters:
     environment = dict(os.environ)
     environment["MEASURE_MCP_DATA_DIR"] = str(data_dir)
+    environment["MEASURE_MCP_TOOL_GROUPS"] = "all"
     environment["MEASURE_MCP_IDENTITY"] = "local"
     environment["MEASURE_MCP_R"] = NOT_USED_R
     return StdioServerParameters(

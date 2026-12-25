@@ -81,7 +81,7 @@
     ],
     "original_report": "index.html",
     "renderer": "examples/result_tables.py:_html_document",
-    "renderer_source_sha256": "a60ba5de4554b63fdd1a92d87578b91fc167677f6514b6520e8a26c0c4913047",
+    "renderer_source_sha256": "fbd92cfca9f97fefa8fa43dfc7613b85468bd124e569a3e3629d50821aa4308b",
     "report": "report.html",
     "scope": "Presentation regenerated from retained receipt and normalized rows only. Original execution and report bytes remain unchanged; no service, R, database or analytical computation is run."
   },

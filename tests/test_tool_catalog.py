@@ -87,7 +87,7 @@ def test_versioned_catalog_covers_each_registered_tool_exactly_once():
 
 
 def test_tool_groups_parse_bounded_known_selection_and_fail_without_values():
-    assert parse_selection(None) == frozenset(TOOL_GROUPS)
+    assert parse_selection(None) == parse_selection("core")
     assert parse_selection("[]") == frozenset()
     assert parse_selection('["traces", "sec"]') == {"traces", "sec"}
     assert parse_selection("core") == {"discovery", "traces", "sec", "evidence"}
