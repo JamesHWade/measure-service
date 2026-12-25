@@ -738,8 +738,9 @@ def test_exchanged_only_protons_stay_excluded_and_unbound_hydrogens_fail_gate_cl
     assert verdict_ox["abstain"] is True
     assert verdict_ox["confidence_tier"] == "underdetermined"
 
-    # 2. Candidates with unbound hydrogens ([H+], CCO.[H+]) fail gates cleanly without
-    #    raising IndexError or aborting evaluation of valid siblings in the same pool.
+    # 2. Candidates with unbound hydrogens ([H+], CCO.[H+]) or unsupported elements
+    #    ([Fe], wildcard CC*) fail gates cleanly without raising IndexError/ValueError
+    #    or aborting evaluation of valid siblings in the same pool.
     verdict_pool = verify_candidate_pool(
         formula="C2H6O",
         solvent_name="CDCl3",
@@ -751,11 +752,20 @@ def test_exchanged_only_protons_stay_excluded_and_unbound_hydrogens_fail_gate_cl
         candidates=[
             {"label": "bare_proton", "structure": "[H+]"},
             {"label": "protonated_mixture", "structure": "CCO.[H+]"},
+            {"label": "iron_atom", "structure": "[Fe]"},
+            {"label": "wildcard_ethyl", "structure": "CC*"},
             {"label": "ethanol", "structure": "CCO"},
         ],
     )
     by_lbl = {r["label"]: r for r in verdict_pool["leaderboard"]}
     assert by_lbl["bare_proton"]["passed_constitutional"] is False
     assert by_lbl["protonated_mixture"]["passed_constitutional"] is False
+    assert by_lbl["iron_atom"]["passed_constitutional"] is False
+    assert by_lbl["wildcard_ethyl"]["passed_constitutional"] is False
     assert by_lbl["ethanol"]["passed_constitutional"] is True
     assert verdict_pool["leaderboard"][0]["label"] == "ethanol"
+
+    # 3. Carbon-free formulas preserve hydrogen in alphabetical Hill order
+    assert summarize_stoichiometry("[BH4]-").normalized_formula == "[BH4]-"
+    assert summarize_stoichiometry("[NH4]+").normalized_formula == "[H4N]+"
+    assert summarize_stoichiometry("H2O").normalized_formula == "H2O"

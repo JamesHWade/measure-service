@@ -143,7 +143,9 @@ def format_hill_formula(counts: dict[str, int], charge: int = 0) -> str:
         ordered.append("C")
         if "H" in counts:
             ordered.append("H")
-    ordered.extend(sorted(k for k in counts if k not in {"C", "H"}))
+        ordered.extend(sorted(k for k in counts if k not in {"C", "H"}))
+    else:
+        ordered.extend(sorted(counts))
     for el in ordered:
         n = counts[el]
         if n <= 0:
