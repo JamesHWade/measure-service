@@ -476,6 +476,36 @@ def compute_open_world_confidence(
     }
 
 
+def _merge_neural_metadata(
+    acc: dict[str, Any] | None, meta: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if not meta:
+        return acc
+    if acc is None:
+        return {
+            "device": meta.get("device"),
+            "zenodo_doi": meta.get("zenodo_doi"),
+            "manifest_sha256": meta.get("manifest_sha256"),
+            "dict_sha256": meta.get("dict_sha256"),
+            "n_folds_1h": meta.get("n_folds_1h", 0),
+            "n_folds_13c": meta.get("n_folds_13c", 0),
+            "folds_1h": list(meta.get("folds_1h") or []),
+            "folds_13c": list(meta.get("folds_13c") or []),
+            "checkpoint_sha256": {
+                k: dict(v) for k, v in (meta.get("checkpoint_sha256") or {}).items()
+            },
+        }
+    if int(meta.get("n_folds_1h") or 0) > int(acc.get("n_folds_1h") or 0):
+        acc["n_folds_1h"] = meta["n_folds_1h"]
+        acc["folds_1h"] = list(meta.get("folds_1h") or [])
+    if int(meta.get("n_folds_13c") or 0) > int(acc.get("n_folds_13c") or 0):
+        acc["n_folds_13c"] = meta["n_folds_13c"]
+        acc["folds_13c"] = list(meta.get("folds_13c") or [])
+    for nuc, digests in (meta.get("checkpoint_sha256") or {}).items():
+        acc.setdefault("checkpoint_sha256", {}).setdefault(nuc, {}).update(digests)
+    return acc
+
+
 def _morgan_tanimoto(mol_a: Any, mol_b: Any) -> float:
     from rdkit import DataStructs
     from rdkit.Chem import rdFingerprintGenerator
@@ -616,6 +646,7 @@ def compare_isomers_mcs_parity(
 
     # Guardrail #1: apply_calibration=False strictly enforced for inverse divergence auditing
     results = {}
+    neural_provenance: dict[str, Any] | None = None
     for label, smi, diag_atoms in (
         ("candidate_a", structure_a, diag_a),
         ("candidate_b", structure_b, diag_b),
@@ -634,6 +665,7 @@ def compare_isomers_mcs_parity(
             apply_calibration=False,
             include_2d=False,
         )
+        neural_provenance = _merge_neural_metadata(neural_provenance, sim.get("neural_metadata"))
         a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
         a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
         score = _candidate_score(gates, a1h, a13c, confidence_cap=stoich.confidence_cap)
@@ -723,6 +755,7 @@ def compare_isomers_mcs_parity(
     return {
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "solvent": solvent.as_dict()
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
@@ -814,8 +847,13 @@ def predict_2d_discriminators(
             ),
         }
 
+    neural_provenance = _merge_neural_metadata(
+        sim_a.get("neural_metadata"), sim_b.get("neural_metadata")
+    )
+
     return {
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "solvent": solvent.canonical_name if solvent else solvent_name,
         "tolerances": {"1h_ppm": tol_1h_ppm, "13c_ppm": tol_13c_ppm},
         "warnings": list(solvent_warnings),
@@ -847,6 +885,7 @@ def verify_candidate_pool(
     )
 
     evaluated: list[dict[str, Any]] = []
+    neural_provenance: dict[str, Any] | None = None
     # Deduplicate by canonical stereochemical identity before computing open-world
     # confidence so repeated identical candidates cannot dilute posterior probabilities.
     dedup_by_key: dict[str, dict[str, Any]] = {}
@@ -883,6 +922,9 @@ def verify_candidate_pool(
                 apply_calibration=False,
                 include_2d=False,
                 input_format=fmt,
+            )
+            neural_provenance = _merge_neural_metadata(
+                neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
             a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
@@ -1043,6 +1085,7 @@ def verify_candidate_pool(
         "blind_isolation": True,
         "apply_calibration": False,
         "engine": engine,
+        "neural_model_provenance": neural_provenance,
         "stoichiometry": stoich.as_dict(),
         "solvent": solvent.as_dict()
         if solvent
