@@ -303,10 +303,12 @@ def align_1h_hungarian(
                 }
             )
 
-    # Reconcile proton integrals at the predicted-group level so a 2H group expanded
-    # across two 1H observations sums to 2H (0.0 error) while incompatible per-peak
-    # integral redistributions (e.g., 1H/4H vs 3H/2H) are penalized cleanly.
-    grouped_obs_ints: dict[str, tuple[int, list[float]]] = {}
+    # Reconcile proton integrals at the predicted-group level so:
+    # (1) a 2H group expanded across two 1H observations sums to 2H (0.0 error),
+    # (2) a single observed multiplet covering overlapping predicted groups within 0.35 ppm
+    #     absorbs their summed proton count when the observed integral reflects overlap, and
+    # (3) incompatible per-peak redistributions (e.g., 1H/4H vs 3H/2H) remain penalized.
+    grouped_obs_ints: dict[str, dict[str, Any]] = {}
     for m in matches:
         if m["unmatched"]:
             continue
@@ -314,11 +316,38 @@ def align_1h_hungarian(
         if obs_h is not None and float(obs_h) > 0.0:
             gid = str(m["group_id"])
             if gid not in grouped_obs_ints:
-                grouped_obs_ints[gid] = (int(m["pred_n_protons"]), [])
-            grouped_obs_ints[gid][1].append(float(obs_h))
-    for pred_h, obs_list in grouped_obs_ints.values():
-        obs_total = sum(obs_list)
-        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, float(pred_h))))
+                grouped_obs_ints[gid] = {
+                    "pred_h": float(m["pred_n_protons"]),
+                    "obs_list": [],
+                    "obs_shifts": [],
+                }
+            grouped_obs_ints[gid]["obs_list"].append(float(obs_h))
+            grouped_obs_ints[gid]["obs_shifts"].append(float(m["obs_ppm"]))
+
+    for grp in active_preds:
+        gid = str(grp["group_id"])
+        if gid in matched_gids:
+            continue
+        p_ppm = float(grp["shift_ppm"])
+        p_h = float(grp.get("n_protons", 1))
+        best_anchor: str | None = None
+        best_dist = 0.35 + 1e-9
+        for anchor_gid, info in grouped_obs_ints.items():
+            obs_total = sum(info["obs_list"])
+            cur_pred = float(info["pred_h"])
+            if abs(obs_total - (cur_pred + p_h)) >= abs(obs_total - cur_pred) - 1e-9:
+                continue
+            d_min = min(abs(p_ppm - o_s) for o_s in info["obs_shifts"])
+            if d_min <= best_dist:
+                best_dist = d_min
+                best_anchor = anchor_gid
+        if best_anchor is not None:
+            grouped_obs_ints[best_anchor]["pred_h"] += p_h
+
+    for info in grouped_obs_ints.values():
+        obs_total = sum(info["obs_list"])
+        pred_h = float(info["pred_h"])
+        int_rel_errs.append(min(1.0, abs(obs_total - pred_h) / max(obs_total, pred_h)))
 
     # Check coverage of non-labile predicted 1H resonances (labile OH/NH/COOH may broaden
     # or exchange in solution; legitimate accidental overlap within 0.35 ppm is permitted).
