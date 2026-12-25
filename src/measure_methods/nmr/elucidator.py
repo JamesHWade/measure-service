@@ -1067,16 +1067,18 @@ def elucidate_closed_loop(
             }
         )
         if new_score <= best_score + 0.05:
-            converged = True
-            # Still allow one more expansion if another unexpanded beam item exists
+            # Only declare convergence when no unexpanded beam candidate remains;
+            # if a later round improves, converged stays False unless it exhausts.
             if all(
                 str(row.get("level2_smiles")) in expanded_seeds
                 for row in verdict["leaderboard"][: max(1, int(beam_width))]
                 if row.get("passed_constitutional")
             ):
+                converged = True
                 break
         else:
             best_score = new_score
+            converged = False
 
     final_top1 = verdict["leaderboard"][0] if verdict["leaderboard"] else None
     if final_top1 and final_top1.get("level2_smiles"):

@@ -370,3 +370,111 @@ def test_charged_seed_refinement_normalizes_formulas_consistently():
     )
     assert res_2plus["n_total_candidates"] >= 2
     assert res_2plus["final_diagnosis"] is not None
+
+
+@pytest.mark.nmr_backend
+def test_elucidate_closed_loop_clears_convergence_when_later_round_improves(monkeypatch):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr import elucidator as el_mod
+
+    # Simulate round 0 (score 50), round 1 (no gain, still score 50, leaves unexpanded
+    # beam candidate), and round 2 (improves to score 90 right at max_rounds=2).
+    # converged MUST be False because the loop terminated on max_rounds after an improvement.
+    call_idx = {"n": 0}
+
+    def _fake_verify(**kwargs):
+        call_idx["n"] += 1
+        cands = kwargs["candidates"]
+        if call_idx["n"] == 1:
+            rows = [
+                {
+                    "label": "s1",
+                    "aliases": ["s1"],
+                    "input_structure": cands[0]["structure"],
+                    "level2_smiles": "CCCCO",
+                    "inchikey_27": "IK-1",
+                    "formula": "C4H10O",
+                    "score": 50.0,
+                    "passed_constitutional": True,
+                }
+            ]
+        elif call_idx["n"] == 2:
+            rows = [
+                {
+                    "label": "s1",
+                    "aliases": ["s1"],
+                    "input_structure": "CCCCO",
+                    "level2_smiles": "CCCCO",
+                    "inchikey_27": "IK-1",
+                    "formula": "C4H10O",
+                    "score": 50.0,
+                    "passed_constitutional": True,
+                },
+                {
+                    "label": "r1_prop",
+                    "aliases": ["r1_prop"],
+                    "input_structure": "CC(C)CO",
+                    "level2_smiles": "CC(C)CO",
+                    "inchikey_27": "IK-2",
+                    "formula": "C4H10O",
+                    "score": 49.0,
+                    "passed_constitutional": True,
+                },
+            ]
+        else:
+            rows = [
+                {
+                    "label": "r2_best",
+                    "aliases": ["r2_best"],
+                    "input_structure": "CCC(C)O",
+                    "level2_smiles": "CCC(C)O",
+                    "inchikey_27": "IK-3",
+                    "formula": "C4H10O",
+                    "score": 90.0,
+                    "passed_constitutional": True,
+                }
+            ]
+        return {
+            "n_candidates": len(rows),
+            "confidence_tier": "high_confidence" if rows[0]["score"] >= 80 else "ambiguous",
+            "abstain": False,
+            "leaderboard": rows,
+        }
+
+    def _fake_propose(smi, **kwargs):
+        if smi == "CCCCO":
+            return [
+                {
+                    "structure": "CC(C)CO",
+                    "inchikey_27": "IK-2",
+                    "mutation_operator": "alkyl_branch",
+                    "parent_smiles": smi,
+                }
+            ]
+        return [
+            {
+                "structure": "CCC(C)O",
+                "inchikey_27": "IK-3",
+                "mutation_operator": "alkyl_branch",
+                "parent_smiles": smi,
+            }
+        ]
+
+    monkeypatch.setattr(el_mod, "verify_candidate_pool", _fake_verify)
+    monkeypatch.setattr(el_mod, "propose_structural_refinements", _fake_propose)
+    monkeypatch.setattr(el_mod, "diagnose_candidate_residuals", lambda *a, **kw: {"ok": True})
+
+    out = el_mod.elucidate_closed_loop(
+        seed_structures=[{"label": "s1", "structure": "CCCCO"}],
+        solvent_name="CDCl3",
+        formula="C4H10O",
+        experimental_1h_peaks=[],
+        experimental_13c_peaks=[60.0],
+        max_rounds=2,
+        beam_width=2,
+    )
+    assert out["n_rounds"] == 2
+    assert out["final_top1_smiles"] == "CCC(C)O"
+    assert out["score_gain"] == pytest.approx(40.0)
+    assert out["converged"] is False
