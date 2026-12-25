@@ -1993,19 +1993,21 @@ async def measurement_nmr_predict_2d_discriminators(
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
-def measurement_nmr_register_1d_spectrum(
+async def measurement_nmr_register_1d_spectrum(
     request: nmr_sessions.NMRRegister1DSpectrumRequest, ctx: Context
 ) -> dict[str, Any]:
     """Register an owned 1D NMR spectrum with referencing, excluded solvent intervals, SHA-256 lineage and an initial immutable peak-list revision."""
-    return nmr_sessions.register_1d_nmr_spectrum(identity(ctx), request)
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.register_1d_nmr_spectrum, owner, request)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
-def measurement_nmr_inspect_window(
+async def measurement_nmr_inspect_window(
     request: nmr_sessions.NMRInspectWindowRequest, ctx: Context
 ) -> dict[str, Any]:
     """Inspect a bounded ppm window on an owned 1D NMR spectrum with Lorentzian deconvolution, residual audit, saturation checks and excluded-interval masking."""
-    return nmr_sessions.inspect_1d_nmr_window(identity(ctx), request)
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.inspect_1d_nmr_window, owner, request)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)

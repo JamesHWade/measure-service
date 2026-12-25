@@ -785,3 +785,45 @@ def test_nonzero_and_sloped_baseline_offsets_do_not_promote_noise_into_peaks():
     # Pure constant baseline with zero signal extracts zero peaks cleanly
     flat = extract_initial_1d_peaks(xs, [2.5 for _ in xs], nucleus="13C")
     assert flat["peaks"] == []
+
+
+def test_mcp_1d_spectrum_and_window_handlers_offload_from_event_loop(tmp_path, monkeypatch):
+    import asyncio
+    import inspect
+    from types import SimpleNamespace
+
+    from measure_service import server
+
+    assert inspect.iscoroutinefunction(server.measurement_nmr_register_1d_spectrum)
+    assert inspect.iscoroutinefunction(server.measurement_nmr_inspect_window)
+
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    connect().close()
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=None))
+    ppm, ys = _synthetic_lorentzian_trace()
+    reg = asyncio.run(
+        server.measurement_nmr_register_1d_spectrum(
+            nmr_sessions.NMRRegister1DSpectrumRequest(
+                title="Async register check",
+                nucleus="1H",
+                solvent="CDCl3",
+                frequency_mhz=300.13,
+                ppm=ppm,
+                intensity=ys,
+            ),
+            ctx,
+        )
+    )
+    insp = asyncio.run(
+        server.measurement_nmr_inspect_window(
+            nmr_sessions.NMRInspectWindowRequest(
+                spectrum_id=reg["spectrum_id"],
+                ppm_lo=2.15,
+                ppm_hi=2.45,
+                deconvolve=True,
+            ),
+            ctx,
+        )
+    )
+    assert insp["observed_measurement"] is True
+    assert insp["result"]["deconvolution"]["r_squared"] > 0.99
