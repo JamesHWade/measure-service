@@ -162,6 +162,25 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
             continue
         attached_h = [nb.GetIdx() for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1]
         if len(attached_h) == 2 and ranks_stereo[attached_h[0]] == ranks_stereo[attached_h[1]]:
+            # Terminal alkene / imine (=CH2): protons are geometrically nonequivalent
+            # (cis vs trans) whenever the opposite double-bond atom carries two distinct
+            # substituents (e.g., propene, styrene) or a single substituent + lone pair (N).
+            dbl_bonds = [b for b in atom.GetBonds() if b.GetBondType() == Chem.BondType.DOUBLE]
+            if len(dbl_bonds) == 1:
+                partner = dbl_bonds[0].GetOtherAtom(atom)
+                partner_other_nbs = [
+                    nb for nb in partner.GetNeighbors() if nb.GetIdx() != atom.GetIdx()
+                ]
+                is_asym_double_bond = (
+                    len(partner_other_nbs) == 2
+                    and ranks_stereo[partner_other_nbs[0].GetIdx()]
+                    != ranks_stereo[partner_other_nbs[1].GetIdx()]
+                ) or (partner.GetAtomicNum() == 7 and len(partner_other_nbs) == 1)
+                if is_asym_double_bond:
+                    diastereotopic_split[attached_h[0]] = 0
+                    diastereotopic_split[attached_h[1]] = 1
+                    continue
+
             if has_stereogenic_elements or atom.IsInRing():
                 c_idx = atom.GetIdx()
                 h0 = attached_h[0]
