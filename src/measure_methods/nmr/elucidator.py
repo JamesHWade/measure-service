@@ -217,7 +217,7 @@ def diagnose_candidate_residuals(
     ir_conflicts = [
         chk
         for chk in res_ir.get("checks", [])
-        if chk.get("status") in {"contradiction_missing_band", "contradiction_absent_group"}
+        if chk.get("verdict") in {"contradicted_missing_band", "contradicted_unexpected_band"}
     ]
     ms_conflict = res_ms if res_ms.get("applied") and not res_ms.get("consistent", True) else None
 

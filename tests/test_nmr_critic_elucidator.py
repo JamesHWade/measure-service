@@ -137,6 +137,12 @@ def test_diagnose_and_closed_loop_critic_recovers_ethyl_acetate_from_wrong_seed(
         experimental_1h_peaks=peaks_1h,
         experimental_13c_peaks=peaks_13c,
         measured_2d_planes=hsqc_plane,
+        ir_evidence={
+            "status": "acquired",
+            "modality": "ftir",
+            "bands": [{"wavenumber_cm1": 1742.0, "intensity": "strong"}],
+            "confirmed_absent_groups": ["ester_co_single"],
+        },
         engine="physics_fallback",
     )
     assert diag["passed_constitutional"] is True
@@ -145,6 +151,11 @@ def test_diagnose_and_closed_loop_critic_recovers_ethyl_acetate_from_wrong_seed(
     assert len(diag["worst_13c_outliers"]) >= 1
     assert diag["worst_13c_outliers"][0]["dept_type"] is not None
     assert len(diag["worst_13c_outliers"][0]["atom_indices"]) >= 1
+    assert len(diag["ir_conflicts"]) >= 1
+    assert diag["ir_conflicts"][0]["verdict"] in {
+        "contradicted_missing_band",
+        "contradicted_unexpected_band",
+    }
 
     # Closed-loop critic starts ONLY from wrong isomer methyl propionate (CCC(=O)OC)
     # and recovers ethyl acetate (CCOC(=O)C) autonomously.
