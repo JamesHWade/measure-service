@@ -88,6 +88,12 @@ class ServiceMCP(FastMCP):
             "groups": [
                 group for group in tool_catalog.TOOL_GROUPS if selected is None or group in selected
             ],
+            # Lets an agent say what the operator could turn on.
+            "disabled_groups": [
+                group
+                for group in tool_catalog.TOOL_GROUPS
+                if selected is not None and group not in selected
+            ],
             "schema_profile": self._schema_profile,
             "enabled_tools": sum(
                 self.is_tool_enabled(name) for name in self._registered_tool_names

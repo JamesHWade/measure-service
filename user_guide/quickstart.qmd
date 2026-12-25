@@ -79,7 +79,7 @@ Merge the printed TOML block into `~/.codex/config.toml` or a trusted project's 
 
 ### Scoping tool groups and schema profiles
 
-`measure-service` ships **87 tools across 12 groups**. To keep agent context lean, `measure-service-client config` defaults to `discovery`, `traces`, and `evidence` (add `--include-sec` to include SEC tools), or set `MEASURE_MCP_TOOL_GROUPS` to any JSON array of group names (`discovery`, `traces`, `sec`, `dad`, `ms`, `evidence`, `batches`, `methods`, `experiments`, `observations`, `retention`, `campaigns`). Passing `--schema-profile canonical` retains full canonical JSON schemas instead of the compact `function-host/1` projection.
+`measure-service` has 13 tool groups. To keep agent context lean, `measure-service-client config` defaults to `discovery`, `traces`, and `evidence` (add `--include-sec` to include SEC tools), or set `MEASURE_MCP_TOOL_GROUPS` to `core`, `all` or any JSON array of group names (`discovery`, `traces`, `sec`, `dad`, `ms`, `evidence`, `batches`, `methods`, `experiments`, `observations`, `retention`, `campaigns`). Passing `--schema-profile canonical` retains full canonical JSON schemas instead of the compact `function-host/1` projection.
 
 ## 4. Verify your installation
 

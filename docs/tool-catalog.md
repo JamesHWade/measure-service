@@ -25,15 +25,26 @@ assigns each registered tool to exactly one stable group. MCP
 
 [The generated reference](tools.md) lists every tool and its group.
 
-Set `MEASURE_MCP_TOOL_GROUPS` to a JSON array of group names to expose only
-those groups:
+Tool descriptions take up an agent's context on every request. The full
+catalog costs about 53,000 tokens. Most work on chromatograms and SEC needs
+about 14,000 of them:
+
+```sh
+MEASURE_MCP_TOOL_GROUPS=core measure-service
+```
+
+`core` selects `discovery`, `traces`, `sec` and `evidence`. `all` selects every
+group. For another selection, give a JSON array of group names:
 
 ```sh
 MEASURE_MCP_TOOL_GROUPS='["discovery", "traces", "evidence"]' measure-service
 ```
 
+`measurement_registry_capabilities` lists the groups that are turned off, so an
+agent can say which one a request needs.
+
 If the variable is unset, all registered tools are enabled. `[]` enables none. The
-value is limited to 1,024 UTF-8 bytes and ten unique known group names. Invalid
+value is limited to 1,024 UTF-8 bytes and one entry per known group. Invalid
 JSON, a non-array value, duplicate names, unknown names, or an oversized value
 fails configuration validation without echoing the supplied value. Group
 selection is checked once at startup and enforced for both discovery and

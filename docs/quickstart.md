@@ -32,12 +32,16 @@ module works from any working directory after installation.
       "command": "/absolute/path/to/.venv/bin/python",
       "args": ["-m", "measure_service"],
       "env": {
-        "MEASURE_MCP_DATA_DIR": "/absolute/path/to/private-measure-data"
+        "MEASURE_MCP_DATA_DIR": "/absolute/path/to/private-measure-data",
+        "MEASURE_MCP_TOOL_GROUPS": "core"
       }
     }
   }
 }
 ```
+
+`core` keeps the tool list short. The [tool catalog](tool-catalog.md) lists the
+other groups, such as batches, experiments and NMR.
 
 Call `measurement_registry_capabilities`, then follow the
 [registry example](../examples/registry.py). A stdio client owns the server

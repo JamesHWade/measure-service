@@ -33,6 +33,14 @@ TOOL_GROUPS = (
     "retention",
     "campaigns",
 )
+# Named selections accepted in place of a JSON array. ``core`` covers importing,
+# processing and analyzing traces, including SEC.
+TOOL_SETS = MappingProxyType(
+    {
+        "core": ("discovery", "traces", "sec", "evidence"),
+        "all": TOOL_GROUPS,
+    }
+)
 TOOL_GROUP_META_KEY = "measure_service/tool_group"
 TOOL_GROUPS_ENV = "MEASURE_MCP_TOOL_GROUPS"
 TOOL_SCHEMA_PROFILE_ENV = "MEASURE_MCP_TOOL_SCHEMA_PROFILE"
@@ -784,7 +792,7 @@ def validate_tool_registry(tool_names: Iterable[str]) -> None:
 
 
 def parse_selection(raw: str | None) -> frozenset[str]:
-    """Parse ``MEASURE_MCP_TOOL_GROUPS`` as a bounded array of known strings.
+    """Parse ``MEASURE_MCP_TOOL_GROUPS`` as a set name or an array of group names.
 
     Unset means all currently registered groups. An explicit empty array means
     no groups. Error messages never echo configuration values.
@@ -793,27 +801,29 @@ def parse_selection(raw: str | None) -> frozenset[str]:
         return frozenset(TOOL_GROUPS)
     if not isinstance(raw, str):
         raise ValueError(
-            "MEASURE_MCP_TOOL_GROUPS must be a bounded JSON array of known group names"
+            "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"
         )
+    if raw.strip() in TOOL_SETS:
+        return frozenset(TOOL_SETS[raw.strip()])
     try:
         size = len(raw.encode("utf-8"))
     except UnicodeEncodeError:
         raise ValueError(
-            "MEASURE_MCP_TOOL_GROUPS must be a bounded JSON array of known group names"
+            "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"
         ) from None
     if size > _MAX_GROUP_SELECTION_BYTES:
         raise ValueError(
-            "MEASURE_MCP_TOOL_GROUPS must be a bounded JSON array of known group names"
+            "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"
         )
     try:
         selected = json.loads(raw)
     except (json.JSONDecodeError, RecursionError):
         raise ValueError(
-            "MEASURE_MCP_TOOL_GROUPS must be a bounded JSON array of known group names"
+            "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"
         ) from None
     if not isinstance(selected, list) or len(selected) > len(TOOL_GROUPS):
         raise ValueError(
-            "MEASURE_MCP_TOOL_GROUPS must be a bounded JSON array of known group names"
+            "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"
         )
     if any(not isinstance(group, str) for group in selected):
         raise ValueError("MEASURE_MCP_TOOL_GROUPS entries must be known group names")
@@ -1131,6 +1141,7 @@ __all__ = [
     "TOOL_CATALOG_VERSION",
     "TOOL_GROUPS",
     "TOOL_GROUPS_ENV",
+    "TOOL_SETS",
     "TOOL_GROUP_BY_NAME",
     "TOOL_GROUP_META_KEY",
     "TOOL_SCHEMA_PROFILE_ENV",
