@@ -760,3 +760,28 @@ def test_resolved_1h_multiplets_group_and_solvent_exclusions_filter_before_gates
         ev["provenance"]["linked_spectra"]["13C"]["peaks_sha256"]
         == reg_13c["initial_revision"]["peaks_sha256"]
     )
+
+
+def test_nonzero_and_sloped_baseline_offsets_do_not_promote_noise_into_peaks():
+    # Unit Lorentzian at 50.0 ppm (HWHM 0.01) sampled every 0.001 ppm over [49.5, 50.5]
+    # plus sinusoidal noise (amp 0.001): adding a constant offset (+1.0, -5.0) or linear
+    # drift must still extract exactly 1 13C peak at 50.0 ppm (not noise ripples).
+    xs = [round(49.5 + i * 0.001, 4) for i in range(1001)]
+    gam = 0.01
+    base_sig = [
+        (gam**2) / ((x - 50.0) ** 2 + gam**2) + 0.001 * math.sin(2.0 * math.pi * 8.0 * (x - 49.5))
+        for x in xs
+    ]
+    for offset_ys in (
+        base_sig,
+        [y + 1.0 for y in base_sig],
+        [y - 5.0 for y in base_sig],
+        [y + 1.0 + 0.25 * (x - 50.0) for x, y in zip(xs, base_sig)],
+    ):
+        ext = extract_initial_1d_peaks(xs, offset_ys, nucleus="13C")
+        assert len(ext["peaks"]) == 1
+        assert ext["peaks"][0]["shift_ppm"] == pytest.approx(50.0, abs=0.002)
+
+    # Pure constant baseline with zero signal extracts zero peaks cleanly
+    flat = extract_initial_1d_peaks(xs, [2.5 for _ in xs], nucleus="13C")
+    assert flat["peaks"] == []
