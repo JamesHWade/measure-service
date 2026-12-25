@@ -710,12 +710,18 @@ def predict_mol_shifts_sota_5fold(
     folds_h: list[int] = []
     folds_c: list[int] = []
     checkpoint_sha256: dict[str, dict[str, str]] = {}
+    ensemble_outputs: dict[str, tuple[list[float], list[float], int, list[list[float]]]] = {}
+
+    def _run_ensemble(ens_key: str) -> tuple[list[float], list[float], int, list[list[float]]]:
+        if ens_key not in ensemble_outputs:
+            ensemble_outputs[ens_key] = ensemble.predict_conformers(
+                atom_symbols, conformer_coords, conformer_weights, nucleus_key=ens_key
+            )
+        return ensemble_outputs[ens_key]
 
     if h_indices:
         h_key = "H" if "H" in ensemble.models else "All"
-        _h_mean, _h_std, n_folds_h, h_per_fold = ensemble.predict_conformers(
-            atom_symbols, conformer_coords, conformer_weights, nucleus_key="H"
-        )
+        _h_mean, _h_std, n_folds_h, h_per_fold = _run_ensemble(h_key)
         folds_h = list(ensemble.fold_ids.get(h_key, []))
         checkpoint_sha256[h_key] = dict(ensemble.fold_sha256.get(h_key, {}))
         fold_h_shifts = [{} for _ in range(n_folds_h)]
@@ -740,9 +746,7 @@ def predict_mol_shifts_sota_5fold(
 
     if c_indices:
         c_key = "C" if "C" in ensemble.models else "All"
-        _c_mean, _c_std, n_folds_c, c_per_fold = ensemble.predict_conformers(
-            atom_symbols, conformer_coords, conformer_weights, nucleus_key="C"
-        )
+        _c_mean, _c_std, n_folds_c, c_per_fold = _run_ensemble(c_key)
         folds_c = list(ensemble.fold_ids.get(c_key, []))
         checkpoint_sha256[c_key] = dict(ensemble.fold_sha256.get(c_key, {}))
         fold_c_shifts = [{} for _ in range(n_folds_c)]
