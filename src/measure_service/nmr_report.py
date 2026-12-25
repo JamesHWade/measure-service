@@ -298,9 +298,27 @@ def render_nmr_report_html(
         diag_atoms: set[int] | None = None
         if comparison_record is not None:
             cmp_res = comparison_record.get("result", {})
-            diag_atoms = set(
-                cmp_res.get("candidate_a", {}).get("diagnostic_heavy_atom_indices", [])
-            )
+            top_ik = top.get("inchikey_27")
+            top_smi = top.get("level2_smiles")
+            matched_cmp: dict[str, Any] | None = None
+            for cand_key in ("candidate_a", "candidate_b"):
+                c_block = cmp_res.get(cand_key) or {}
+                c_std = c_block.get("standard") or {}
+                if (top_ik and c_std.get("inchikey_27") == top_ik) or (
+                    top_smi and c_std.get("level2_smiles") == top_smi
+                ):
+                    matched_cmp = c_block
+                    break
+            if matched_cmp is not None:
+                diag_atoms = set(matched_cmp.get("diagnostic_heavy_atom_indices", []))
+                # Use the matched comparison candidate's own alignment so atom indices
+                # are guaranteed to correspond to the exact same molecular graph.
+                cmp_m13 = (matched_cmp.get("alignment_13c") or {}).get("matches")
+                cmp_m1h = (matched_cmp.get("alignment_1h") or {}).get("matches")
+                if cmp_m13:
+                    m13 = cmp_m13
+                if cmp_m1h:
+                    m1h = cmp_m1h
         plots_html = (
             '<section class="plots">'
             f"{_svg_mirror_sticks(m13, title='Rank #1 13C Mirror Spectrum (zero-offset)')}"
