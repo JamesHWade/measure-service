@@ -308,16 +308,38 @@ def diagnose_candidate_residuals(
             }
         )
 
-    # Check whether stereoisomers exist
+    # Check whether stereoisomers exist; promote diastereomer/(E)/(Z) exploration to
+    # priority 1 whenever NOESY shows through-space conflicts or when constitutional /
+    # multiplicity / HSQC / IR gates are already clean.
     stereo_info = Chem.FindPotentialStereo(mol_no_h)
     if stereo_info:
+        noesy_conflicts = [
+            p for p in unmatched_2d_peaks if str(p.get("experiment", "")).upper() == "NOESY"
+        ]
+        c_mae = a13c.get("mae_ppm")
+        h_mae = a1h.get("mae_ppm")
+        constitution_plausible = (
+            not hsqc_phase_conflicts
+            and not ir_conflicts
+            and not mult_mismatches
+            and (c_mae is None or float(c_mae) <= 6.0)
+            and (h_mae is None or float(h_mae) <= 0.8)
+        )
+        stereo_priority = 0 if noesy_conflicts else (1 if constitution_plausible else 2)
         hypotheses.append(
             {
                 "operator": "stereoisomer_enumeration",
-                "priority": 3,
+                "priority": stereo_priority,
                 "rationale": (
-                    f"Candidate contains {len(stereo_info)} potential stereogenic element(s); "
-                    "enumerate diastereomers and (E)/(Z) geometric isomers"
+                    f"Candidate contains {len(stereo_info)} potential stereogenic element(s)"
+                    + (
+                        f" with {len(noesy_conflicts)} unmatched NOESY cross-peak(s)"
+                        if noesy_conflicts
+                        else " and clean constitutional/multiplicity gates"
+                        if constitution_plausible
+                        else ""
+                    )
+                    + "; enumerate diastereomers and (E)/(Z) geometric isomers"
                 ),
             }
         )
@@ -417,12 +439,18 @@ def _propose_ring_positional_swaps(Chem: Any, mol: Any) -> list[tuple[str, Any]]
 
         # 1. Move any single substituent to any unsubstituted ring carbon
         for src_r, ext_idx in substituents:
+            orig_b = mol.GetBondBetweenAtoms(src_r, ext_idx)
+            orig_dir = orig_b.GetBondDir() if orig_b is not None else Chem.BondDir.NONE
             for dst_r in free_ring_carbons:
                 if dst_r == src_r:
                     continue
                 rw = Chem.RWMol(mol)
                 rw.RemoveBond(src_r, ext_idx)
                 rw.AddBond(dst_r, ext_idx, Chem.BondType.SINGLE)
+                if orig_dir != Chem.BondDir.NONE:
+                    new_b = rw.GetBondBetweenAtoms(dst_r, ext_idx)
+                    if new_b is not None:
+                        new_b.SetBondDir(orig_dir)
                 out.append(("ring_positional_swap", rw.GetMol()))
 
         # 2. Swap two distinct substituents between their ring attachment points
@@ -756,7 +784,10 @@ def _propose_alkyl_branching_and_slides(Chem: Any, mol: Any) -> list[tuple[str, 
             out.append(("alkyl_branching_rearrangement", rw.GetMol()))
 
     # 2. Carbonyl =O slide along acyclic sp3 carbons (e.g., 2-pentanone <-> 3-pentanone <-> pentanal)
-    ketone_q = Chem.MolFromSmarts("[CX3;!R:0]=[OX1:1]")
+    #    or between non-fusion CH2 ring carbons in the same ring (e.g., epicamphor <-> camphor).
+    ketone_q = Chem.MolFromSmarts("[CX3:0]=[OX1:1]")
+    ring_info = mol.GetRingInfo()
+    atom_rings = ring_info.AtomRings()
     for c_idx, o_idx in mol.GetSubstructMatches(ketone_q):
         c_atom = mol.GetAtomWithIdx(c_idx)
         # Only slide ketones/aldehydes (not esters/acids/amides where C is bonded to O/N)
@@ -764,15 +795,24 @@ def _propose_alkyl_branching_and_slides(Chem: Any, mol: Any) -> list[tuple[str, 
             nb.GetAtomicNum() in {7, 8, 16} and nb.GetIdx() != o_idx for nb in c_atom.GetNeighbors()
         ):
             continue
+        c_in_ring = c_atom.IsInRing()
+        same_ring_atoms: set[int] = set()
+        if c_in_ring:
+            for ring in atom_rings:
+                if c_idx in ring:
+                    same_ring_atoms.update(ring)
         for dst in mol.GetAtoms():
             d_idx = dst.GetIdx()
             if (
                 d_idx != c_idx
                 and dst.GetAtomicNum() == 6
-                and not dst.IsInRing()
                 and dst.GetHybridization() == Chem.HybridizationType.SP3
                 and dst.GetTotalNumHs() >= 2
             ):
+                if c_in_ring and d_idx not in same_ring_atoms:
+                    continue
+                if (not c_in_ring) and dst.IsInRing():
+                    continue
                 rw = Chem.RWMol(mol)
                 rw.RemoveBond(c_idx, o_idx)
                 rw.AddBond(d_idx, o_idx, Chem.BondType.DOUBLE)
@@ -800,9 +840,25 @@ def _propose_alkyl_branching_and_slides(Chem: Any, mol: Any) -> list[tuple[str, 
     return out
 
 
-def _propose_stereoisomers(Chem: Any, mol: Any, max_iso: int = 8) -> list[tuple[str, Any]]:
-    """Enumerate distinct (R)/(S) and (E)/(Z) stereoisomers cleanly."""
-    out: list[tuple[str, Any]] = []
+def _mirror_enantiomer_smiles(Chem: Any, mol: Any) -> str | None:
+    """Return canonical isomeric SMILES of the exact mirror-image enantiomer (preserving E/Z)."""
+    try:
+        inv = Chem.Mol(mol)
+        for atom in inv.GetAtoms():
+            tag = atom.GetChiralTag()
+            if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+                atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+            elif tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+                atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        Chem.AssignStereochemistry(inv, cleanIt=True, force=True)
+        return str(Chem.MolToSmiles(inv, canonical=True, isomericSmiles=True))
+    except Exception:
+        return None
+
+
+def _propose_stereoisomers(Chem: Any, mol: Any, max_iso: int = 16) -> list[tuple[str, Any, int]]:
+    """Enumerate distinct (R)/(S) diastereomers and (E)/(Z) isomers, prioritizing non-enantiomers."""
+    raw: list[Any] = []
     try:
         from rdkit.Chem import rdEnumerateStereoisomers as _stereo
 
@@ -813,12 +869,11 @@ def _propose_stereoisomers(Chem: Any, mol: Any, max_iso: int = 8) -> list[tuple[
             maxIsomers=max_iso,
         )
         enumerator = _stereo.StereoisomerEnumerator(mol, opts)
-        while len(out) < max_iso:
+        while len(raw) < max_iso:
             iso = enumerator.next()
             if iso is None:
                 break
-            out.append(("stereoisomer_enumeration", iso))
-        return out
+            raw.append(iso)
     except Exception:
         try:
             from rdkit.Chem.EnumerateStereoisomers import (
@@ -832,11 +887,45 @@ def _propose_stereoisomers(Chem: Any, mol: Any, max_iso: int = 8) -> list[tuple[
                 unique=True,
                 maxIsomers=max_iso,
             )
-            for iso in EnumerateStereoisomers(mol, options=opts):
-                out.append(("stereoisomer_enumeration", iso))
+            raw = list(EnumerateStereoisomers(mol, options=opts))
         except Exception:
             return []
-        return out
+
+    # Separate diastereomers / (E)/(Z) geometric isomers (distinct in achiral 3D NMR)
+    # from pure mirror-image enantiomers (identical in achiral NMR) so diastereomers
+    # always get explored first under tight proposal budgets.
+    seed_smi = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
+    seed_mirror = _mirror_enantiomer_smiles(Chem, mol)
+    seen_diastereomer_classes: set[str] = {seed_smi}
+    if seed_mirror:
+        seen_diastereomer_classes.add(seed_mirror)
+
+    diastereomers: list[tuple[str, Any, int]] = []
+    enantiomers: list[tuple[str, Any, int]] = []
+    for iso in raw:
+        smi = Chem.MolToSmiles(iso, canonical=True, isomericSmiles=True)
+        if smi == seed_smi:
+            continue
+        if smi in seen_diastereomer_classes:
+            enantiomers.append(("stereoisomer_enumeration", iso, 1))
+            continue
+        diastereomers.append(("stereoisomer_enumeration", iso, 0))
+        seen_diastereomer_classes.add(smi)
+        mir = _mirror_enantiomer_smiles(Chem, iso)
+        if mir:
+            seen_diastereomer_classes.add(mir)
+    return (diastereomers + enantiomers)[:max_iso]
+
+
+def _has_unspecified_stereo(Chem: Any, mol: Any) -> bool:
+    """Return True if the molecule has any unspecified tetrahedral center or E/Z double bond."""
+    try:
+        for si in Chem.FindPotentialStereo(mol):
+            if si.specified == Chem.StereoSpecified.Unspecified:
+                return True
+        return False
+    except Exception:
+        return False
 
 
 def propose_structural_refinements(
@@ -858,6 +947,11 @@ def propose_structural_refinements(
         return []
     seed_smi, seed_ik, seed_formula = seed_key
     target_formula = _normalize_target_formula(formula) if formula is not None else seed_formula
+    seed_stereo_elements = list(Chem.FindPotentialStereo(seed_mol))
+    seed_stereo_complete = bool(seed_stereo_elements) and not _has_unspecified_stereo(
+        Chem, seed_mol
+    )
+    seed_ik14 = seed_ik.split("-")[0]
 
     # Order mutation families according to critic diagnosis hypotheses when provided
     preferred_ops: list[str] = []
@@ -867,17 +961,20 @@ def propose_structural_refinements(
             if op and op not in preferred_ops:
                 preferred_ops.append(op)
 
-    raw_candidates: list[tuple[str, Any]] = []
-    raw_candidates.extend(_propose_ring_positional_swaps(Chem, seed_mol))
-    raw_candidates.extend(_propose_ring_heteroatom_rearrangements(Chem, seed_mol))
-    raw_candidates.extend(_propose_ester_and_amide_flips(Chem, seed_mol))
-    raw_candidates.extend(_propose_alkyl_branching_and_slides(Chem, seed_mol))
+    raw_candidates: list[tuple[str, Any, int]] = []
+    for op_name, cand_mol in (
+        _propose_ring_positional_swaps(Chem, seed_mol)
+        + _propose_ring_heteroatom_rearrangements(Chem, seed_mol)
+        + _propose_ester_and_amide_flips(Chem, seed_mol)
+        + _propose_alkyl_branching_and_slides(Chem, seed_mol)
+    ):
+        raw_candidates.append((op_name, cand_mol, 0))
     if include_stereoisomers:
         raw_candidates.extend(_propose_stereoisomers(Chem, seed_mol))
 
     seen_keys: set[str] = {f"{seed_ik}:{seed_smi}"}
-    proposals: list[dict[str, Any]] = []
-    for op_name, cand_mol in raw_candidates:
+    scored_proposals: list[tuple[tuple[int, int, str, str, str], dict[str, Any]]] = []
+    for op_name, cand_mol, sub_rank in raw_candidates:
         # Must remain single-component connected molecule matching exact formula
         if len(Chem.GetMolFrags(cand_mol)) != 1:
             continue
@@ -887,6 +984,17 @@ def propose_structural_refinements(
         c_smi, c_ik, c_formula = ck
         if c_formula != target_formula:
             continue
+        # Never pollute stereochemically complete refinement runs with flat stereo-erased
+        # copies of the same scaffold or with unspecified E/Z double bonds dropped by ring moves.
+        if seed_stereo_complete and op_name != "stereoisomer_enumeration":
+            c_mol_check = Chem.MolFromSmiles(c_smi)
+            if c_mol_check is not None and _has_unspecified_stereo(Chem, c_mol_check):
+                if c_ik.split("-")[0] == seed_ik14 or any(
+                    si.type == Chem.StereoType.Bond_Double
+                    and si.specified == Chem.StereoSpecified.Unspecified
+                    for si in Chem.FindPotentialStereo(c_mol_check)
+                ):
+                    continue
         dedup = f"{c_ik}:{c_smi}"
         if dedup in seen_keys:
             continue
@@ -896,27 +1004,19 @@ def propose_structural_refinements(
             continue
         seen_keys.add(dedup)
         prio = preferred_ops.index(op_name) if op_name in preferred_ops else len(preferred_ops) + 1
-        proposals.append(
-            {
-                "structure": c_smi,
-                "inchikey_27": c_ik,
-                "inchikey_14": c_ik.split("-")[0],
-                "formula": c_formula,
-                "mutation_operator": op_name,
-                "parent_smiles": seed_smi,
-                "diagnosis_priority": prio,
-            }
-        )
+        prop = {
+            "structure": c_smi,
+            "inchikey_27": c_ik,
+            "inchikey_14": c_ik.split("-")[0],
+            "formula": c_formula,
+            "mutation_operator": op_name,
+            "parent_smiles": seed_smi,
+            "diagnosis_priority": prio,
+        }
+        scored_proposals.append(((prio, sub_rank, op_name, c_ik, c_smi), prop))
 
-    proposals.sort(
-        key=lambda p: (
-            p["diagnosis_priority"],
-            p["mutation_operator"],
-            p["inchikey_27"],
-            p["structure"],
-        )
-    )
-    return proposals[:max_proposals]
+    scored_proposals.sort(key=lambda item: item[0])
+    return [prop for _, prop in scored_proposals[:max_proposals]]
 
 
 def elucidate_closed_loop(

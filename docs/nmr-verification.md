@@ -17,11 +17,12 @@ adapter (`optimizer_backend.py`) and the bundled `measure_methods` package:
   SQLite, HTTP, and R. Owns stoichiometry and exact boron-aware IHD, the
   17-solvent parameter table and five-regime H/D exchange policy, 25
   deterministic RDKit gates (19 constitutional and 6 stereochemical), guarded
-  explicit-H topicity perception, boltzmann-weighted 3D conformers with
-  90-degree aromatic rotor resets, forward 1D shift simulation,
-  coordinate-locked 2D correlation synthesis (`COSY`, edited `HSQC`, `HMBC`,
-  `NOESY`), stoichiometry-bounded Hungarian peak alignment, `rdFMCS` localized
-  divergence parity, and open-world Student-t confidence tiers.
+  explicit-H and Mislow-Raban carbon/proton diastereotopic topicity perception,
+  Boltzmann-weighted 3D conformers with 90-degree aromatic rotor resets, forward
+  1D shift simulation, coordinate-locked 2D correlation synthesis (`COSY`,
+  edited `HSQC`, `HMBC`, and Boltzmann `<r^-6>^(-1/6)` `NOESY`), stoichiometry-bounded
+  Hungarian peak alignment, `rdFMCS` localized divergence parity, and open-world
+  Student-t confidence tiers.
 - **`measure-service`**: installs cleanly with only `mcp` and `httpx`. Calls
   `python -m measure_service.nmr_worker` in an isolated subprocess
   (`MEASURE_NMR_PYTHON`, or the active interpreter when optional dependencies
@@ -122,6 +123,19 @@ modalities:
    sharing a `material_label` across two distinct specimens never auto-pairs
    them, cross-owner links are rejected, and missing or failed acquisitions
    remain neutral.
+4. `measurement_nmr_import_evidence_bundle`: atomically ingests a digest-pinned
+   `measure-nmr-evidence/1` JSON handoff bundle emitted by R
+   `measure::measure_export_nmr_evidence()`, validating strict `specimen_id`
+   consistency across every nested 1D spectrum and 2D plane before writing all
+   records inside a single SQLite transaction while preserving upstream
+   `source_bundle_sha256` and `source_sha256` digests.
+5. `measurement_nmr_export_report`: renders a self-contained zero-dependency
+   offline HTML verification audit report (mirror spectra, diagonal parity
+   plots, measured 1D window Lorentzian SVGs, 2D verification maps, neural
+   checkpoint SHA-256 provenance, and linked evidence digests) directly from an
+   owned 1D (`nmr_eval_*`) or multimodal (`nmr_mm_*`) evaluation, enforcing
+   owner isolation and spectrum/specimen linkage on any attached comparison or
+   window inspections.
 
 ## Atom-localized residual critique and closed-loop structural refinement
 
@@ -160,7 +174,7 @@ python examples/nmr_1d_closed_loop.py
 python examples/nmr_multimodal_elucidation.py
 python examples/nmr_raw_fid_to_structure.py
 python scripts/evaluate_nmr_multimodal.py
-python scripts/evaluate_nmr_20compound_benchmark.py
+python scripts/evaluate_nmr_20compound_benchmark.py --suite 30
 ```
 
 `examples/nmr_verification.py` exercises candidate validation, verification,
@@ -184,11 +198,13 @@ from a wrong regioisomer seed.
 `scripts/evaluate_nmr_multimodal.py` runs the frozen blind comparison of
 1D-only versus 1D plus measured 2D versus specimen-linked NMR plus MS/IR with
 paired Wilson 95% confidence intervals and negative controls.
-`scripts/evaluate_nmr_20compound_benchmark.py` runs a 20-compound frozen blind
-benchmark plus 3 hard negative controls comparing `physics_fallback` against
-`sota_5fold` across forward shift MAE, 1D-only ranking, multimodal
-1D+2D+MS+IR elucidation, and de novo closed-loop critic recovery from wrong
-isomer seeds.
+`scripts/evaluate_nmr_20compound_benchmark.py` runs the 20-compound
+constitutional suite (`--suite 20`), the 10-compound 3D stereochemical /
+diastereomer / terpene suite (`--suite stereo`), or the combined 30-compound
+unique blind benchmark (`--suite 30`) plus 3 hard negative controls comparing
+`physics_fallback` against `sota_5fold` across forward shift MAE, 1D-only
+ranking, multimodal 1D+2D+MS+IR elucidation, and de novo closed-loop critic
+recovery from wrong isomer seeds.
 
 ## Scope limits
 

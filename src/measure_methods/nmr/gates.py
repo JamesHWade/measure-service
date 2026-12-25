@@ -149,18 +149,43 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
     )
 
     h_groups: dict[str, list[int]] = {}
-    c_groups: dict[int, list[int]] = {}
     labile_h: list[int] = []
     unbound_h: list[int] = []
 
-    # Pre-probe geminal H pairs on carbons using Mislow-Raban prochiral CIP probing:
-    # Deuterate one geminal H and compare the two configurations (CW vs CCW) at the
-    # carbon. If they differ and are NOT mirror enantiomers (invariant under global
-    # chiral inversion), the geminal protons are strictly diastereotopic.
+    # Pre-probe geminal H pairs and geminal carbon pairs (e.g., isopropyl -CH(CH3)2 in
+    # menthol/valine, gem-dimethyl -C(CH3)2- in camphor/borneol) using Mislow-Raban
+    # prochiral isotopic probing: label one member of the symmetric pair and compare
+    # CW vs CCW at the prochiral center. If they differ and are NOT mirror enantiomers
+    # (invariant under global chiral inversion), the pair is strictly diastereotopic.
     diastereotopic_split: dict[int, int] = {}
+    c_diastereotopic_split: dict[int, str] = {}
+
+    def _is_mislow_raban_diastereotopic(center_idx: int, probe_idx: int, isotope: int) -> bool:
+        def _probe_ik(chiral_tag: Any, invert_all: bool = False) -> str:
+            probe = Chem.RWMol(mol_h)
+            probe.GetAtomWithIdx(probe_idx).SetIsotope(isotope)
+            probe.GetAtomWithIdx(center_idx).SetChiralTag(chiral_tag)
+            if invert_all:
+                for a in probe.GetAtoms():
+                    t = a.GetChiralTag()
+                    if t == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+                        a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+                    elif t == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+                        a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+            Chem.AssignStereochemistry(probe, cleanIt=True, force=True)
+            return Chem.MolToInchiKey(probe)
+
+        ik_cw = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        ik_ccw = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+        if ik_cw == ik_ccw:
+            return False
+        ik_cw_mirror = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CW, invert_all=True)
+        return ik_cw_mirror != ik_ccw
+
     for atom in mol_h.GetAtoms():
         if atom.GetAtomicNum() != 6:
             continue
+        c_idx = atom.GetIdx()
         attached_h = [nb.GetIdx() for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1]
         if len(attached_h) == 2 and ranks_stereo[attached_h[0]] == ranks_stereo[attached_h[1]]:
             # Terminal alkene / imine (=CH2): protons are geometrically nonequivalent
@@ -182,37 +207,54 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
                     diastereotopic_split[attached_h[1]] = 1
                     continue
 
-            if has_stereogenic_elements or atom.IsInRing():
-                c_idx = atom.GetIdx()
-                h0 = attached_h[0]
+            if (has_stereogenic_elements or atom.IsInRing()) and _is_mislow_raban_diastereotopic(
+                c_idx, attached_h[0], 2
+            ):
+                diastereotopic_split[attached_h[0]] = 0
+                diastereotopic_split[attached_h[1]] = 1
 
-                def _probe_ik(chiral_tag: Any, invert_all: bool = False) -> str:
-                    probe = Chem.RWMol(mol_h)
-                    probe.GetAtomWithIdx(h0).SetIsotope(2)
-                    probe.GetAtomWithIdx(c_idx).SetChiralTag(chiral_tag)
-                    if invert_all:
-                        for a in probe.GetAtoms():
-                            t = a.GetChiralTag()
-                            if t == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
-                                a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
-                            elif t == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
-                                a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
-                    Chem.AssignStereochemistry(probe, cleanIt=True, force=True)
-                    return Chem.MolToInchiKey(probe)
+        # Geminal carbon pairs on an sp3 tetrahedral center (e.g., isopropyl -CH(CH3)2
+        # on chiral scaffolds or bridged gem-dimethyl -C(CH3)2- in camphor/borneol).
+        if (has_stereogenic_elements or atom.IsInRing()) and atom.GetDegree() == 4:
+            c_nbs_by_rank: dict[int, list[int]] = {}
+            for nb in atom.GetNeighbors():
+                if nb.GetAtomicNum() == 6:
+                    c_nbs_by_rank.setdefault(ranks_stereo[nb.GetIdx()], []).append(nb.GetIdx())
+            for pair in c_nbs_by_rank.values():
+                if len(pair) == 2 and _is_mislow_raban_diastereotopic(c_idx, pair[0], 13):
+                    for branch_id, root_c in enumerate(sorted(pair)):
+                        tag = f"{c_idx}:{branch_id}"
+                        bond = mol_h.GetBondBetweenAtoms(c_idx, root_c)
+                        if bond is not None and not bond.IsInRing():
+                            # Tag entire exocyclic substituent branch rooted at root_c
+                            queue = [root_c]
+                            visited = {c_idx, root_c}
+                            while queue:
+                                cur = queue.pop()
+                                cur_a = mol_h.GetAtomWithIdx(cur)
+                                if cur_a.GetAtomicNum() == 6:
+                                    prev_tag = c_diastereotopic_split.get(cur, "")
+                                    c_diastereotopic_split[cur] = (
+                                        f"{prev_tag}|{tag}" if prev_tag else tag
+                                    )
+                                for nxt in cur_a.GetNeighbors():
+                                    ni = nxt.GetIdx()
+                                    if ni not in visited and nxt.GetAtomicNum() != 1:
+                                        visited.add(ni)
+                                        queue.append(ni)
+                        else:
+                            prev_tag = c_diastereotopic_split.get(root_c, "")
+                            c_diastereotopic_split[root_c] = (
+                                f"{prev_tag}|{tag}" if prev_tag else tag
+                            )
 
-                ik_cw = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
-                ik_ccw = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
-                if ik_cw != ik_ccw:
-                    ik_cw_mirror = _probe_ik(Chem.ChiralType.CHI_TETRAHEDRAL_CW, invert_all=True)
-                    if ik_cw_mirror != ik_ccw:
-                        diastereotopic_split[attached_h[0]] = 0
-                        diastereotopic_split[attached_h[1]] = 1
-
+    c_groups_str: dict[str, list[int]] = {}
     for atom in mol_h.GetAtoms():
         idx = atom.GetIdx()
         z = atom.GetAtomicNum()
         if z == 6:
-            c_groups.setdefault(ranks_stereo[idx], []).append(idx)
+            c_tag = c_diastereotopic_split.get(idx, "")
+            c_groups_str.setdefault(f"{ranks_stereo[idx]}:{c_tag}", []).append(idx)
         elif z == 1:
             nbs = atom.GetNeighbors()
             if not nbs:
@@ -223,7 +265,8 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
             if is_labile:
                 labile_h.append(idx)
             sub_tag = diastereotopic_split.get(idx, 0)
-            key = f"{ranks_stereo[idx]}:{sub_tag}"
+            p_tag = c_diastereotopic_split.get(parent.GetIdx(), "")
+            key = f"{ranks_stereo[idx]}:{sub_tag}:{p_tag}"
             h_groups.setdefault(key, []).append(idx)
 
     exchanged_h: set[int] = set()
@@ -255,7 +298,7 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
         )
 
     c_eq_list = []
-    for gid, (_, idxs) in enumerate(sorted(c_groups.items(), key=lambda kv: min(kv[1]))):
+    for gid, (_, idxs) in enumerate(sorted(c_groups_str.items(), key=lambda kv: min(kv[1]))):
         rep = mol_h.GetAtomWithIdx(idxs[0])
         n_h = sum(1 for nb in rep.GetNeighbors() if nb.GetAtomicNum() == 1)
         c_eq_list.append(

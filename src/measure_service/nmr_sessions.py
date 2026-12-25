@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import uuid
@@ -13,6 +14,7 @@ from measure_methods.nmr.solvents import resolve_solvent
 from measure_methods.nmr.spectra_1d import extract_initial_1d_peaks, slice_1d_ppm_window
 
 from .nmr_backend import run_nmr_sidecar
+from .nmr_report import render_nmr_report_html
 from .nmr_schema import ensure_nmr_schema
 from .storage import canonical, now, registry_connection, sha256
 
@@ -427,8 +429,10 @@ def _load_owned_spectrum_revision(
     }
 
 
-def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) -> dict[str, Any]:
-    """Persist an owned 1D NMR spectrum and its initial immutable peak-list revision."""
+def _prepare_1d_spectrum_record(
+    request: NMRRegister1DSpectrumRequest, timestamp: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate, extract initial peaks, and build DB + response payloads for a 1D NMR spectrum."""
     excluded = [iv.model_dump(mode="json") for iv in request.excluded_intervals]
     curve_obj = {"ppm": request.ppm, "intensity": request.intensity}
     curve_digest = sha256(curve_obj)
@@ -477,63 +481,21 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
             source_kind = "auto_extracted"
 
     peaks_digest = sha256(peaks_data)
-    timestamp = now()
     spectrum_id = f"nmr_spec_{uuid.uuid4().hex[:12]}"
     revision_id = f"nmr_prev_{uuid.uuid4().hex[:12]}"
-
-    with registry_connection(write=True) as con:
-        ensure_nmr_schema(con)
-        con.execute(
-            """
-            INSERT INTO nmr_1d_spectra (
-              id, owner, specimen_id, title, nucleus, solvent, frequency_mhz,
-              source_sha256, curve_sha256, parser_declaration, processing_settings,
-              excluded_intervals, ppm_axis, intensity, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                spectrum_id,
-                owner,
-                request.specimen_id,
-                request.title,
-                request.nucleus,
-                request.solvent,
-                float(request.frequency_mhz),
-                source_digest,
-                curve_digest,
-                canonical(request.parser_declaration)
-                if request.parser_declaration is not None
-                else None,
-                canonical(request.processing_settings),
-                canonical(excluded),
-                canonical(request.ppm),
-                canonical(request.intensity),
-                timestamp,
-            ),
-        )
-        con.execute(
-            """
-            INSERT INTO nmr_peak_revisions (
-              id, spectrum_id, owner, revision_number, parent_revision_id,
-              inspection_id, source_kind, rationale, peaks_payload, peaks_sha256, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                revision_id,
-                spectrum_id,
-                owner,
-                1,
-                None,
-                None,
-                source_kind,
-                "Initial peak list recorded upon owned 1D spectrum registration",
-                canonical(peaks_data),
-                peaks_digest,
-                timestamp,
-            ),
-        )
-
-    return {
+    db_row = {
+        "spectrum_id": spectrum_id,
+        "revision_id": revision_id,
+        "request": request,
+        "source_digest": source_digest,
+        "curve_digest": curve_digest,
+        "excluded": excluded,
+        "source_kind": source_kind,
+        "peaks_data": peaks_data,
+        "peaks_digest": peaks_digest,
+        "timestamp": timestamp,
+    }
+    response = {
         "evidence_kind": "nmr_1d_spectrum",
         "observed_measurement": True,
         "spectrum_id": spectrum_id,
@@ -563,6 +525,67 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
         },
         "created_at": timestamp,
     }
+    return db_row, response
+
+
+def _insert_1d_spectrum_record(con: Any, owner: str, db_row: dict[str, Any]) -> None:
+    req: NMRRegister1DSpectrumRequest = db_row["request"]
+    con.execute(
+        """
+        INSERT INTO nmr_1d_spectra (
+          id, owner, specimen_id, title, nucleus, solvent, frequency_mhz,
+          source_sha256, curve_sha256, parser_declaration, processing_settings,
+          excluded_intervals, ppm_axis, intensity, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            db_row["spectrum_id"],
+            owner,
+            req.specimen_id,
+            req.title,
+            req.nucleus,
+            req.solvent,
+            float(req.frequency_mhz),
+            db_row["source_digest"],
+            db_row["curve_digest"],
+            canonical(req.parser_declaration) if req.parser_declaration is not None else None,
+            canonical(req.processing_settings),
+            canonical(db_row["excluded"]),
+            canonical(req.ppm),
+            canonical(req.intensity),
+            db_row["timestamp"],
+        ),
+    )
+    con.execute(
+        """
+        INSERT INTO nmr_peak_revisions (
+          id, spectrum_id, owner, revision_number, parent_revision_id,
+          inspection_id, source_kind, rationale, peaks_payload, peaks_sha256, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            db_row["revision_id"],
+            db_row["spectrum_id"],
+            owner,
+            1,
+            None,
+            None,
+            db_row["source_kind"],
+            "Initial peak list recorded upon owned 1D spectrum registration",
+            canonical(db_row["peaks_data"]),
+            db_row["peaks_digest"],
+            db_row["timestamp"],
+        ),
+    )
+
+
+def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) -> dict[str, Any]:
+    """Persist an owned 1D NMR spectrum and its initial immutable peak-list revision."""
+    db_row, response = _prepare_1d_spectrum_record(request, now())
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        _insert_1d_spectrum_record(con, owner, db_row)
+    return response
 
 
 def inspect_1d_nmr_window(owner: str, request: NMRInspectWindowRequest) -> dict[str, Any]:
@@ -1301,8 +1324,10 @@ class NMRVerifyMultimodalRequest(BaseModel):
         return self
 
 
-def register_2d_nmr_plane(owner: str, request: NMRRegister2DPlaneRequest) -> dict[str, Any]:
-    """Persist an owned measured 2D NMR plane linked to an explicit specimen_id."""
+def _prepare_2d_plane_record(
+    request: NMRRegister2DPlaneRequest, timestamp: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build DB + response payloads for a measured 2D NMR correlation plane."""
     plane_payload = {
         "experiment": request.experiment,
         "f2_nucleus": request.f2_nucleus,
@@ -1317,42 +1342,15 @@ def register_2d_nmr_plane(owner: str, request: NMRRegister2DPlaneRequest) -> dic
     plane_digest = sha256(plane_payload)
     source_digest = request.source_sha256 or plane_digest
     plane_id = f"nmr_2d_{uuid.uuid4().hex[:12]}"
-    timestamp = now()
-
-    with registry_connection(write=True) as con:
-        ensure_nmr_schema(con)
-        con.execute(
-            """
-            INSERT INTO nmr_2d_planes (
-              id, owner, specimen_id, aliquot_id, material_label, title,
-              experiment, f2_nucleus, f1_nucleus, sign_convention, solvent,
-              status, source_sha256, plane_sha256, parser_declaration, payload, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                plane_id,
-                owner,
-                request.specimen_id,
-                request.aliquot_id,
-                request.material_label,
-                request.title,
-                request.experiment,
-                request.f2_nucleus,
-                request.f1_nucleus,
-                request.sign_convention,
-                request.solvent,
-                request.status,
-                source_digest,
-                plane_digest,
-                canonical(request.parser_declaration)
-                if request.parser_declaration is not None
-                else None,
-                canonical(plane_payload),
-                timestamp,
-            ),
-        )
-
-    return {
+    db_row = {
+        "plane_id": plane_id,
+        "request": request,
+        "plane_payload": plane_payload,
+        "plane_digest": plane_digest,
+        "source_digest": source_digest,
+        "timestamp": timestamp,
+    }
+    response = {
         "evidence_kind": "nmr_2d_plane",
         "observed_measurement": True,
         "plane_id": plane_id,
@@ -1367,6 +1365,48 @@ def register_2d_nmr_plane(owner: str, request: NMRRegister2DPlaneRequest) -> dic
         "plane_sha256": plane_digest,
         "created_at": timestamp,
     }
+    return db_row, response
+
+
+def _insert_2d_plane_record(con: Any, owner: str, db_row: dict[str, Any]) -> None:
+    req: NMRRegister2DPlaneRequest = db_row["request"]
+    con.execute(
+        """
+        INSERT INTO nmr_2d_planes (
+          id, owner, specimen_id, aliquot_id, material_label, title,
+          experiment, f2_nucleus, f1_nucleus, sign_convention, solvent,
+          status, source_sha256, plane_sha256, parser_declaration, payload, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            db_row["plane_id"],
+            owner,
+            req.specimen_id,
+            req.aliquot_id,
+            req.material_label,
+            req.title,
+            req.experiment,
+            req.f2_nucleus,
+            req.f1_nucleus,
+            req.sign_convention,
+            req.solvent,
+            req.status,
+            db_row["source_digest"],
+            db_row["plane_digest"],
+            canonical(req.parser_declaration) if req.parser_declaration is not None else None,
+            canonical(db_row["plane_payload"]),
+            db_row["timestamp"],
+        ),
+    )
+
+
+def register_2d_nmr_plane(owner: str, request: NMRRegister2DPlaneRequest) -> dict[str, Any]:
+    """Persist an owned measured 2D NMR plane linked to an explicit specimen_id."""
+    db_row, response = _prepare_2d_plane_record(request, now())
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        _insert_2d_plane_record(con, owner, db_row)
+    return response
 
 
 def register_modality_evidence(
@@ -2053,4 +2093,307 @@ def refine_nmr_candidates(owner: str, request: NMRRefineCandidatesRequest) -> di
         "observed_measurement": False,
         "result": sidecar["result"],
         "provenance": provenance,
+    }
+
+
+# --- Atomic R measure-nmr-evidence/1 bundle import & offline HTML report export (#154) ---
+
+
+class NMRImportEvidenceBundleRequest(BaseModel):
+    """Direct ingestion schema matching R measure::measure_export_nmr_evidence() output."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    bundle_schema: Literal["measure-nmr-evidence/1"] = Field(
+        default="measure-nmr-evidence/1",
+        alias="schema",
+    )
+    observed_measurement: Literal[True] = True
+    specimen_id: str = Field(min_length=1, max_length=128)
+    material_label: str | None = Field(default=None, min_length=1, max_length=128)
+    spectra_1d: dict[Literal["1H", "13C"], NMRRegister1DSpectrumRequest] = Field(
+        default_factory=dict
+    )
+    planes_2d: list[NMRRegister2DPlaneRequest] = Field(default_factory=list, max_length=8)
+    bundle_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _validate_bundle(self) -> NMRImportEvidenceBundleRequest:
+        if not self.spectra_1d and not self.planes_2d:
+            raise ValueError(
+                "NMR evidence bundle must contain at least one 1D spectrum or 2D plane"
+            )
+        for nuc_key, spec_req in self.spectra_1d.items():
+            if spec_req.nucleus != nuc_key:
+                raise ValueError(
+                    f"1D spectrum under key {nuc_key!r} declared mismatched nucleus {spec_req.nucleus!r}"
+                )
+            if spec_req.specimen_id != self.specimen_id:
+                raise ValueError(
+                    f"1D {nuc_key} spectrum specimen_id {spec_req.specimen_id!r} does not match "
+                    f"bundle specimen_id {self.specimen_id!r}"
+                )
+        for idx, plane_req in enumerate(self.planes_2d):
+            if plane_req.specimen_id != self.specimen_id:
+                raise ValueError(
+                    f"2D plane #{idx} ({plane_req.experiment}) specimen_id {plane_req.specimen_id!r} "
+                    f"does not match bundle specimen_id {self.specimen_id!r}"
+                )
+        return self
+
+
+def import_nmr_evidence_bundle(
+    owner: str, request: NMRImportEvidenceBundleRequest
+) -> dict[str, Any]:
+    """Atomically register all 1D spectra and 2D planes from a measure-nmr-evidence/1 bundle."""
+    timestamp = now()
+    prepared_1d: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for nuc_key in sorted(request.spectra_1d.keys()):
+        db_row, resp = _prepare_1d_spectrum_record(request.spectra_1d[nuc_key], timestamp)
+        prepared_1d.append((nuc_key, db_row, resp))
+
+    prepared_2d: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for plane_req in request.planes_2d:
+        db_row, resp = _prepare_2d_plane_record(plane_req, timestamp)
+        prepared_2d.append((db_row, resp))
+
+    with registry_connection(write=True) as con:
+        ensure_nmr_schema(con)
+        for _, db_row, _ in prepared_1d:
+            _insert_1d_spectrum_record(con, owner, db_row)
+        for db_row, _ in prepared_2d:
+            _insert_2d_plane_record(con, owner, db_row)
+
+    spectra_out = {nuc_key: resp for nuc_key, _, resp in prepared_1d}
+    planes_out = [resp for _, resp in prepared_2d]
+    import_digest = sha256(
+        {
+            "schema": request.bundle_schema,
+            "specimen_id": request.specimen_id,
+            "source_bundle_sha256": request.bundle_sha256,
+            "spectra_1d": {
+                k: {
+                    "spectrum_id": v["spectrum_id"],
+                    "source_sha256": v["source_sha256"],
+                    "curve_sha256": v["curve_sha256"],
+                    "peaks_sha256": v["initial_revision"]["peaks_sha256"],
+                }
+                for k, v in spectra_out.items()
+            },
+            "planes_2d": [
+                {
+                    "plane_id": p["plane_id"],
+                    "source_sha256": p["source_sha256"],
+                    "plane_sha256": p["plane_sha256"],
+                }
+                for p in planes_out
+            ],
+        }
+    )
+
+    return {
+        "evidence_kind": "nmr_evidence_bundle_import",
+        "observed_measurement": True,
+        "schema": request.bundle_schema,
+        "specimen_id": request.specimen_id,
+        "material_label": request.material_label,
+        "source_bundle_sha256": request.bundle_sha256,
+        "import_bundle_sha256": import_digest,
+        "spectra_1d": spectra_out,
+        "planes_2d": planes_out,
+        "n_spectra_1d": len(spectra_out),
+        "n_planes_2d": len(planes_out),
+        "created_at": timestamp,
+    }
+
+
+class NMRExportReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evaluation_id: str = Field(min_length=1, max_length=64)
+    comparison_id: str | None = Field(default=None, min_length=1, max_length=64)
+    window_inspection_ids: list[str] = Field(default_factory=list, max_length=12)
+    title: str = Field(default="NMR Structure Verification Report", min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_ids(self) -> NMRExportReportRequest:
+        if len(set(self.window_inspection_ids)) != len(self.window_inspection_ids):
+            raise ValueError("window_inspection_ids must not contain duplicate inspection IDs")
+        return self
+
+
+def export_nmr_report(owner: str, request: NMRExportReportRequest) -> dict[str, Any]:
+    """Render a self-contained offline HTML verification audit report from owned SQLite records."""
+    with registry_connection(write=False) as con:
+        existing_tables = {
+            str(r[0])
+            for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+
+        evaluation_record: dict[str, Any] | None = None
+        evaluation_kind = ""
+        eval_specimen_id: str | None = None
+        linked_spectrum_ids: set[str] = set()
+
+        if "nmr_evaluations" in existing_tables:
+            erow = con.execute(
+                """
+                SELECT id, session_id, result_payload, provenance_payload, created_at
+                FROM nmr_evaluations
+                WHERE id = ? AND owner = ?
+                """,
+                (request.evaluation_id, owner),
+            ).fetchone()
+            if erow is not None:
+                prov = json.loads(erow[3])
+                evaluation_kind = "nmr_verification"
+                evaluation_record = {
+                    "evaluation_id": str(erow[0]),
+                    "session_id": str(erow[1]),
+                    "result": json.loads(erow[2]),
+                    "provenance": prov,
+                    "created_at": str(erow[4]),
+                }
+                for sinfo in (prov.get("linked_spectra") or {}).values():
+                    if isinstance(sinfo, dict) and sinfo.get("spectrum_id"):
+                        linked_spectrum_ids.add(str(sinfo["spectrum_id"]))
+
+        if evaluation_record is None and "nmr_multimodal_evaluations" in existing_tables:
+            mrow = con.execute(
+                """
+                SELECT id, specimen_id, result_payload, provenance_payload, created_at
+                FROM nmr_multimodal_evaluations
+                WHERE id = ? AND owner = ?
+                """,
+                (request.evaluation_id, owner),
+            ).fetchone()
+            if mrow is not None:
+                prov = json.loads(mrow[3])
+                evaluation_kind = "nmr_multimodal_verification"
+                eval_specimen_id = str(mrow[1]) if mrow[1] is not None else None
+                evaluation_record = {
+                    "evaluation_id": str(mrow[0]),
+                    "session_id": None,
+                    "specimen_id": eval_specimen_id,
+                    "result": json.loads(mrow[2]),
+                    "provenance": prov,
+                    "created_at": str(mrow[4]),
+                }
+                linked_ev = prov.get("linked_evidence") or {}
+                for key in ("spectrum_1h", "spectrum_13c"):
+                    sinfo = linked_ev.get(key)
+                    if isinstance(sinfo, dict) and sinfo.get("spectrum_id"):
+                        linked_spectrum_ids.add(str(sinfo["spectrum_id"]))
+
+        if evaluation_record is None:
+            raise ValueError("Owned NMR verification evaluation was not found")
+
+        comparison_record: dict[str, Any] | None = None
+        if request.comparison_id is not None:
+            if "nmr_comparisons" not in existing_tables:
+                raise ValueError("Owned NMR isomer comparison was not found")
+            crow = con.execute(
+                """
+                SELECT id, session_id, result_payload, provenance_payload, created_at
+                FROM nmr_comparisons
+                WHERE id = ? AND owner = ?
+                """,
+                (request.comparison_id, owner),
+            ).fetchone()
+            if crow is None:
+                raise ValueError("Owned NMR isomer comparison was not found")
+            cmp_session_id = str(crow[1]) if crow[1] is not None else None
+            eval_session_id = evaluation_record.get("session_id")
+            if (
+                cmp_session_id is not None
+                and eval_session_id is not None
+                and cmp_session_id != eval_session_id
+            ):
+                raise ValueError(
+                    f"Comparison {request.comparison_id!r} belongs to session {cmp_session_id!r}, "
+                    f"not evaluation session {eval_session_id!r}"
+                )
+            comparison_record = {
+                "comparison_id": str(crow[0]),
+                "session_id": cmp_session_id,
+                "result": json.loads(crow[2]),
+                "provenance": json.loads(crow[3]),
+                "created_at": str(crow[4]),
+            }
+
+        window_inspections: list[dict[str, Any]] = []
+        if request.window_inspection_ids:
+            if (
+                "nmr_window_inspections" not in existing_tables
+                or "nmr_1d_spectra" not in existing_tables
+            ):
+                raise ValueError("Owned NMR window inspection was not found")
+            if not linked_spectrum_ids and not eval_specimen_id:
+                raise ValueError(
+                    "Cannot attach measured window inspections to an evaluation without linked "
+                    "1D spectrum or specimen provenance"
+                )
+            for wid in request.window_inspection_ids:
+                wrow = con.execute(
+                    """
+                    SELECT w.id, w.spectrum_id, w.ppm_lo, w.ppm_hi,
+                           w.result_sha256, w.result_payload,
+                           s.nucleus, s.specimen_id
+                    FROM nmr_window_inspections w
+                    JOIN nmr_1d_spectra s
+                      ON s.id = w.spectrum_id AND s.owner = w.owner
+                    WHERE w.id = ? AND w.owner = ?
+                    """,
+                    (wid, owner),
+                ).fetchone()
+                if wrow is None:
+                    raise ValueError("Owned NMR window inspection was not found")
+                w_spec_id = str(wrow[1])
+                w_specimen_id = wrow[7]
+                if linked_spectrum_ids:
+                    if w_spec_id not in linked_spectrum_ids:
+                        raise ValueError(
+                            f"Window inspection {wid!r} belongs to spectrum {w_spec_id!r}, "
+                            "which is not linked to this evaluation"
+                        )
+                elif eval_specimen_id is not None:
+                    _assert_same_specimen(
+                        "window inspection spectrum", w_spec_id, w_specimen_id, eval_specimen_id
+                    )
+                window_inspections.append(
+                    {
+                        "inspection_id": str(wrow[0]),
+                        "spectrum_id": w_spec_id,
+                        "nucleus": str(wrow[6]),
+                        "specimen_id": w_specimen_id,
+                        "ppm_lo": float(wrow[2]),
+                        "ppm_hi": float(wrow[3]),
+                        "result_sha256": str(wrow[4]),
+                        "result": json.loads(wrow[5]),
+                    }
+                )
+
+    html_text = render_nmr_report_html(
+        evaluation_record,
+        comparison_record=comparison_record,
+        window_inspections=window_inspections or None,
+        title=request.title,
+    )
+    html_bytes = html_text.encode("utf-8")
+    report_sha256 = hashlib.sha256(html_bytes).hexdigest()
+
+    return {
+        "evidence_kind": "nmr_verification_report",
+        "observed_measurement": False,
+        "evaluation_id": request.evaluation_id,
+        "evaluation_kind": evaluation_kind,
+        "session_id": evaluation_record.get("session_id"),
+        "specimen_id": eval_specimen_id,
+        "comparison_id": request.comparison_id,
+        "window_inspection_ids": list(request.window_inspection_ids),
+        "title": request.title,
+        "media_type": "text/html; charset=utf-8",
+        "report_sha256": report_sha256,
+        "html_bytes": len(html_bytes),
+        "html": html_text,
     }
