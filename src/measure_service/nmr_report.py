@@ -178,10 +178,119 @@ def _svg_mirror_sticks(
     )
 
 
+def _svg_measured_window_deconvolution(inspection_record: dict[str, Any]) -> str:
+    """Render an owned measured 1D ppm window alongside its Lorentzian deconvolution fit."""
+    res = inspection_record.get("result", {})
+    pts = res.get("points", [])
+    if not pts:
+        return '<div class="empty-plot">No measured window points</div>'
+    xs = [float(p["ppm"]) for p in pts]
+    ys_raw = [p["intensity"] for p in pts]
+    valid_ys = [float(v) for v in ys_raw if v is not None]
+    if not valid_ys:
+        return '<div class="empty-plot">All points in this window are masked</div>'
+
+    lo_x, hi_x = min(xs), max(xs)
+    span_x = max(hi_x - lo_x, 1e-6)
+    deconv = res.get("deconvolution")
+    all_y = list(valid_ys)
+    if deconv:
+        all_y.extend(float(v) for v in deconv.get("fitted", []))
+    lo_y, hi_y = min(all_y), max(all_y)
+    raw_span_y = hi_y - lo_y
+    pad_y = 0.08 * raw_span_y if raw_span_y > 0.0 else 1.0
+    lo_y -= pad_y
+    hi_y += pad_y
+    span_y = hi_y - lo_y
+
+    w, h = 640.0, 230.0
+    ml, mr, mt, mb = 52.0, 20.0, 30.0, 38.0
+    pw, ph = w - ml - mr, h - mt - mb
+
+    # Reversed NMR ppm axis (high ppm left, low ppm right)
+    def sx(v: float) -> float:
+        return ml + (hi_x - v) / span_x * pw
+
+    def sy(v: float) -> float:
+        return mt + ph - (v - lo_y) / span_y * ph
+
+    # Shaded masked excluded intervals
+    excl_rects = []
+    for iv in res.get("overlapped_exclusions", []):
+        x_left = sx(min(hi_x, float(iv["hi_ppm"])))
+        x_right = sx(max(lo_x, float(iv["lo_ppm"])))
+        excl_rects.append(
+            f'<rect x="{x_left:.1f}" y="{mt:.1f}" width="{max(1.0, x_right - x_left):.1f}" '
+            f'height="{ph:.1f}" fill="#fde68a" fill-opacity="0.45"/>'
+        )
+
+    # Break polyline across None (masked) gaps so we never visually bridge gaps
+    segments: list[str] = []
+    cur: list[str] = []
+    for x, y in zip(xs, ys_raw):
+        if y is None:
+            if len(cur) >= 2:
+                segments.append(
+                    f'<polyline fill="none" stroke="#0f172a" stroke-width="1.6" points="{" ".join(cur)}"/>'
+                )
+            cur = []
+        else:
+            cur.append(f"{sx(x):.1f},{sy(float(y)):.1f}")
+    if len(cur) >= 2:
+        segments.append(
+            f'<polyline fill="none" stroke="#0f172a" stroke-width="1.6" points="{" ".join(cur)}"/>'
+        )
+
+    fit_svg = ""
+    comp_markers = ""
+    if deconv and deconv.get("ppm") and deconv.get("fitted"):
+        fit_pts = " ".join(
+            f"{sx(float(x)):.1f},{sy(float(f)):.1f}"
+            for x, f in zip(deconv["ppm"], deconv["fitted"])
+        )
+        fit_svg = (
+            f'<polyline fill="none" stroke="#AA4619" stroke-width="1.4" '
+            f'stroke-dasharray="4 2" points="{fit_pts}"/>'
+        )
+        markers = []
+        for comp in deconv.get("components", []):
+            cx = sx(float(comp["center_ppm"]))
+            markers.append(
+                f'<line x1="{cx:.1f}" y1="{mt:.1f}" x2="{cx:.1f}" y2="{mt + ph:.1f}" '
+                f'stroke="#006A78" stroke-dasharray="2 3" stroke-width="1"/>'
+            )
+        comp_markers = "".join(markers)
+
+    title_txt = (
+        f"Measured {inspection_record.get('nucleus', '1H')} Window [{lo_x:.3f}, {hi_x:.3f}] ppm"
+    )
+    subtitle_txt = (
+        f"Lorentzian fit R2={deconv['r_squared']:.4f} ({deconv['n_components']} comp)"
+        if deconv
+        else "Measured trace (deconvolution skipped or masked)"
+    )
+
+    return (
+        f'<svg viewBox="0 0 {w:.0f} {h:.0f}" class="plot wide" role="img" '
+        f'aria-label="{_esc(title_txt)}">'
+        f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#fafbfc" stroke="#d0d7de"/>'
+        f"{''.join(excl_rects)}"
+        f"{comp_markers}"
+        f"{''.join(segments)}"
+        f"{fit_svg}"
+        f'<text x="{ml + pw / 2:.1f}" y="18" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">{_esc(title_txt)}</text>'
+        f'<text x="{ml + 6}" y="{mt + 13}" font-size="10" fill="#0f172a">Measured curve (solid) vs Lorentzian fit (dashed): {_esc(subtitle_txt)}</text>'
+        f'<text x="{ml}" y="{mt + ph + 14:.1f}" font-size="10" fill="#57606a">{hi_x:.3f} ppm</text>'
+        f'<text x="{ml + pw:.1f}" y="{mt + ph + 14:.1f}" text-anchor="end" font-size="10" fill="#57606a">{lo_x:.3f} ppm</text>'
+        f"</svg>"
+    )
+
+
 def render_nmr_report_html(
     evaluation_record: dict[str, Any],
     *,
     comparison_record: dict[str, Any] | None = None,
+    window_inspections: list[dict[str, Any]] | None = None,
     title: str = "NMR Structure Verification Report",
 ) -> str:
     """Render a self-contained offline HTML report from persisted verification evidence."""
@@ -324,6 +433,52 @@ def render_nmr_report_html(
             "</ul></section>"
         )
 
+    win_html = ""
+    if window_inspections:
+        blocks = []
+        for insp in window_inspections:
+            res_w = insp.get("result", {})
+            comp_rows = ""
+            deconv = res_w.get("deconvolution")
+            if deconv:
+                comp_rows = "".join(
+                    f"<tr><td>#{_esc(c['component_index'])}</td>"
+                    f"<td>{_esc(c['center_ppm'])}</td>"
+                    f"<td>{_esc(c['hwhm_ppm'])}</td>"
+                    f"<td>{_esc(c.get('fwhm_hz'))}</td>"
+                    f"<td>{_esc(c['area_fraction'])}</td></tr>"
+                    for c in deconv.get("components", [])
+                )
+            blocks.append(
+                '<div class="window-card">'
+                f"<p><strong>Observed measured window</strong> (<code>observed_measurement: true</code>) | "
+                f"Spectrum: <code>{_esc(insp.get('spectrum_id'))}</code> | "
+                f"Inspection: <code>{_esc(insp.get('inspection_id'))}</code> | "
+                f"Digest: <code>{_esc(str(insp.get('result_sha256', ''))[:16])}</code></p>"
+                f"{_svg_measured_window_deconvolution(insp)}"
+                + (
+                    "<table><thead><tr><th>Component</th><th>Center (ppm)</th><th>HWHM (ppm)</th><th>FWHM (Hz)</th><th>Area fraction</th></tr></thead>"
+                    f"<tbody>{comp_rows}</tbody></table>"
+                    if comp_rows
+                    else ""
+                )
+                + "</div>"
+            )
+        win_html = (
+            "<section><h2>Inspected Measured 1D Trace Windows (Observed Evidence)</h2>"
+            + "".join(blocks)
+            + "</section>"
+        )
+
+    linked_rows = ""
+    linked_spectra = provenance.get("linked_spectra") or {}
+    for nuc, info in linked_spectra.items():
+        linked_rows += (
+            f"<tr><th>Linked {nuc} Spectrum / Revision</th>"
+            f"<td><code>{_esc(info.get('spectrum_id'))}</code> (rev {_esc(info.get('revision_number'))}, "
+            f"<code>{_esc(info.get('revision_id'))}</code>, peaks SHA-256 <code>{_esc(str(info.get('peaks_sha256', ''))[:16])}</code>)</td></tr>"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -368,6 +523,7 @@ def render_nmr_report_html(
 </table>
 </section>
 {plots_html}
+{win_html}
 {cmp_html}
 <section>
 <h2>Provenance</h2>
@@ -377,6 +533,7 @@ def render_nmr_report_html(
   <tr><th>Request SHA-256</th><td><code>{_esc(provenance.get("request_sha256"))}</code></td></tr>
   <tr><th>Response SHA-256</th><td><code>{_esc(provenance.get("response_sha256"))}</code></td></tr>
   <tr><th>Sidecar elapsed (s)</th><td>{_esc(provenance.get("subprocess_elapsed_seconds"))}</td></tr>
+  {linked_rows}
 </table>
 </section>
 </body>
@@ -389,6 +546,7 @@ def write_nmr_report(
     evaluation_record: dict[str, Any],
     *,
     comparison_record: dict[str, Any] | None = None,
+    window_inspections: list[dict[str, Any]] | None = None,
     title: str = "NMR Structure Verification Report",
 ) -> Path:
     dest = Path(output_path)
@@ -397,6 +555,7 @@ def write_nmr_report(
         render_nmr_report_html(
             evaluation_record,
             comparison_record=comparison_record,
+            window_inspections=window_inspections,
             title=title,
         ),
         encoding="utf-8",

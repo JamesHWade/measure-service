@@ -8,6 +8,11 @@ from typing import Any
 from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .solvents import resolve_solvent
+from .spectra_1d import (
+    detect_unexplained_resonances,
+    filter_1h_peaks_by_exclusions,
+    filter_13c_peaks_by_exclusions,
+)
 from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
@@ -843,12 +848,20 @@ def verify_candidate_pool(
     engine: str = "physics_fallback",
     require_complete_stereo: bool = False,
     allow_implicit_salt_split: bool = False,
+    excluded_1h_intervals: list[dict[str, Any]] | None = None,
+    excluded_13c_intervals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically verify and rank a candidate pool with permutation invariance (V-14)."""
     solvent, solvent_warnings = resolve_solvent(solvent_name)
+    eff_1h_peaks, n_excluded_1h = filter_1h_peaks_by_exclusions(
+        experimental_1h_peaks, excluded_1h_intervals or ()
+    )
+    eff_13c_peaks, n_excluded_13c = filter_13c_peaks_by_exclusions(
+        experimental_13c_peaks, excluded_13c_intervals or ()
+    )
     stoich = summarize_stoichiometry(
         formula,
-        has_13c_peaks=bool(experimental_13c_peaks),
+        has_13c_peaks=bool(eff_13c_peaks),
         allow_implicit_salt_split=allow_implicit_salt_split,
     )
 
@@ -864,8 +877,8 @@ def verify_candidate_pool(
             raw_struct,
             stoichiometry=stoich,
             solvent=solvent,
-            experimental_1h_peaks=experimental_1h_peaks,
-            experimental_13c_peaks=experimental_13c_peaks,
+            experimental_1h_peaks=eff_1h_peaks,
+            experimental_13c_peaks=eff_13c_peaks,
             require_complete_stereo=require_complete_stereo,
             input_format=fmt,
         )
@@ -890,8 +903,8 @@ def verify_candidate_pool(
                 include_2d=False,
                 input_format=fmt,
             )
-            a1h = align_1h_hungarian(experimental_1h_peaks, sim["predicted_1h"])
-            a13c = align_13c_hungarian(experimental_13c_peaks, sim["predicted_13c"])
+            a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
+            a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
             score = _candidate_score(
                 gate_eval,
                 a1h,
@@ -906,22 +919,41 @@ def verify_candidate_pool(
                 "rmse_ppm": None,
                 "max_abs_error_ppm": None,
                 "mean_multiplicity_score": None,
-                "n_observed": len(experimental_1h_peaks),
+                "n_observed": len(eff_1h_peaks),
                 "n_matched": 0,
-                "n_unmatched_obs": len(experimental_1h_peaks),
+                "n_unmatched_obs": len(eff_1h_peaks),
                 "matches": [],
             }
             a13c = {
                 "mae_ppm": None,
                 "rmse_ppm": None,
                 "max_abs_error_ppm": None,
-                "n_observed": len(experimental_13c_peaks),
+                "n_observed": len(eff_13c_peaks),
                 "n_matched": 0,
-                "n_unmatched_obs": len(experimental_13c_peaks),
+                "n_unmatched_obs": len(eff_13c_peaks),
                 "matches": [],
             }
             score = 0.0
 
+        gate16_failed = any(
+            g["gate_id"] == "RDKIT_GATE_16" and not g["passed"] for g in gate_eval["gates"]
+        )
+        topicity_info = gate_eval.get("topicity") or {}
+        cand_total_c = (
+            sum(int(g.get("n_carbons", 1)) for g in topicity_info.get("c_groups", []))
+            if gate16_failed and topicity_info
+            else None
+        )
+        het_13c_allowance = 4 * (int(stoich.counts.get("F", 0)) + int(stoich.counts.get("P", 0)))
+        unexplained = detect_unexplained_resonances(
+            a1h,
+            a13c,
+            excluded_1h_intervals=excluded_1h_intervals or (),
+            excluded_13c_intervals=excluded_13c_intervals or (),
+            observed_13c_peaks=eff_13c_peaks if gate16_failed else (),
+            candidate_total_carbons=cand_total_c,
+            allowed_extra_13c_lines=het_13c_allowance,
+        )
         row_entry = {
             "label": label,
             "aliases": [label],
@@ -943,6 +975,7 @@ def verify_candidate_pool(
             "mae_13c_ppm": a13c["mae_ppm"],
             "alignment_1h": a1h,
             "alignment_13c": a13c,
+            "unexplained_resonances": unexplained,
             "predicted_1h": sim["predicted_1h"] if sim else [],
             "predicted_13c": sim["predicted_13c"] if sim else [],
             "embed_path": sim["embed_path"] if sim else None,
@@ -973,7 +1006,7 @@ def verify_candidate_pool(
         row["rank"] = rank
         row["posterior_probability"] = prob
 
-    has_spectral_evidence = bool(experimental_1h_peaks) or bool(experimental_13c_peaks)
+    has_spectral_evidence = bool(eff_1h_peaks) or bool(eff_13c_peaks)
     n_eligible = sum(
         1
         for r in evaluated
@@ -1007,6 +1040,34 @@ def verify_candidate_pool(
             "Top candidate is an enantiomeric pair in an achiral solvent (relative configuration only)"
         )
 
+    top_unexplained = (
+        evaluated[0]["unexplained_resonances"]
+        if evaluated
+        else {
+            "mixture_or_impurity_warning": False,
+            "has_unexplained_resonances": False,
+            "n_flagged": 0,
+            "warning": None,
+            "flagged_resonances": [],
+        }
+    )
+    pool_warnings = list(solvent_warnings) + list(stoich.warnings)
+    if n_excluded_1h > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_1h} 1H peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
+    if n_excluded_13c > 0:
+        pool_warnings.append(
+            f"Excluded {n_excluded_13c} 13C peak(s) falling inside declared solvent exclusion interval(s) prior to gating and alignment"
+        )
+    if top_unexplained.get("warning"):
+        pool_warnings.append(str(top_unexplained["warning"]))
+    if top_unexplained.get("mixture_or_impurity_warning"):
+        abstain = True
+        abstention_reasons.append(
+            "Unmatched extra high-SNR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
+        )
+
     return {
         "blind_isolation": True,
         "apply_calibration": False,
@@ -1015,7 +1076,9 @@ def verify_candidate_pool(
         "solvent": solvent.as_dict()
         if solvent
         else {"canonical_name": None, "raw_name": solvent_name},
-        "warnings": list(solvent_warnings) + list(stoich.warnings),
+        "warnings": pool_warnings,
+        "mixture_or_impurity_warning": bool(top_unexplained.get("mixture_or_impurity_warning")),
+        "unexplained_resonances": top_unexplained,
         "confidence_tier": "underdetermined" if n_eligible == 0 else confidence["tier"],
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
