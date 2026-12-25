@@ -833,11 +833,43 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
         "require_complete_stereo": payload["require_complete_stereo"],
         "allow_implicit_salt_split": payload["allow_implicit_salt_split"],
     }
+    spec_sha = sha256(spec_for_session)
+
+    # Validate existing session ownership and sample identity (formula/solvent) before
+    # running the sidecar so incompatible requests fail closed immediately.
+    if request.session_id is not None:
+        with registry_connection(write=False) as con:
+            has_table = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_sessions'"
+            ).fetchone()
+            if has_table is None:
+                raise ValueError("NMR verification session was not found")
+            existing = con.execute(
+                "SELECT id, formula, solvent FROM nmr_sessions WHERE id = ? AND owner = ?",
+                (request.session_id, owner),
+            ).fetchone()
+            if existing is None:
+                raise ValueError("NMR verification session was not found")
+            stored_formula = str(existing[1]).strip().replace(" ", "")
+            req_formula = str(request.formula).strip().replace(" ", "")
+            stored_solvent = str(existing[2]).strip().lower()
+            req_solvent = str(request.solvent).strip().lower()
+            if stored_formula != req_formula or stored_solvent != req_solvent:
+                raise ValueError(
+                    f"Session {request.session_id} expects formula={existing[1]!r} and "
+                    f"solvent={existing[2]!r}, got formula={request.formula!r} and "
+                    f"solvent={request.solvent!r}; start a new session for a different sample"
+                )
+
     sidecar = run_nmr_sidecar("verify_candidates", payload)
     result = sidecar["result"]
     provenance = dict(sidecar["provenance"])
     if linked_spectra:
         provenance["linked_spectra"] = linked_spectra
+    # Persist each evaluation's own immutable spectral specification so revised peak
+    # lists or engine re-runs within a session never misrepresent the scored evidence.
+    provenance["evaluation_spec"] = spec_for_session
+    provenance["evaluation_spec_sha256"] = spec_sha
     timestamp = now()
     eval_id = f"nmr_eval_{uuid.uuid4().hex[:12]}"
 
@@ -845,7 +877,7 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
         ensure_nmr_schema(con)
         if request.session_id is not None:
             row = con.execute(
-                "SELECT id FROM nmr_sessions WHERE id = ? AND owner = ?",
+                "SELECT id, formula, solvent FROM nmr_sessions WHERE id = ? AND owner = ?",
                 (request.session_id, owner),
             ).fetchone()
             if row is None:
@@ -870,7 +902,7 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
                     request.title,
                     request.formula,
                     request.solvent,
-                    sha256(spec_for_session),
+                    spec_sha,
                     request.engine,
                     1 if result.get("blind_isolation", True) else 0,
                     canonical(spec_for_session),
@@ -906,6 +938,8 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
         "observed_measurement": False,
         "session_id": session_id,
         "evaluation_id": eval_id,
+        "spec_sha256": spec_sha,
+        "spec": spec_for_session,
         "created_at": timestamp,
         "result": result,
         "provenance": provenance,
@@ -954,6 +988,26 @@ def get_nmr_session(owner: str, session_id: str) -> dict[str, Any]:
             (session_id, owner),
         ).fetchall()
 
+    session_spec = json.loads(row[7])
+    eval_entries = []
+    for er in eval_rows:
+        ev_prov = json.loads(er[7])
+        eval_entries.append(
+            {
+                "evaluation_id": er[0],
+                "request_sha256": er[1],
+                "response_sha256": er[2],
+                "engine": er[3],
+                "confidence_tier": er[4],
+                "abstain": bool(er[5]),
+                "spec": ev_prov.get("evaluation_spec", session_spec),
+                "spec_sha256": ev_prov.get("evaluation_spec_sha256", row[4]),
+                "result": json.loads(er[6]),
+                "provenance": ev_prov,
+                "created_at": er[8],
+            }
+        )
+
     return {
         "evidence_kind": "nmr_verification_session",
         "observed_measurement": False,
@@ -964,23 +1018,10 @@ def get_nmr_session(owner: str, session_id: str) -> dict[str, Any]:
         "spec_sha256": row[4],
         "engine": row[5],
         "blind_isolation": bool(row[6]),
-        "spec": json.loads(row[7]),
+        "spec": session_spec,
         "created_at": row[8],
         "updated_at": row[9],
-        "evaluations": [
-            {
-                "evaluation_id": er[0],
-                "request_sha256": er[1],
-                "response_sha256": er[2],
-                "engine": er[3],
-                "confidence_tier": er[4],
-                "abstain": bool(er[5]),
-                "result": json.loads(er[6]),
-                "provenance": json.loads(er[7]),
-                "created_at": er[8],
-            }
-            for er in eval_rows
-        ],
+        "evaluations": eval_entries,
         "comparisons": [
             {
                 "comparison_id": cr[0],
