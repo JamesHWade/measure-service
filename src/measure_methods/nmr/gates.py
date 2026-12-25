@@ -151,6 +151,7 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
     h_groups: dict[str, list[int]] = {}
     c_groups: dict[int, list[int]] = {}
     labile_h: list[int] = []
+    unbound_h: list[int] = []
 
     # Pre-probe geminal H pairs on carbons using Mislow-Raban prochiral CIP probing:
     # Deuterate one geminal H and compare the two configurations (CW vs CCW) at the
@@ -213,7 +214,11 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
         if z == 6:
             c_groups.setdefault(ranks_stereo[idx], []).append(idx)
         elif z == 1:
-            parent = atom.GetNeighbors()[0]
+            nbs = atom.GetNeighbors()
+            if not nbs:
+                unbound_h.append(idx)
+                continue
+            parent = nbs[0]
             is_labile = parent.GetAtomicNum() in {7, 8, 16}
             if is_labile:
                 labile_h.append(idx)
@@ -265,6 +270,8 @@ def perceive_topicity(mol: Any, solvent: SolventSpec | None = None) -> dict[str,
 
     return {
         "n_explicit_h": sum(g["n_protons"] for g in h_eq_list),
+        "n_unbound_h": len(unbound_h),
+        "unbound_h_indices": unbound_h,
         "n_h_groups": len(h_eq_list),
         "n_c_groups": len(c_eq_list),
         "n_labile_h": len(labile_h),
@@ -600,11 +607,16 @@ def evaluate_25_gates(
 
     # G15: Topicity & equivalence perception
     topicity = perceive_topicity(mol_no_h, solvent=solvent)
+    n_unbound_h = int(topicity.get("n_unbound_h", 0))
     add(
         "RDKIT_GATE_15",
         "constitutional",
-        topicity["n_explicit_h"] == counts.get("H", 0),
-        f"Topicity perceived {topicity['n_h_groups']} 1H and {topicity['n_c_groups']} 13C equivalence groups",
+        n_unbound_h == 0 and topicity["n_explicit_h"] == counts.get("H", 0),
+        (
+            f"Candidate contains {n_unbound_h} unbound hydrogen atom(s) without a parent atom"
+            if n_unbound_h > 0
+            else f"Topicity perceived {topicity['n_h_groups']} 1H and {topicity['n_c_groups']} 13C equivalence groups"
+        ),
     )
 
     # G16: Carbon signal-count feasibility (Guardrail #3: accidental overlap is

@@ -439,6 +439,7 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
         request.intensity,
         nucleus=request.nucleus,
         excluded_intervals=excluded,
+        frequency_mhz=float(request.frequency_mhz),
     )
     if request.nucleus == "1H":
         if request.initial_1h_peaks is not None:
@@ -450,7 +451,7 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
                     "shift_ppm": p["shift_ppm"],
                     "multiplicity": p.get("multiplicity"),
                     "integral_h": p.get("integral_h"),
-                    "j_hz": [],
+                    "j_hz": list(p.get("j_hz", [])),
                 }
                 for p in extracted["peaks"]
             ]

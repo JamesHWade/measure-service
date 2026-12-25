@@ -720,3 +720,42 @@ def test_partial_split_proton_group_integral_enforces_upper_bound_only():
         preds,
     )
     assert aligned_excess["mean_integral_rel_error"] == pytest.approx(0.5)
+
+
+def test_exchanged_only_protons_stay_excluded_and_unbound_hydrogens_fail_gate_cleanly():
+    # 1. Oxalic acid (C2H2O4) in D2O has only exchange-suppressed -COOH protons:
+    #    an observed 11.4 ppm peak must remain unmatched and force abstention.
+    verdict_ox = verify_candidate_pool(
+        formula="C2H2O4",
+        solvent_name="D2O",
+        experimental_1h_peaks=[{"shift_ppm": 11.4, "multiplicity": "s", "integral_h": 2.0}],
+        experimental_13c_peaks=[],
+        candidates=[{"label": "oxalic_acid", "structure": "O=C(O)C(=O)O"}],
+    )
+    top_ox = verdict_ox["leaderboard"][0]
+    assert top_ox["alignment_1h"]["n_matched"] == 0
+    assert top_ox["alignment_1h"]["n_unmatched_obs"] == 1
+    assert verdict_ox["abstain"] is True
+    assert verdict_ox["confidence_tier"] == "underdetermined"
+
+    # 2. Candidates with unbound hydrogens ([H+], CCO.[H+]) fail gates cleanly without
+    #    raising IndexError or aborting evaluation of valid siblings in the same pool.
+    verdict_pool = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[
+            {"label": "bare_proton", "structure": "[H+]"},
+            {"label": "protonated_mixture", "structure": "CCO.[H+]"},
+            {"label": "ethanol", "structure": "CCO"},
+        ],
+    )
+    by_lbl = {r["label"]: r for r in verdict_pool["leaderboard"]}
+    assert by_lbl["bare_proton"]["passed_constitutional"] is False
+    assert by_lbl["protonated_mixture"]["passed_constitutional"] is False
+    assert by_lbl["ethanol"]["passed_constitutional"] is True
+    assert verdict_pool["leaderboard"][0]["label"] == "ethanol"
