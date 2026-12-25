@@ -174,6 +174,7 @@ def _find_local_maxima_1d(
     return [
         {
             "index": pk["index"],
+            "raw_ppm": pk["raw_ppm"],
             "shift_ppm": pk["shift_ppm"],
             "intensity": pk["intensity"],
         }
@@ -283,8 +284,18 @@ def deconvolve_lorentzian_window(
         )
         # Rank detected peaks by intensity before applying max_components so
         # automatic fitting never drops a dominant resonance in favor of a weak high-ppm peak.
-        found_ranked = sorted(found, key=lambda p: (-float(p["intensity"]), -float(p["shift_ppm"])))
-        init_centers = [float(p["shift_ppm"]) for p in found_ranked[:max_components]]
+        # Use unrounded peak positions (raw_ppm / xs[index]) so high-resolution windows
+        # never round a seed outside [xs[0], xs[-1]] and invert optimizer bounds.
+        found_ranked = sorted(
+            found,
+            key=lambda p: (
+                -float(p["intensity"]),
+                -float(p.get("raw_ppm", xs[int(p["index"])])),
+            ),
+        )
+        init_centers = [
+            float(p.get("raw_ppm", xs[int(p["index"])])) for p in found_ranked[:max_components]
+        ]
     if not init_centers:
         best_i = max(range(n), key=lambda idx: ys[idx])
         init_centers = [xs[best_i]]
@@ -294,7 +305,7 @@ def deconvolve_lorentzian_window(
     # Initial baseline & component parameters: [b0, b1, (amp_k, center_k, gamma_k)...]
     b0_init = 0.5 * (ys[0] + ys[-1])
     b1_init = (ys[-1] - ys[0]) / span
-    lb_gamma = max(step * 0.5, 1e-4)
+    lb_gamma = max(step * 0.5, 1e-7)
     ub_gamma = max(0.35 * span, 0.02, lb_gamma * 4.0)
     default_gamma = max(
         lb_gamma,
@@ -319,7 +330,7 @@ def deconvolve_lorentzian_window(
         for c_idx in range(k_comp):
             amp = params[2 + 3 * c_idx]
             cen = params[3 + 3 * c_idx]
-            gam = max(params[4 + 3 * c_idx], 1e-6)
+            gam = max(params[4 + 3 * c_idx], 1e-9)
             g2 = gam * gam
             for i, x in enumerate(xs):
                 dx = x - cen

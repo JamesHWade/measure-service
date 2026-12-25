@@ -499,6 +499,43 @@ def test_v11_v12_v14_v17_v18_parity_invariance_enantiomer_and_standardization():
     assert "Exp 199.90 ppm" not in html_preserved
     assert "primary evaluation plots above were preserved unchanged" in html_preserved
 
+    # Overlapping proton peaks at identical obs_ppm with mixed None / non-None metadata
+    # must sort cleanly without TypeError when rendering a report with a comparison
+    overlap_h = [
+        {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+        {"shift_ppm": 2.05, "multiplicity": None, "integral_h": None},
+        {"shift_ppm": 2.05, "multiplicity": "s", "integral_h": 3.0},
+        {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0},
+    ]
+    eval_overlap = verify_candidate_pool(
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=overlap_h,
+        experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+        candidates=[{"label": "ea", "structure": "CCOC(=O)C"}],
+    )
+    cmp_overlap = compare_isomers_mcs_parity(
+        "CCOC(=O)C",
+        "CCC(=O)OC",
+        formula="C4H8O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=overlap_h,
+        experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+    )
+    html_overlap = render_nmr_report_html(
+        {
+            "result": eval_overlap,
+            "provenance": {
+                "request_sha256": "e" * 64,
+                "response_sha256": "f" * 64,
+                "sidecar_version": "0.1.0",
+            },
+        },
+        comparison_record={"result": cmp_overlap},
+    )
+    assert "Pairwise rdFMCS Localized Divergence Audit" in html_overlap
+    assert "primary evaluation plots above were preserved unchanged" not in html_overlap
+
 
 def test_live_sidecar_and_sota_5fold_refuses_silent_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
