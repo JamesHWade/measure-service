@@ -14,12 +14,14 @@ from typing import Any
 from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .scoring import (
+    SPLIT_LINES_PER_HETERONUCLEUS,
     _candidate_score,
     _merge_neural_metadata,
     _require_scipy,
     align_1h_hungarian,
     align_13c_hungarian,
     compute_open_world_confidence,
+    split_nuclei,
 )
 from .solvents import resolve_solvent
 from .spectra_1d import (
@@ -821,8 +823,13 @@ def verify_multimodal_candidate_pool(
                 neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
-            a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
-            het_13c_allowance = 4 * (int(counts.get("F", 0)) + int(counts.get("P", 0)))
+            a13c = align_13c_hungarian(
+                eff_13c_peaks,
+                sim["predicted_13c"],
+                excluded_intervals=excluded_13c_intervals,
+                n_split_nuclei=split_nuclei(counts),
+            )
+            het_13c_allowance = SPLIT_LINES_PER_HETERONUCLEUS * split_nuclei(counts)
             unexplained = detect_unexplained_resonances(
                 a1h,
                 a13c,

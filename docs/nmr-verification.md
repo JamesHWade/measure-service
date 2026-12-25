@@ -206,6 +206,31 @@ unique blind benchmark (`--suite 30`) plus 3 hard negative controls comparing
 ranking, multimodal 1D+2D+MS+IR elucidation, and de novo closed-loop critic
 recovery from wrong isomer seeds.
 
+## Number of carbon lines
+
+A 13C spectrum shows one line for each distinct carbon, so its line count is
+evidence about symmetry. A 1,4-disubstituted benzene ring gives four ring lines
+and its 1,2 and 1,3 isomers give six. Each line of disagreement costs a
+candidate 4 points, up to 20. Predicted lines inside `excluded_13c_intervals`
+are not counted, and each F or P atom allows four extra lines for coupling.
+
+The shift error alone does not capture this. It averages only the matched lines,
+so a candidate with too many distinct carbons can drop its worst ones.
+
+`scripts/evaluate_nmr_carbon_count.py` ranks measured nmrshiftdb2 spectra against
+positional isomers, using 13C shifts and the `physics_fallback` engine:
+
+| Spectra | Count | Chance | Without line count | With it |
+| --- | --- | --- | --- | --- |
+| 6–22 heavy atoms | 681 | 27% | 39% | 52% |
+| 23–40 heavy atoms, not used in tuning | 133 | 24% | 22% | 43% |
+| 23–40, one line removed from each | 133 | 24% | 23% | 41% |
+| 23–40, one impurity line added to each | 100 | 25% | 28% | 41% |
+
+The penalty was chosen on half of the first row. More than half of the positional
+isomers are still ranked wrongly, so treat a first place from 13C shifts alone as
+a lead. The spectra come from assigned shifts, which are tidier than a raw peak list.
+
 ## Scope limits
 
 - Public literature benchmarks such as the 20-compound set in Tavassol et al.
