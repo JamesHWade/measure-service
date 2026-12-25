@@ -777,9 +777,12 @@ def verify_multimodal_candidate_pool(
                 formal_charge=cand_formal_charge,
             )
             res_ir = score_vibrational_constraints(mol_no_h, ir_evidence)
-            if not has_usable_nmr:
+            is_stereo_eligible = (not require_complete_stereo) or bool(
+                gate_eval["passed_stereochemical"]
+            )
+            if not has_usable_nmr or not is_stereo_eligible:
                 # Never award a synthetic NMR baseline when only failed/missing/artifact
-                # NMR records were provided; force underdetermined abstention below.
+                # NMR records were provided or when required stereochemistry is incomplete.
                 base_1d_score = 0.0
                 combined = 0.0
             else:
@@ -787,7 +790,13 @@ def verify_multimodal_candidate_pool(
                 # whose 1H-only score hits the 85-pt cap retain strictly monotone
                 # multimodal discrimination inside [0, confidence_cap).
                 base_1d_uncapped = (
-                    _candidate_score(gate_eval, a1h, a13c, confidence_cap=100.0)
+                    _candidate_score(
+                        gate_eval,
+                        a1h,
+                        a13c,
+                        confidence_cap=100.0,
+                        require_complete_stereo=require_complete_stereo,
+                    )
                     if (has_1h or has_13c)
                     else 65.0
                 )
@@ -892,17 +901,25 @@ def verify_multimodal_candidate_pool(
         row["rank"] = rank
         row["posterior_probability"] = prob
 
-    confidence_tier = "underdetermined" if not has_usable_nmr else confidence["tier"]
-    abstain = (
-        not has_usable_nmr
-        or confidence_tier == "underdetermined"
-        or not any(r["passed_constitutional"] for r in evaluated)
+    n_eligible = sum(
+        1
+        for r in evaluated
+        if r["passed_constitutional"]
+        and (not require_complete_stereo or r["passed_stereochemical"])
     )
+    confidence_tier = (
+        "underdetermined" if (not has_usable_nmr or n_eligible == 0) else confidence["tier"]
+    )
+    abstain = not has_usable_nmr or confidence_tier == "underdetermined" or n_eligible == 0
     reasons: list[str] = []
     if not has_usable_nmr:
         reasons.append("No acquired, usable 1D or 2D NMR evidence was available")
     if not any(r["passed_constitutional"] for r in evaluated):
         reasons.append("No candidate passed all 19 constitutional hard RDKit gates")
+    elif require_complete_stereo and n_eligible == 0:
+        reasons.append(
+            "No candidate passed the required stereochemical completeness gate (require_complete_stereo=true)"
+        )
     if confidence_tier == "underdetermined":
         reasons.append("Open-world Student-t confidence tier is underdetermined")
     top_unexplained = (

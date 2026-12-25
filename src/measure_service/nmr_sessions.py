@@ -401,6 +401,14 @@ def _load_owned_spectrum_revision(
         ).fetchone()
     if rev_row is None:
         raise ValueError("Owned 1D NMR peak revision was not found")
+    loaded_peaks = json.loads(rev_row[3])
+    max_peaks = MAX_1H_PEAKS if expected_nucleus.upper() == "1H" else MAX_13C_PEAKS
+    if len(loaded_peaks) > max_peaks:
+        raise ValueError(
+            f"Linked 1D {expected_nucleus} peak revision {rev_row[0]} contains {len(loaded_peaks)} "
+            f"peaks, exceeding the {max_peaks}-peak verification limit; revise peaks to select "
+            "diagnostic resonances before verification"
+        )
     return {
         "spectrum_id": str(spec_row[0]),
         "nucleus": str(spec_row[1]),
@@ -446,6 +454,12 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
                 }
                 for p in extracted["peaks"]
             ]
+            if len(peaks_data) > MAX_1H_PEAKS:
+                raise ValueError(
+                    f"Automatic peak extraction detected {len(peaks_data)} 1H peaks, exceeding "
+                    f"the {MAX_1H_PEAKS}-peak limit; supply explicit initial_1h_peaks or clean/mask "
+                    "the trace before registration"
+                )
             source_kind = "auto_extracted"
     else:
         if request.initial_13c_peaks is not None:
@@ -453,6 +467,12 @@ def register_1d_nmr_spectrum(owner: str, request: NMRRegister1DSpectrumRequest) 
             source_kind = "caller_supplied_initial"
         else:
             peaks_data = [float(p["shift_ppm"]) for p in extracted["peaks"]]
+            if len(peaks_data) > MAX_13C_PEAKS:
+                raise ValueError(
+                    f"Automatic peak extraction detected {len(peaks_data)} 13C peaks, exceeding "
+                    f"the {MAX_13C_PEAKS}-peak limit; supply explicit initial_13c_peaks or clean/mask "
+                    "the trace before registration"
+                )
             source_kind = "auto_extracted"
 
     peaks_digest = sha256(peaks_data)

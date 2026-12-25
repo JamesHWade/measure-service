@@ -811,3 +811,83 @@ def test_edited_hsqc_omitted_signs_and_multimodal_nmr_impurity_abstain():
     )
     assert res_excl["mixture_or_impurity_warning"] is False
     assert res_excl["abstain"] is False
+
+
+@pytest.mark.nmr_backend
+def test_multimodal_enforces_require_complete_stereo_on_1d_and_2d_only():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr.forward import simulate_nmr_1d_2d
+    from measure_methods.nmr.solvents import resolve_solvent
+
+    solv, _ = resolve_solvent("CDCl3")
+    incomplete_smi = "CC(C)Cc1ccc(C(C)C(=O)O)cc1"  # Ibuprofen with unspecified stereocenter
+    complete_smi = "CC(C)Cc1ccc([C@@H](C)C(=O)O)cc1"  # (S)-Ibuprofen with explicit stereo
+    sim = simulate_nmr_1d_2d(complete_smi, solvent=solv, include_2d=True)
+    h1_obs = [
+        {
+            "shift_ppm": float(g["shift_ppm"]),
+            "multiplicity": g["multiplicity"],
+            "integral_h": float(g["n_protons"]),
+        }
+        for g in sim["predicted_1h"]
+        if not g.get("is_labile")
+    ]
+    c13_obs = [float(g["shift_ppm"]) for g in sim["predicted_13c"]]
+    hsqc_peaks = [
+        {
+            "f2_ppm": float(p["f2_1h_ppm"]),
+            "f1_ppm": float(p["f1_13c_ppm"]),
+            "sign": int(p.get("phase", 1)),
+        }
+        for p in (sim["correlations_2d"] or {}).get("hsqc", [])
+    ]
+    plane = {
+        "plane_id": "p_hsqc",
+        "experiment": "HSQC",
+        "sign_convention": "edited_ch_pos_ch2_neg",
+        "status": "acquired",
+        "cross_peaks": hsqc_peaks,
+    }
+    ms_ev = {"status": "acquired", "observed_mz": 205.1234, "adduct": "[M-H]-"}
+
+    # 1. Pool containing ONLY stereochemically incomplete candidates with require_complete_stereo=True
+    #    must zero scores and abstain in BOTH 1D+2D+MS and 2D-only modes.
+    for h1_in, c13_in in ((h1_obs, c13_obs), ([], [])):
+        res_inc = verify_multimodal_candidate_pool(
+            formula="C13H18O2",
+            solvent_name="CDCl3",
+            experimental_1h_peaks=h1_in,
+            experimental_13c_peaks=c13_in,
+            measured_2d_planes=[plane],
+            ms_evidence=ms_ev,
+            require_complete_stereo=True,
+            candidates=[{"label": "incomplete_ibu", "structure": incomplete_smi}],
+        )
+        assert res_inc["abstain"] is True
+        assert res_inc["confidence_tier"] == "underdetermined"
+        assert res_inc["leaderboard"][0]["passed_stereochemical"] is False
+        assert res_inc["leaderboard"][0]["score_1d"] == 0.0
+        assert res_inc["leaderboard"][0]["score"] == 0.0
+        assert any("stereochemical" in r.lower() for r in res_inc["abstention_reasons"])
+
+    # 2. When a complete stereoisomer is present alongside an incomplete one, the incomplete
+    #    candidate stays zeroed while the complete stereoisomer wins.
+    res_mixed = verify_multimodal_candidate_pool(
+        formula="C13H18O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=h1_obs,
+        experimental_13c_peaks=c13_obs,
+        measured_2d_planes=[plane],
+        ms_evidence=ms_ev,
+        require_complete_stereo=True,
+        candidates=[
+            {"label": "incomplete_ibu", "structure": incomplete_smi},
+            {"label": "complete_s_ibu", "structure": complete_smi},
+        ],
+    )
+    by_label = {r["label"]: r for r in res_mixed["leaderboard"]}
+    assert res_mixed["leaderboard"][0]["label"] == "complete_s_ibu"
+    assert by_label["incomplete_ibu"]["score"] == 0.0
+    assert by_label["complete_s_ibu"]["score"] > 70.0
+    assert res_mixed["abstain"] is False
