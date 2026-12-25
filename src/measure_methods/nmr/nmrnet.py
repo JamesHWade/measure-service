@@ -22,14 +22,27 @@ from typing import Any
 # Default manifest schema written by scripts/download_nmrnet_weights.py
 NMRNET_MANIFEST_SCHEMA = "measure-nmrnet-manifest/1"
 _SHA256_HEX_CHARS = frozenset("0123456789abcdef")
+_DIGEST_CACHE: dict[tuple[str, int, int, int], str] = {}
 
 
-def _sha256_file(path: Path) -> str:
+def _hash_file_bytes(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _sha256_file(path: Path, *, use_cache: bool = True) -> str:
+    st = path.stat()
+    stat_key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+    if use_cache:
+        cached = _DIGEST_CACHE.get(stat_key)
+        if cached is not None:
+            return cached
+    digest = _hash_file_bytes(path)
+    _DIGEST_CACHE[stat_key] = digest
+    return digest
 
 
 def _resolve_within_root(root: Path, rel: str, label: str) -> Path:
@@ -41,7 +54,13 @@ def _resolve_within_root(root: Path, rel: str, label: str) -> Path:
     return candidate
 
 
-def _verify_file_digest(path: Path, expected_sha256: Any, label: str) -> str:
+def _verify_file_digest(
+    path: Path,
+    expected_sha256: Any,
+    label: str,
+    *,
+    use_cache: bool = True,
+) -> str:
     if not isinstance(expected_sha256, str):
         raise RuntimeError(
             f"NMRNet {label} is missing a recorded SHA-256 digest in manifest.json; "
@@ -53,7 +72,7 @@ def _verify_file_digest(path: Path, expected_sha256: Any, label: str) -> str:
             f"NMRNet {label} has a malformed SHA-256 digest in manifest.json; "
             "refusing to load unverified weights"
         )
-    actual = _sha256_file(path)
+    actual = _sha256_file(path, use_cache=use_cache)
     if actual != expected:
         raise RuntimeError(
             f"NMRNet {label} SHA-256 digest mismatch (expected {expected[:16]}, got {actual[:16]}); "
@@ -469,7 +488,12 @@ class _LoadedEnsemble:
         if not dict_path.is_file():
             raise RuntimeError(f"NMRNet dictionary file {dict_rel!r} missing under {root}")
         if "dict_sha256" in manifest:
-            _verify_file_digest(dict_path, manifest.get("dict_sha256"), f"dictionary {dict_rel!r}")
+            _verify_file_digest(
+                dict_path,
+                manifest.get("dict_sha256"),
+                f"dictionary {dict_rel!r}",
+                use_cache=False,
+            )
         dict_lines = [
             line.strip().split()[0]
             for line in dict_path.read_text(encoding="utf-8").splitlines()
@@ -498,7 +522,9 @@ class _LoadedEnsemble:
                     raise RuntimeError(
                         f"NMRNet checkpoint {rel!r} listed in manifest.json is missing under {root}"
                     )
-                _verify_file_digest(pt_path, fmeta.get("sha256"), f"checkpoint {rel!r}")
+                _verify_file_digest(
+                    pt_path, fmeta.get("sha256"), f"checkpoint {rel!r}", use_cache=False
+                )
                 sd = torch.load(pt_path, map_location="cpu", weights_only=True)
                 # Promote float16 storage weights to float32 for numerically exact MPS/CPU inference
                 sd_f32 = {k: (v.float() if v.is_floating_point() else v) for k, v in sd.items()}
@@ -620,7 +646,8 @@ def _get_loaded_ensemble(checkpoint_dir: str | Path | None = None) -> _LoadedEns
     root = Path(status.checkpoint_dir)
     manifest_text = (root / "manifest.json").read_text(encoding="utf-8")
     manifest = json.loads(manifest_text)
-    cache_key = (str(root), status.device, str(hash(manifest_text)))
+    manifest_sha = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
+    cache_key = (str(root), status.device, manifest_sha)
     cached = _ENSEMBLE_CACHE.get(cache_key)
     if cached is not None:
         return cached

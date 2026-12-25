@@ -262,3 +262,24 @@ def test_sota_5fold_verifies_checkpoint_and_dict_sha256_before_loading(tmp_path,
     assert "SHA-256 digest mismatch" in st_bad_dict.reason
     with pytest.raises(RuntimeError, match="SHA-256 digest mismatch"):
         simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
+
+    # 3. Warm multi-candidate inference reuses stat-validated cached digests without
+    #    rehashing every checkpoint file on each candidate simulation.
+    from measure_methods.nmr import nmrnet as nmrnet_mod
+
+    ckpt_warm = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_warm_cache")
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_warm))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+    simulate_nmr_1d_2d("CCO", engine="sota_5fold", include_2d=False)
+
+    hash_calls: list[Path] = []
+    orig_hash = nmrnet_mod._hash_file_bytes
+
+    def _counting_hash(path: Path) -> str:
+        hash_calls.append(path)
+        return orig_hash(path)
+
+    monkeypatch.setattr(nmrnet_mod, "_hash_file_bytes", _counting_hash)
+    simulate_nmr_1d_2d("CCCO", engine="sota_5fold", include_2d=False)
+    simulate_nmr_1d_2d("CCCCO", engine="sota_5fold", include_2d=False)
+    assert hash_calls == []
