@@ -572,3 +572,29 @@ def test_nonuniform_ppm_axis_derives_local_linewidth_bounds(monkeypatch):
     assert fit_py["solver"] == "pure_python_coordinate_descent"
     assert fit_py["r_squared"] > 0.99
     assert fit_py["unexplained_residual_peak"] is False
+
+
+@pytest.mark.nmr_backend
+def test_excess_13c_impurity_preserves_mixture_warning_when_gate16_fails():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr.scoring import verify_candidate_pool
+
+    # Ethanol (C2H6O, 2 carbons) with a third unmasked 13C impurity peak at 30.0 ppm:
+    # RDKIT_GATE_16 fails cleanly AND mixture_or_impurity_warning must still surface.
+    res = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 30.0, 18.4],
+        candidates=[{"label": "ethanol", "structure": "CCO"}],
+    )
+    assert res["abstain"] is True
+    assert res["leaderboard"][0]["passed_constitutional"] is False
+    assert res["mixture_or_impurity_warning"] is True
+    assert res["unexplained_resonances"]["has_unexplained_resonances"] is True
+    assert res["unexplained_resonances"]["warning"] is not None
+    assert any("mixture or impurity" in r for r in res["abstention_reasons"])
