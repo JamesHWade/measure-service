@@ -19,6 +19,7 @@ Provides three composable pure-chemistry building blocks inside ``measure_method
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from .forward import simulate_nmr_1d_2d
@@ -31,7 +32,7 @@ from .multimodal import (
 )
 from .scoring import align_1h_hungarian, align_13c_hungarian, verify_candidate_pool
 from .solvents import resolve_solvent
-from .stoichiometry import summarize_stoichiometry
+from .stoichiometry import format_hill_formula, summarize_stoichiometry
 
 
 def diagnose_candidate_residuals(
@@ -330,15 +331,28 @@ def diagnose_candidate_residuals(
     }
 
 
+def _normalize_target_formula(formula: str) -> str:
+    """Normalize molecular formulas (including RDKit multi-charge suffixes like C4H14N2+2)."""
+    text = formula.strip()
+    m = re.fullmatch(r"([A-Za-z0-9]+)([+-])(\d+)", text)
+    if m:
+        text = f"[{m.group(1)}]{m.group(3)}{m.group(2)}"
+    return summarize_stoichiometry(text).normalized_formula
+
+
 def _mol_canonical_key(Chem: Any, mol: Any) -> tuple[str, str, str] | None:
     try:
         m_copy = Chem.Mol(mol)
         Chem.SanitizeMol(m_copy)
         smi = Chem.MolToSmiles(m_copy, isomericSmiles=True, canonical=True)
         ik = Chem.MolToInchiKey(m_copy)
-        from rdkit.Chem import rdMolDescriptors
-
-        form = rdMolDescriptors.CalcMolFormula(m_copy)
+        m_h = Chem.AddHs(m_copy)
+        counts: dict[str, int] = {}
+        for atom in m_h.GetAtoms():
+            sym = atom.GetSymbol()
+            counts[sym] = counts.get(sym, 0) + 1
+        charge = int(Chem.GetFormalCharge(m_h))
+        form = format_hill_formula(counts, charge)
         return smi, ik, form
     except Exception:
         return None
@@ -820,9 +834,7 @@ def propose_structural_refinements(
     if seed_key is None:
         return []
     seed_smi, seed_ik, seed_formula = seed_key
-    target_formula = (
-        summarize_stoichiometry(formula).normalized_formula if formula is not None else seed_formula
-    )
+    target_formula = _normalize_target_formula(formula) if formula is not None else seed_formula
 
     # Order mutation families according to critic diagnosis hypotheses when provided
     preferred_ops: list[str] = []

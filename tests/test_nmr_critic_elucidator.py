@@ -314,3 +314,42 @@ def test_elucidate_closed_loop_preserves_unnamed_molblock_header_lines():
         seed_rows = [r for r in res["verdict"]["leaderboard"] if "seed_mb" in r["aliases"]]
         assert len(seed_rows) == 1
         assert seed_rows[0]["refinement_lineage"]["mutation_operator"] == "seed"
+
+
+@pytest.mark.nmr_backend
+def test_charged_seed_refinement_normalizes_formulas_consistently():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+
+    # Protonated n-butylammonium C4H12N+ vs isobutylammonium / sec-butylammonium isomers
+    seed = "CCCC[NH3+]"
+    for form_in in ("[C4H12N]+", "C4H12N+", None):
+        props = propose_structural_refinements(seed, formula=form_in, max_proposals=16)
+        assert len(props) >= 1
+        assert all(p["formula"] == "[C4H12N]+" for p in props)
+
+    # Closed-loop refinement with a charged seed and omitted formula must explore neighbors
+    # rather than rejecting all proposals on C4H12N+ vs [C4H12N]+ mismatch.
+    res = elucidate_closed_loop(
+        seed_structures=[{"label": "n_butylammonium", "structure": seed}],
+        solvent_name="D2O",
+        formula=None,
+        experimental_1h_peaks=[
+            {"shift_ppm": 2.95, "multiplicity": "t", "integral_h": 2.0},
+            {"shift_ppm": 1.60, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 1.35, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 0.90, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[39.5, 29.2, 19.4, 13.1],
+        engine="physics_fallback",
+        max_rounds=1,
+        beam_width=1,
+    )
+    assert res["n_total_candidates"] >= 2
+
+    # Doubly charged RDKit formula string ("C4H14N2+2") normalizes cleanly too
+    props_2plus = propose_structural_refinements(
+        "[NH3+]CCCC[NH3+]", formula="C4H14N2+2", max_proposals=16
+    )
+    assert len(props_2plus) >= 1
+    assert all(p["formula"] == "[C4H14N2]2+" for p in props_2plus)
