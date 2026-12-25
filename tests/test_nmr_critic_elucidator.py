@@ -280,3 +280,37 @@ def test_mcp_critic_tools_end_to_end_and_strict_specimen_validation(tmp_path, mo
                 plane_2d_ids=[plane_id],
             ),
         )
+
+
+@pytest.mark.nmr_backend
+def test_elucidate_closed_loop_preserves_unnamed_molblock_header_lines():
+    Chem = pytest.importorskip("rdkit.Chem")
+    pytest.importorskip("scipy")
+
+    # Chem.MolToMolBlock() emits a leading blank title line ("\n     RDKit...") which
+    # is part of the positional V2000 header and must not be stripped away.
+    wrong_seed_mol = Chem.MolFromSmiles("CCC(=O)OC")  # methyl propanoate
+    molblock = Chem.MolToMolBlock(wrong_seed_mol)
+    assert molblock.startswith("\n")
+
+    for fmt in ("molblock", "auto"):
+        res = elucidate_closed_loop(
+            seed_structures=[{"label": "seed_mb", "structure": molblock, "input_format": fmt}],
+            solvent_name="CDCl3",
+            formula="C4H8O2",
+            experimental_1h_peaks=[
+                {"shift_ppm": 4.12, "multiplicity": "q", "integral_h": 2.0},
+                {"shift_ppm": 2.04, "multiplicity": "s", "integral_h": 3.0},
+                {"shift_ppm": 1.26, "multiplicity": "t", "integral_h": 3.0},
+            ],
+            experimental_13c_peaks=[171.1, 60.4, 21.0, 14.2],
+            engine="physics_fallback",
+            max_rounds=2,
+            beam_width=2,
+        )
+        assert res["initial_top1_smiles"] == "CCC(=O)OC"
+        assert res["final_top1_smiles"] == "CCOC(C)=O"
+        assert res["score_gain"] > 10.0
+        seed_rows = [r for r in res["verdict"]["leaderboard"] if "seed_mb" in r["aliases"]]
+        assert len(seed_rows) == 1
+        assert seed_rows[0]["refinement_lineage"]["mutation_operator"] == "seed"

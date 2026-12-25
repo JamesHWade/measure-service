@@ -934,7 +934,9 @@ def elucidate_closed_loop(
     pool_by_struct: dict[str, dict[str, Any]] = {}
     lineage: dict[str, dict[str, Any]] = {}
     for idx, item in enumerate(seed_structures):
-        s = str(item["structure"]).strip()
+        s = str(item["structure"])
+        if not s.strip():
+            raise ValueError("Seed structure must be a non-empty string")
         lbl = str(item.get("label") or f"seed-{idx + 1}")
         pool_by_struct[s] = {
             "label": lbl,
