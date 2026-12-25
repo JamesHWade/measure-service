@@ -495,6 +495,13 @@ def test_boltzmann_r6_noesy_and_stereoisomer_critic_prioritization():
     but_props = propose_structural_refinements("CCCCO", formula="C4H10O", max_proposals=24)
     assert any(p["structure"] == "CCC(C)O" for p in but_props)
 
+    # 6. Moving a substituent off a bracketed chiral ring carbon clears explicit-H/radical
+    #    flags so carvone is cleanly proposed from its C4-isopropenyl regioisomer.
+    carv_seed = "C=C(C)[C@@H]1C=C(C)C(=O)CC1"
+    carv_ik14 = Chem.MolToInchiKey(Chem.MolFromSmiles("C=C(C)[C@@H]1CC=C(C)C(=O)C1")).split("-")[0]
+    carv_props = propose_structural_refinements(carv_seed, formula="C10H14O", max_proposals=32)
+    assert any(p["inchikey_14"] == carv_ik14 for p in carv_props)
+
 
 @pytest.mark.nmr_backend
 def test_live_r_measure_export_bundle_imports_into_mcp_atomically(tmp_path, monkeypatch):

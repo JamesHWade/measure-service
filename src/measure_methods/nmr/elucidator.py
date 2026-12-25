@@ -447,6 +447,12 @@ def _propose_ring_positional_swaps(Chem: Any, mol: Any) -> list[tuple[str, Any]]
                 rw = Chem.RWMol(mol)
                 rw.RemoveBond(src_r, ext_idx)
                 rw.AddBond(dst_r, ext_idx, Chem.BondType.SINGLE)
+                for idx_touch in (src_r, dst_r):
+                    a_t = rw.GetAtomWithIdx(idx_touch)
+                    if a_t.GetAtomicNum() == 6:
+                        a_t.SetNoImplicit(False)
+                        a_t.SetNumExplicitHs(0)
+                        a_t.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
                 if orig_dir != Chem.BondDir.NONE:
                     new_b = rw.GetBondBetweenAtoms(dst_r, ext_idx)
                     if new_b is not None:

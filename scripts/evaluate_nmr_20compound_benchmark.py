@@ -976,7 +976,7 @@ STEREO_10_CASES: tuple[dict[str, Any], ...] = (
         "case_id": "29_carvone",
         "true_label": "carvone",
         "true_smiles": "C=C(C)[C@@H]1CC=C(C)C(=O)C1",
-        "wrong_seed": "C=C(C)[C@@H]1CC(=O)C(C)=CC1",
+        "wrong_seed": "C=C(C)[C@@H]1C=C(C)C(=O)CC1",
         "formula": "C10H14O",
         "solvent": "CDCl3",
         "peaks_1h": [
@@ -1095,6 +1095,16 @@ def _eval_engine_suite(
             if require_stereo_match:
                 return str(row.get("inchikey_27", "")) in {true_ik27, mirror_ik27}
             return str(row.get("inchikey_14", "")) == true_ik14
+
+        # Verify that the closed-loop refinement seed genuinely fails the match predicate
+        # before any refinement runs (never allow an already-matching seed to inflate recovery).
+        seed_ik27 = _ik27(case["wrong_seed"])
+        seed_row = {"inchikey_27": seed_ik27, "inchikey_14": seed_ik27.split("-")[0]}
+        if _is_match(seed_row):
+            raise ValueError(
+                f"Benchmark case {case['case_id']!r} has wrong_seed {case['wrong_seed']!r} "
+                f"that already satisfies the match predicate for {true_smi!r}"
+            )
 
         # 1. Forward shift MAE on true structure
         sim = simulate_nmr_1d_2d(true_smi, solvent=solv, engine=engine, include_2d=False)
