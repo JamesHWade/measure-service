@@ -598,3 +598,52 @@ def test_excess_13c_impurity_preserves_mixture_warning_when_gate16_fails():
     assert res["unexplained_resonances"]["has_unexplained_resonances"] is True
     assert res["unexplained_resonances"]["warning"] is not None
     assert any("mixture or impurity" in r for r in res["abstention_reasons"])
+
+
+@pytest.mark.nmr_backend
+def test_heteronuclear_19f_13c_splitting_does_not_trigger_false_mixture_abstention():
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    from measure_methods.nmr.scoring import verify_candidate_pool
+
+    # Fluorobenzene (C6H5F): 6 carbons with 19F-13C doublet splitting produces 7 observed
+    # 13C lines (within Gate 16's +4 allowance for F). The single extra split line must NOT
+    # trigger a false mixture/impurity warning or forced mixture abstention.
+    res = verify_candidate_pool(
+        formula="C6H5F",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 7.34, "multiplicity": "m", "integral_h": 2.0},
+            {"shift_ppm": 7.13, "multiplicity": "m", "integral_h": 1.0},
+            {"shift_ppm": 7.05, "multiplicity": "m", "integral_h": 2.0},
+        ],
+        experimental_13c_peaks=[163.8, 162.1, 130.1, 130.0, 124.1, 115.6, 115.4],
+        candidates=[{"label": "fluorobenzene", "structure": "Fc1ccccc1"}],
+    )
+    assert res["leaderboard"][0]["passed_constitutional"] is True
+    assert res["mixture_or_impurity_warning"] is False
+    assert res["unexplained_resonances"]["heteronuclear_13c_splitting_explained"] == 1
+    assert not any("mixture or impurity" in r for r in res["abstention_reasons"])
+
+    # Exceeding the +4 heteronuclear allowance (11 lines > 6 + 4) still flags a mixture
+    res_excess = verify_candidate_pool(
+        formula="C6H5F",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[{"shift_ppm": 7.2, "integral_h": 5.0}],
+        experimental_13c_peaks=[
+            163.8,
+            162.1,
+            130.1,
+            130.0,
+            124.1,
+            115.6,
+            115.4,
+            50.0,
+            40.0,
+            30.0,
+            20.0,
+        ],
+        candidates=[{"label": "fluorobenzene", "structure": "Fc1ccccc1"}],
+    )
+    assert res_excess["abstain"] is True
+    assert res_excess["mixture_or_impurity_warning"] is True

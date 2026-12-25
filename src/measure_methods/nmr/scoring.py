@@ -934,6 +934,7 @@ def verify_candidate_pool(
             if gate16_failed and topicity_info
             else None
         )
+        het_13c_allowance = 4 * (int(stoich.counts.get("F", 0)) + int(stoich.counts.get("P", 0)))
         unexplained = detect_unexplained_resonances(
             a1h,
             a13c,
@@ -941,6 +942,7 @@ def verify_candidate_pool(
             excluded_13c_intervals=excluded_13c_intervals or (),
             observed_13c_peaks=experimental_13c_peaks if gate16_failed else (),
             candidate_total_carbons=cand_total_c,
+            allowed_extra_13c_lines=het_13c_allowance,
         )
         row_entry = {
             "label": label,
