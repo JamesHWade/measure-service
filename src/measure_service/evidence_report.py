@@ -25,7 +25,27 @@ _PEAK_REQUIRED_FIELDS = (
     "right_base",
     "area",
 )
-_PEAK_OPTIONAL_FIELDS = ("prominence",)
+_PEAK_OPTIONAL_FIELDS = (
+    "prominence",
+    "fwhm",
+    "width_05",
+    "width_10",
+    "width_base",
+    "tailing_factor",
+    "asymmetry",
+    "plates",
+    "plates_tangent",
+    "plates_foley_dorsey",
+    "resolution",
+    "peak_valley_ratio",
+    "retention_factor",
+    "selectivity",
+    "snr",
+    "snr_mad",
+    "saturated",
+    "cluster_id",
+    "fit_model_name",
+)
 _TRACE_FIELDS = (
     "analysis_id",
     "evidence_sha256",
@@ -108,6 +128,7 @@ def _csv_value(name: str, value: Any) -> str:
         "area_unit",
         "peak_id",
         "area_basis",
+        "fit_model_name",
     }:
         return _csv_text(value)
     return _number(value)
@@ -431,6 +452,24 @@ def _peak_heading(field: str, axis_unit: Any, signal_unit: Any) -> str:
         "right_base": f"Right boundary ({axis})",
         "area": f"Area ({signal} * {axis})",
         "prominence": f"Prominence ({signal})",
+        "fwhm": f"FWHM ({axis})",
+        "width_05": f"Width at 5% height ({axis})",
+        "width_10": f"Width at 10% height ({axis})",
+        "width_base": f"Baseline width ({axis})",
+        "tailing_factor": "Tailing factor (USP)",
+        "asymmetry": "Asymmetry factor (EP)",
+        "plates": "Plates (USP/half-height)",
+        "plates_tangent": "Plates (tangent)",
+        "plates_foley_dorsey": "Plates (Foley-Dorsey)",
+        "resolution": "Resolution (USP)",
+        "peak_valley_ratio": "Peak-to-valley ratio",
+        "retention_factor": "Retention factor (k')",
+        "selectivity": "Selectivity (alpha)",
+        "snr": "Signal-to-noise ratio",
+        "snr_mad": "Signal-to-noise ratio (MAD)",
+        "saturated": "Saturated",
+        "cluster_id": "Cluster ID",
+        "fit_model_name": "Fit model",
         "area_basis": "Area basis",
     }
     return headings[field]
