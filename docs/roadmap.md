@@ -7,16 +7,27 @@ maps the manuscript, supplement and source findings to the existing issues.
 Those scientific findings remain the reference. Service work is tracked here;
 backend and scientific-audit issues remain in the R repositories.
 
+## Planning the next measurement
+
+The [measurement planning proposal](measurement-planning.md) starts with a
+read-only replay of the evidence behind a decision. In an externally planned
+study the planner owns the campaign, proposals, resource limits and stopping
+rule. This service retains attempts, actual conditions, analytical results and
+their uncertainty. The local synthetic benchmark remains independent.
+
 ## Next service increments
 
 | Increment | Deliverable | Acceptance evidence | Existing planning |
 | --- | --- | --- | --- |
 | Independent package | Installed MCP service, packaged worker, executable examples and explicit deployment limits | Wheel installation outside the checkout; contract and R integration tests; Air/Jarl checks | [#1](https://github.com/JamesHWade/measure-service/issues/1), [#2](https://github.com/JamesHWade/measure-service/issues/2) |
-| BO adapter | Versioned campaign/objective contracts and an optimizer adapter using immutable outcome snapshots | Replay a small campaign; duplicate delivery does not consume an outcome twice; failures/censoring and evaluator origins survive round trips | [#3](https://github.com/JamesHWade/measure-service/issues/3), [#93](https://github.com/JamesHWade/measure/issues/93), [#6](https://github.com/JamesHWade/measure-service/issues/6) |
-| Durable campaign loop | Persisted proposal, attempt, analysis and consumption states, with recovery | Restart between each stage; reconcile partial failures; distinguish transport retries from new physical attempts | [#7](https://github.com/JamesHWade/measure-service/issues/7) |
+| BO adapter | Negotiate planner capabilities and inspect an exact campaign revision and evidence snapshot without writing | Preserve origin, failures and censoring while leaving campaign state and budget unchanged | [#3](https://github.com/JamesHWade/measure-service/issues/3), [#93](https://github.com/JamesHWade/measure/issues/93), [#6](https://github.com/JamesHWade/measure-service/issues/6) |
+| Durable campaign loop | Bind an external action to an owned design, attempt, analysis, snapshot and planner receipt | Reconcile a lost acknowledgement once and distinguish a corrected analysis from a new attempt | [#4](https://github.com/JamesHWade/measure-service/issues/4), [#7](https://github.com/JamesHWade/measure-service/issues/7) |
 | Data and batch infrastructure | Authenticated asset ingestion, bounded jobs and campaign snapshots | Ownership checks on every artifact link; stable snapshot contents; restart/cancellation behavior documented and tested | [#87](https://github.com/JamesHWade/measure/issues/87), [#11](https://github.com/JamesHWade/measure-service/issues/11), [#107](https://github.com/JamesHWade/measure/issues/107) |
 | Evidence views | Inspectable methods, traces, assignments, warnings and exportable lineage | Trace an exported objective back to exact input, analysis and outcome revisions | [#10](https://github.com/JamesHWade/measure-service/issues/10) |
+| NMR experiment choice | Return predicted observables, detectability and limitations for each hypothesis and action | Check calibration on hidden planes and compare with a fixed order and stopping | [#175](https://github.com/JamesHWade/measure-service/issues/175) |
+| Sparse acquisition replay | Reveal feasible blocks under a shared time limit | Compare decision quality and time with fixed schedules on held-out data | [#176](https://github.com/JamesHWade/measure-service/issues/176) |
 | Optional execution adapters | Device-specific command/observation adapters kept separate from scientific methods | Simulator/fake-device tests followed by named instrument qualification; no claim based only on a mock | [#9](https://github.com/JamesHWade/measure-service/issues/9) |
+| Cross-technique decisions | After paired validation, test when to add Raman to FTIR | Compare with both fixed strategies at matched coverage and account for failed acquisitions | [#136](https://github.com/JamesHWade/measure-service/issues/136) |
 
 The [bounded synthetic campaign loop](campaign-runtime.md) now records exactly
 which immutable outcomes produced each suggestion. Its optional BO-MCP adapter
@@ -78,7 +89,7 @@ exist merely because it appears here.
 | Cross-run identity | UV/MS/rank/area matching, correspondence graphs and ambiguous assignments | Versioned assignment evidence and correction history | [#98](https://github.com/JamesHWade/measure/issues/98) |
 | Retention models | LSS/QSS/Neue–Kuss, transport/width models, fitting and identifiability checks | Named model profiles, training snapshots and simulator provenance | [#100](https://github.com/JamesHWade/measure/issues/100), [#108](https://github.com/JamesHWade/measure/issues/108) |
 | Chromatography objectives | Resolution, analyte count, runtime, feasibility and method constraints | Versioned extraction rules and objective-to-evidence links | [#92](https://github.com/JamesHWade/measure/issues/92), [#93](https://github.com/JamesHWade/measure/issues/93) |
-| Cost-aware multi-fidelity BO | Qualified simulation and discrepancy diagnostics | Cost/fidelity accounting, physical-data refits and optimizer protocol | [#13](https://github.com/JamesHWade/measure-service/issues/13) |
+| Cost-aware multi-fidelity BO | Qualified simulation and discrepancy diagnostics | Report actual costs and simulator lineage for planner decisions and physical-data refits | [#13](https://github.com/JamesHWade/measure-service/issues/13) |
 | Exchange and native inputs | Explicit readers/writers and unit-aware gradient models | Authenticated ingestion and round-trip provenance | [#107](https://github.com/JamesHWade/measure/issues/107) |
 | Knowledge-guided diagnostics | Scientific failure modes and interpretable model diagnostics | Evidence-backed suggestions with stated assumptions | [#8](https://github.com/JamesHWade/measure-service/issues/8) |
 | Benchmarks and demonstrations | Ground truth, representative mixtures and reference tolerances | Replayable campaign records, baselines and complete failures | [#5](https://github.com/JamesHWade/measure-service/issues/5), [#12](https://github.com/JamesHWade/measure-service/issues/12) |
