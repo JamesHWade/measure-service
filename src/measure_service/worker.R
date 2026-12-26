@@ -964,38 +964,20 @@ batch_quantitation <- function(input) {
     }
   }
 
-  # Inverse-regression standard error for calibrated concentrations (delta method)
+  # Export fitted calibration covariance so measure_methods computes inverse-regression SE
   sigma_fit <- batch$calibration$diagnostics$sigma
   vc <- tryCatch(stats::vcov(fit), error = function(e) NULL)
-  conc_se <- rep(NA_real_, nrow(rows))
-  if (
+  cal_covariance <- if (
     !is.null(vc) &&
-      is.finite(sigma_fit) &&
-      fit$df.residual > 0L &&
       all(c("(Intercept)", "nominal_conc") %in% rownames(vc))
   ) {
-    for (idx in seq_len(nrow(rows))) {
-      x_hat <- rows$estimated_conc[idx]
-      if (!is.finite(x_hat)) {
-        next
-      }
-      w_hat <- switch(
-        method$weighting,
-        none = 1,
-        "1/x" = if (x_hat > 0) 1 / x_hat else NA_real_,
-        "1/x2" = if (x_hat > 0) 1 / x_hat^2 else NA_real_
-      )
-      if (!is.finite(w_hat) || w_hat <= 0) {
-        next
-      }
-      var_mean <- vc["(Intercept)", "(Intercept)"] +
-        2 * x_hat * vc["(Intercept)", "nominal_conc"] +
-        x_hat^2 * vc["nominal_conc", "nominal_conc"]
-      var_resp <- sigma_fit^2 / w_hat + max(var_mean, 0)
-      se_inj <- sqrt(var_resp) / slope
-      dil <- number(injections[[idx]]$dilution_factor)
-      conc_se[idx] <- se_inj * if (is.finite(dil)) dil else 1
-    }
+    list(
+      intercept = unname(vc["(Intercept)", "(Intercept)"]),
+      slope = unname(vc["nominal_conc", "nominal_conc"]),
+      intercept_slope = unname(vc["(Intercept)", "nominal_conc"])
+    )
+  } else {
+    NULL
   }
 
   inj_df <- data.frame(
@@ -1014,7 +996,6 @@ batch_quantitation <- function(input) {
     peak_area = rows$area,
     injected_concentration = rows$estimated_conc,
     reported_concentration = rows$reported_conc,
-    concentration_se = conc_se,
     deviation_percent = rows$deviation_pct,
     saturated = saturated_flags
   )
@@ -1035,6 +1016,7 @@ batch_quantitation <- function(input) {
       r_squared = batch$calibration$diagnostics$r_squared,
       residual_standard_error = sigma_fit,
       residual_degrees_of_freedom = fit$df.residual,
+      covariance = cal_covariance,
       standards_fitted = stats::nobs(fit),
       standards_declared = sum(rows$injection_type == "standard"),
       lowest_standard = min(fitted),
@@ -1529,10 +1511,14 @@ analyze <- function(input) {
         model = overlap_mode,
         measures_col = "signal"
       )
-      if (
-        isTRUE(method$cluster_deconvolution) &&
-          "cluster" %in% names(formals(measure::step_measure_peaks_deconvolve))
-      ) {
+      if (isTRUE(method$cluster_deconvolution)) {
+        if (
+          !"cluster" %in% names(formals(measure::step_measure_peaks_deconvolve))
+        ) {
+          stop(
+            "The installed measure backend does not support cluster_deconvolution (requires step_measure_peaks_deconvolve(cluster = TRUE))."
+          )
+        }
         deconv_args$cluster <- TRUE
       }
       rec <- do.call(measure::step_measure_peaks_deconvolve, deconv_args)
@@ -1544,10 +1530,12 @@ analyze <- function(input) {
       baseline = method$integration_baseline
     )
     skim_mode <- if (is.null(method$skim)) "none" else method$skim
-    if (
-      !identical(skim_mode, "none") &&
-        "skim" %in% names(formals(measure::step_measure_peaks_integrate))
-    ) {
+    if (!identical(skim_mode, "none")) {
+      if (!"skim" %in% names(formals(measure::step_measure_peaks_integrate))) {
+        stop(
+          "The installed measure backend does not support rider-peak skimming (requires step_measure_peaks_integrate(skim = ...))."
+        )
+      }
       int_args$skim <- skim_mode
       int_args$skim_ratio <- if (is.null(method$skim_ratio)) {
         10
@@ -1556,10 +1544,14 @@ analyze <- function(input) {
       }
     }
     rec <- do.call(measure::step_measure_peaks_integrate, int_args)
-    if (
-      isTRUE(method$include_sst) &&
-        "dead_time" %in% names(formals(measure::step_measure_peaks_properties))
-    ) {
+    if (isTRUE(method$include_sst)) {
+      if (
+        !"dead_time" %in% names(formals(measure::step_measure_peaks_properties))
+      ) {
+        stop(
+          "The installed measure backend does not support USP/EP SST metrics (requires step_measure_peaks_properties(properties = 'sst', dead_time = ...))."
+        )
+      }
       rec <- measure::step_measure_peaks_properties(
         rec,
         properties = "sst",

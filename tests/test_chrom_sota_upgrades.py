@@ -259,4 +259,55 @@ def test_r_backed_batch_quantitation_istd_cancels_injection_drift(r_worker, tmp_
     unk = out["injections"][5]
     assert unk["outcome"] == "ok"
     assert unk["reported_concentration"] == pytest.approx(4.0, rel=0.02)
+    assert unk["concentration_se"] is not None
+    assert unk["concentration_se"] >= 0.0
     assert unk["saturated"] is False
+
+
+def test_inverse_regression_concentration_se_and_skimmed_batch_rejection():
+    from measure_methods.calibration import inverse_regression_concentration_se
+    from measure_service.batch_quantitation import _check_frozen_method
+
+    se_none = inverse_regression_concentration_se(
+        4.0,
+        slope=2.0,
+        residual_se=0.1,
+        residual_df=3,
+        vcov_intercept=0.01,
+        vcov_slope=0.002,
+        vcov_intercept_slope=-0.003,
+        weighting="none",
+        dilution_factor=2.0,
+    )
+    assert se_none is not None
+    expected_var = 0.1**2 + (0.01 + 2 * 4.0 * (-0.003) + 16.0 * 0.002)
+    assert se_none == pytest.approx((expected_var**0.5 / 2.0) * 2.0)
+
+    se_inv_x2 = inverse_regression_concentration_se(
+        4.0,
+        slope=2.0,
+        residual_se=0.1,
+        residual_df=3,
+        vcov_intercept=0.01,
+        vcov_slope=0.002,
+        vcov_intercept_slope=-0.003,
+        weighting="1/x2",
+    )
+    assert se_inv_x2 is not None and se_inv_x2 > se_none / 2.0
+
+    assert (
+        inverse_regression_concentration_se(
+            0.0,
+            slope=2.0,
+            residual_se=0.1,
+            residual_df=3,
+            vcov_intercept=0.01,
+            vcov_slope=0.002,
+            vcov_intercept_slope=0.0,
+            weighting="1/x",
+        )
+        is None
+    )
+
+    with pytest.raises(ValueError, match="rider-peak skimming"):
+        _check_frozen_method({"baseline": "none", "smoothing": "none", "skim": "exponential"})

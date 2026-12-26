@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from measure_methods.calibration import inverse_regression_concentration_se
+
 from . import analysis_runtime, batches
 from .analysis_models import StrictModel
 from .analysis_pages import bound_backend_warnings
@@ -184,6 +186,11 @@ def _check_frozen_method(method: dict[str, Any]) -> None:
             "Batch quantitation integrates the stored signal, but this batch's method fits "
             "overlapping peaks. Create a batch with overlap='valley'"
         )
+    if method.get("skim", "none") != "none":
+        raise ValueError(
+            "Batch quantitation integrates the stored signal, but this batch's method applies "
+            "rider-peak skimming. Create a batch with skim='none'"
+        )
 
 
 def _check_traces(
@@ -310,9 +317,26 @@ def quantify_batch(
     if len(measured) != len(output["injections"]) or set(measured) != {x["ordinal"] for x in items}:
         raise ValueError("The R analysis worker returned an unexpected set of injections")
 
+    calibration = output["calibration"]
+    cov = calibration.get("covariance") or {}
     rows = []
     for item, declared in zip(items, injections, strict=True):
         trace = item["trace"]
+        measured_row = {
+            key: value for key, value in measured[item["ordinal"]].items() if key != "ordinal"
+        }
+        if "concentration_se" not in measured_row and cov:
+            measured_row["concentration_se"] = inverse_regression_concentration_se(
+                measured_row.get("injected_concentration"),
+                slope=calibration["slope"],
+                residual_se=calibration.get("residual_standard_error"),
+                residual_df=calibration.get("residual_degrees_of_freedom"),
+                vcov_intercept=cov.get("intercept"),
+                vcov_slope=cov.get("slope"),
+                vcov_intercept_slope=cov.get("intercept_slope"),
+                weighting=calibration.get("weighting", method.weighting),
+                dilution_factor=declared.get("dilution_factor") or 1.0,
+            )
         rows.append(
             declared
             | {
@@ -324,7 +348,7 @@ def quantify_batch(
                 "source_sha256": item["source_sha256"],
                 "analysis_id": item["analysis_id"],
             }
-            | {key: value for key, value in measured[item["ordinal"]].items() if key != "ordinal"}
+            | measured_row
         )
 
     first = items[0]["trace"]
@@ -335,7 +359,6 @@ def quantify_batch(
             "Standard, qc or blank items failed their acceptance check: "
             f"{_items(failed)}. Concentrations for unknown items are still calculated."
         )
-    calibration = output["calibration"]
     # A declared standard can drop out of the fit when its peak is missing or interfered.
     if (
         calibration["lower_limit"] < calibration["lowest_standard"]
