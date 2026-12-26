@@ -38,6 +38,11 @@ from measure_methods.nmr.elucidator import (  # noqa: E402
     diagnose_candidate_residuals,
     propose_structural_refinements,
 )
+from measure_methods.nmr.gates import (  # noqa: E402
+    detect_intramolecular_hbond_rings,
+    has_rotamer_prone_motif,
+    parse_structure_input,
+)
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports  # noqa: E402
 from measure_methods.nmr.scoring import align_13c_hungarian  # noqa: E402
 from measure_service import nmr_sessions, server  # noqa: E402
@@ -88,8 +93,13 @@ def test_rotamer_doublet_detection_and_non_cascading_13c_alignment():
             "epistemic_std_ppm": 0.4,
         },
     ]
-    aligned = align_13c_hungarian(obs, pred)
-    # Both rotamer doublets are cleanly absorbed without cascading errors into C2/C3
+    # By default (allow_rotamer_doublets=False), stoichiometry stays strictly enforced
+    aligned_strict = align_13c_hungarian(obs, pred)
+    assert aligned_strict["n_unmatched_obs"] == 2
+
+    # When gated on a rotamer-prone motif (allow_rotamer_doublets=True), both close sp2
+    # doublets are absorbed cleanly without cascading errors into C2/C3
+    aligned = align_13c_hungarian(obs, pred, allow_rotamer_doublets=True)
     assert aligned["n_unmatched_obs"] == 0
     assert aligned["matched_mae_ppm"] < 0.25
     assert aligned["weighted_mae_ppm"] is not None
@@ -98,8 +108,51 @@ def test_rotamer_doublet_detection_and_non_cascading_13c_alignment():
     # Non-doublet extra peaks (spaced > 0.30 ppm apart) must NOT trigger rotamer splitting
     obs_non_doublet = [165.10, 150.00, 132.45, 128.10, 55.20]
     assert count_close_sp2_rotamer_doublets(obs_non_doublet) == 0
-    aligned_non = align_13c_hungarian(obs_non_doublet, pred)
+    aligned_non = align_13c_hungarian(obs_non_doublet, pred, allow_rotamer_doublets=True)
     assert aligned_non["n_unmatched_obs"] == 1
+
+
+def test_topological_intramolecular_hbond_rings_and_rotamer_motif_gating():
+    # Pure graph-topological S(5)/S(6) intramolecular H-bond perception
+    chelated_positive = (
+        ("O=Cc1ccccc1O", "S(6)"),  # salicylaldehyde
+        ("NC(=O)c1ccccn1", "S(5)"),  # 2-picolinamide
+        ("Oc1cccc2cccnc12", "S(5)"),  # 8-hydroxyquinoline
+        ("COc1ccccc1C(=O)N", "S(6)"),  # o-methoxybenzamide
+        ("COc1ccccc1NC(C)=O", "S(5)"),  # o-methoxyacetanilide
+        ("CC(=O)/C=C(O)/C", "S(6)"),  # beta-ketoenol
+    )
+    for smi, expected_graph_set in chelated_positive:
+        rings = detect_intramolecular_hbond_rings(parse_structure_input(smi))
+        assert rings, f"Expected topological H-bond ring on {smi}"
+        assert expected_graph_set in {r["graph_set"] for r in rings}
+
+    chelated_negative = (
+        "O=Cc1ccc(O)cc1",  # 4-hydroxybenzaldehyde (para)
+        "NC(=O)c1cccnc1",  # 3-nicotinamide (convex meta ring turn)
+        "NC(=O)c1ccncc1",  # 4-isonicotinamide (para)
+        "COc1ccc(C(=O)N)cc1",  # p-methoxybenzamide
+        "NCCCO",  # flexible aliphatic 3-aminopropanol (no sp2 preorganization)
+        "Nc1ccccn1",  # 2-aminopyridine (strained S(4))
+    )
+    for smi in chelated_negative:
+        assert detect_intramolecular_hbond_rings(parse_structure_input(smi)) == []
+
+    # Rotamer-prone motif gating: active for amides/carbamates/ureas/hydrazones, off for rigid aromatics
+    for rot_smi in (
+        "CC(=O)N(C)C",  # tertiary amide
+        "CC(C)(C)OC(=O)Nc1ccccc1",  # Boc carbamate
+        "O=C(Nc1ccccc1)Nc1ccccc1",  # urea
+        "O=C(N/N=C/c1ccccc1)c1ccco1",  # acylhydrazone
+    ):
+        assert has_rotamer_prone_motif(parse_structure_input(rot_smi)) is True
+
+    for non_rot_smi in (
+        "c1ccc2ccccc2c1",  # naphthalene
+        "CC(=O)Oc1ccccc1C(=O)O",  # aspirin (ester + acid, no amide/rotamer C-N)
+        "COc1cc(C=O)ccc1O",  # vanillin
+    ):
+        assert has_rotamer_prone_motif(parse_structure_input(non_rot_smi)) is False
 
 
 def test_13c_epistemic_ood_diagnostics_downweight_high_variance_atoms():

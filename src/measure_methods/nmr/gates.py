@@ -121,6 +121,100 @@ def detect_intramolecular_chelate_hydrogens(mol_h: Any) -> set[int]:
     return chelated_h
 
 
+def detect_intramolecular_hbond_rings(mol: Any) -> list[dict[str, Any]]:
+    """Topologically detect preorganized S(5)/S(6) intramolecular H-bond rings from graph geometry.
+
+    Identifies any ``O-H`` or ``N-H`` donor linked by a shortest heavy-atom path of length
+    3 (5-membered ``S(5)`` ring) or 4 (6-membered ``S(6)`` ring) to a lone-pair ``O``/``N``
+    H-bond acceptor where:
+      - at least one internal path atom is ``sp2``-hybridized (conformational preorganization),
+      - no internal path atom is linear ``sp``-hybridized, and
+      - no single covalent ring contains 3 or more atoms of the path (preventing rigid convex
+        meta/para turns such as nicotinamide ``N-C-c-c-n`` from being misclassified as chelates).
+    """
+    Chem, _, _ = _require_rdkit()
+    mol_no_h = Chem.RemoveHs(mol)
+    n_atoms = mol_no_h.GetNumAtoms()
+    if n_atoms < 4:
+        return []
+
+    atom_rings = [set(r) for r in mol_no_h.GetRingInfo().AtomRings()]
+    dist_mat = Chem.GetDistanceMatrix(mol_no_h)
+
+    donors: list[int] = []
+    acceptors: list[int] = []
+    for atom in mol_no_h.GetAtoms():
+        idx = atom.GetIdx()
+        z = atom.GetAtomicNum()
+        q = atom.GetFormalCharge()
+        if z in (7, 8) and q >= 0 and atom.GetTotalNumHs() >= 1:
+            donors.append(idx)
+        if z == 8 and q <= 0 and atom.GetDegree() <= 2:
+            acceptors.append(idx)
+        elif z == 7 and q <= 0 and atom.GetDegree() <= 3:
+            # Exclude pyrrole-like aromatic nH (lone pair in aromatic sextet) and amide/sulfonyl N
+            if atom.GetIsAromatic() and atom.GetTotalNumHs() > 0:
+                continue
+            is_amide_like = any(
+                nb.GetAtomicNum() in (6, 16)
+                and any(
+                    b.GetBondType() == Chem.BondType.DOUBLE
+                    and b.GetOtherAtom(nb).GetAtomicNum() in (8, 16)
+                    for b in nb.GetBonds()
+                )
+                for nb in atom.GetNeighbors()
+            )
+            if not is_amide_like:
+                acceptors.append(idx)
+
+    rings_found: list[dict[str, Any]] = []
+    for d_idx in donors:
+        for a_idx in acceptors:
+            if d_idx == a_idx:
+                continue
+            path_len = int(round(float(dist_mat[d_idx][a_idx])))
+            if path_len not in (3, 4):
+                continue
+            path = list(Chem.GetShortestPath(mol_no_h, d_idx, a_idx))
+            if len(path) != path_len + 1:
+                continue
+            internal = [mol_no_h.GetAtomWithIdx(i) for i in path[1:-1]]
+            if any(a.GetHybridization() == Chem.HybridizationType.SP for a in internal):
+                continue
+            if not any(a.GetHybridization() == Chem.HybridizationType.SP2 for a in internal):
+                continue
+            path_set = set(path)
+            if any(len(path_set & r_set) >= 3 for r_set in atom_rings):
+                continue
+            rings_found.append(
+                {
+                    "donor_idx": d_idx,
+                    "acceptor_idx": a_idx,
+                    "ring_size": path_len + 2,  # S(5) for L=3, S(6) for L=4
+                    "graph_set": f"S({path_len + 2})",
+                }
+            )
+    return rings_found
+
+
+_ROTAMER_PRONE_SMARTS: tuple[str, ...] = (
+    "[CX3](=[OX1,SX1])[NX3]",  # amide, carbamate, urea, thioamide partial C-N double bond
+    "[CX3]=[NX2][#7,#8]",  # hydrazone, oxime, semicarbazone slow E/Z or N-N rotation
+    "[NX3][CX3]=[CX3][CX3]=[OX1]",  # vinylogous amide / enaminone
+)
+
+
+def has_rotamer_prone_motif(mol: Any) -> bool:
+    """Return True if mol carries a chemical bond with slow room-temperature rotamer exchange."""
+    Chem, _, _ = _require_rdkit()
+    mol_no_h = Chem.RemoveHs(mol)
+    for sma in _ROTAMER_PRONE_SMARTS:
+        pat = Chem.MolFromSmarts(sma)
+        if pat is not None and mol_no_h.HasSubstructMatch(pat):
+            return True
+    return False
+
+
 def perceive_topicity(
     mol: Any,
     solvent: SolventSpec | None = None,

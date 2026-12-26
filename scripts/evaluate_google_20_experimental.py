@@ -26,6 +26,7 @@ from typing import Any
 
 from measure_methods.nmr.elucidator import propose_structural_refinements
 from measure_methods.nmr.forward import simulate_nmr_1d_2d
+from measure_methods.nmr.gates import has_rotamer_prone_motif, parse_structure_input
 from measure_methods.nmr.scoring import (
     align_1h_hungarian,
     align_13c_hungarian,
@@ -76,7 +77,11 @@ def evaluate_google_20_experimental(
         obs_h = _extract_1h_peaks(t)
 
         sim = simulate_nmr_1d_2d(gt_smi, solvent=solv, engine=engine, include_2d=False)
-        a13 = align_13c_hungarian(obs_c, sim["predicted_13c"])
+        a13 = align_13c_hungarian(
+            obs_c,
+            sim["predicted_13c"],
+            allow_rotamer_doublets=has_rotamer_prone_motif(parse_structure_input(gt_smi)),
+        )
         a1 = align_1h_hungarian(obs_h, sim["predicted_1h"])
         a1_pure = align_1h_hungarian(
             [{"shift_ppm": pk["shift_ppm"]} for pk in obs_h],

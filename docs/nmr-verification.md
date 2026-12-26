@@ -161,11 +161,14 @@ lookup:
    the canonical Level-1 connectivity (`inchikey_14`) level, pairing Layer-2
    verification (`sota_5fold` or `physics_fallback`) with six-axis spectroscopic
    pattern scoring (`E_pat`: symmetry, hybridization, spin/J, polarization,
-   chelated/labile proton consistency, and 2D/stoichiometry parity), 13C
-   epistemic out-of-distribution (`OOD`) inverse-variance calibration,
-   rotamer-aware 13C sp2 doublet handling, guarded Stage-1 consensus voting
-   (`SP1` + `Psi`), and automatic Deeper Search escalation diagnostics. Hard
-   constitutional gates remain strictly non-overridable by consensus votes.
+   general graph-topological `S(5)`/`S(6)` intramolecular H-bond and labile
+   proton consistency, and 2D/stoichiometry parity), 13C epistemic
+   out-of-distribution (`OOD`) inverse-variance calibration, motif-gated
+   rotamer-aware 13C sp2 doublet handling (enabled only for candidates bearing
+   a slow-rotation amide/carbamate/urea/hydrazone/enaminone motif), guarded
+   Stage-1 consensus voting (`SP1` + `Psi`), and automatic Deeper Search
+   escalation diagnostics. Hard constitutional gates remain strictly
+   non-overridable by consensus votes.
 
 ### Tiered automation: deterministic-first, single-agent default, selective escalation
 

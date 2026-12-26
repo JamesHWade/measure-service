@@ -23,7 +23,12 @@ import re
 from typing import Any
 
 from .forward import simulate_nmr_1d_2d
-from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
+from .gates import (
+    _require_rdkit,
+    evaluate_25_gates,
+    has_rotamer_prone_motif,
+    parse_structure_input,
+)
 from .multimodal import (
     score_hrms_constraints,
     score_measured_2d_planes,
@@ -126,7 +131,11 @@ def diagnose_candidate_residuals(
         input_format=input_format,
     )
     a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
-    a13c = align_13c_hungarian(eff_13c_peaks, sim["predicted_13c"])
+    a13c = align_13c_hungarian(
+        eff_13c_peaks,
+        sim["predicted_13c"],
+        allow_rotamer_doublets=has_rotamer_prone_motif(mol_no_h),
+    )
 
     # Index epistemic std per group_id when neural engine provided it
     h_std_by_gid = {g["group_id"]: g.get("epistemic_std_ppm") for g in sim["predicted_1h"]}

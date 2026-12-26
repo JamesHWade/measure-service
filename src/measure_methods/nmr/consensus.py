@@ -10,7 +10,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .gates import _require_rdkit, detect_intramolecular_chelate_hydrogens, parse_structure_input
+from .gates import (
+    _require_rdkit,
+    detect_intramolecular_chelate_hydrogens,
+    detect_intramolecular_hbond_rings,
+    has_rotamer_prone_motif,
+    parse_structure_input,
+)
 from .multimodal import verify_multimodal_candidate_pool
 from .scoring import verify_candidate_pool
 from .spectra_1d import filter_1h_peaks_by_exclusions, filter_13c_peaks_by_exclusions
@@ -85,41 +91,26 @@ def compute_13c_epistemic_diagnostics(alignment_13c: dict[str, Any]) -> dict[str
 
 
 def _has_strong_downfield_labile_motif(Chem: Any, mol: Any) -> bool:
-    """Return True if mol has a functional motif capable of labile 1H >= 11.2 ppm."""
+    """Return True if mol has a topological S(5)/S(6) intramolecular H-bond or acidic labile class."""
+    if detect_intramolecular_hbond_rings(mol):
+        return True
     mol_h = Chem.AddHs(mol)
     if detect_intramolecular_chelate_hydrogens(mol_h):
         return True
-    smarts_list = (
-        "[CX3](=O)[OX2H1]",  # carboxylic acid
-        "[CX3](=O)[NX3H1][NX2]=[CX3]",  # acylhydrazone NH
+    # General textbook acidic / strongly deshielded exchangeable proton classes (>= 11.2 ppm)
+    universal_classes = (
+        "[CX3,SX4](=O)[OX2H1]",  # carboxylic / sulfonic acid OH
         "[CX3](=O)[NX3H1][CX3](=O)",  # imide NH
-        "[c,C](=O)[nH;r5,r6]",  # lactam / pyridone / pyrimidinone NH
+        "[c,C](=O)[nH;r5,r6]",  # heteroaromatic lactam / pyridone NH
         "[NX3H1;r5,r6][CX3](=O)",  # cyclic lactam NH
-        "[nX2]1ccccc1-[CX3](=O)[NX3H1]",  # 2-picolinamide / 2-picolinohydrazide S(5) NH
-        "[OX2H1][c]1[c]([CX3]=O)[c,n][c,n][c,n][c,n]1",  # ortho-hydroxyaryl carbonyl
-        "[OX2H1][CX3]=[CX3][CX3]=O",  # beta-dicarbonyl enol
+        "[CX3](=O)[NX3H1][NX2]=[CX3]",  # acylhydrazone NH
+        "[OX2H1][CX3]=[CX3][CX3]=O",  # conjugated enol OH
     )
-    for sma in smarts_list:
+    for sma in universal_classes:
         pat = Chem.MolFromSmarts(sma)
         if pat is not None and mol.HasSubstructMatch(pat):
             return True
     return False
-
-
-def _count_s6_alkoxy_benzamide_chelates(Chem: Any, mol: Any) -> int:
-    """Count S(6) ortho-alkoxy/hydroxy benzamide chelates (o-RO-Ar-C(=O)NH-)."""
-    pat = Chem.MolFromSmarts("[OX2;H1,$(O-[#6])]-[c;r6]:[c;r6]-[CX3](=O)-[NX3H1]")
-    if pat is None:
-        return 0
-    return len(mol.GetSubstructMatches(pat))
-
-
-def _count_ortho_alkoxy_anilides(Chem: Any, mol: Any) -> int:
-    """Count ortho-alkoxy/hydroxy anilides (o-RO-Ar-NH-C(=O)-)."""
-    pat = Chem.MolFromSmarts("[OX2;H1,$(O-[#6])]-[c;r6]:[c;r6]-[NX3H1]-[CX3](=O)")
-    if pat is None:
-        return 0
-    return len(mol.GetSubstructMatches(pat))
 
 
 def compute_spectroscopic_pattern_score(
@@ -141,7 +132,9 @@ def compute_spectroscopic_pattern_score(
     # 1. S_sym: rotamer-aware unique carbon-count symmetry concordance
     n_obs_c = len(observed_13c_peaks)
     n_pred_c = len(predicted_13c)
-    n_rot_doublets = count_close_sp2_rotamer_doublets(observed_13c_peaks)
+    n_rot_doublets = (
+        count_close_sp2_rotamer_doublets(observed_13c_peaks) if has_rotamer_prone_motif(mol) else 0
+    )
     if n_obs_c == 0:
         s_sym = 1.0
     else:
@@ -217,25 +210,12 @@ def compute_spectroscopic_pattern_score(
     s_tail = math.exp(-max(0.0, c_max - 8.5) / 7.5) * math.exp(-max(0.0, h_max - 0.35) / 0.45)
     s_pol = 0.55 * s_spacing + 0.45 * s_tail
 
-    # 5. S_labile: intramolecular H-bond and deshielded-labile consistency
+    # 5. S_labile: general topological intramolecular H-bond and deshielded-labile consistency
     labile_pen = 0.0
     obs_shifts_1h = [float(p["shift_ppm"]) for p in observed_1h_peaks]
     has_very_downfield = any(v >= 11.2 for v in obs_shifts_1h)
     if has_very_downfield and not _has_strong_downfield_labile_motif(Chem, mol):
         labile_pen += 0.25
-    # S(6) chelated ortho-alkoxy benzamide check when observed NH in 9.2..11.2 ppm
-    has_chelated_nh_band = any(
-        9.2 <= float(p["shift_ppm"]) <= 11.2
-        and str(p.get("multiplicity") or "").strip().lower() in {"", "s", "br s", "bs"}
-        for p in observed_1h_peaks
-    )
-    if has_chelated_nh_band:
-        n_s6 = _count_s6_alkoxy_benzamide_chelates(Chem, mol)
-        n_anilide_o = _count_ortho_alkoxy_anilides(Chem, mol)
-        if n_s6 > 0:
-            labile_pen -= 0.05
-        elif n_anilide_o > 0:
-            labile_pen += 0.06
     if solvent_name.lower().startswith("dmso"):
         n_obs_lab = sum(
             1

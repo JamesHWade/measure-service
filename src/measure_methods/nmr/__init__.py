@@ -19,6 +19,7 @@ from .elucidator import (
     elucidate_closed_loop,
     propose_structural_refinements,
 )
+from .gates import detect_intramolecular_hbond_rings, has_rotamer_prone_motif
 from .isolation import FORBIDDEN_MODULES, audit_no_network_or_db_imports, install_blind_file_guard
 from .nmrnet import (
     NMRNET_MANIFEST_SCHEMA,
@@ -54,10 +55,12 @@ __all__ = [
     "compute_ihd",
     "compute_psi_and_sp1",
     "compute_spectroscopic_pattern_score",
+    "detect_intramolecular_hbond_rings",
     "diagnose_candidate_residuals",
     "elucidate_closed_loop",
     "evaluate_escalation_triggers",
     "format_hill_formula",
+    "has_rotamer_prone_motif",
     "inspect_sota_5fold_checkpoints",
     "install_blind_file_guard",
     "list_solvents",

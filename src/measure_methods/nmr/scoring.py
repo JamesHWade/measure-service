@@ -6,7 +6,12 @@ import math
 from typing import Any
 
 from .forward import simulate_nmr_1d_2d
-from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
+from .gates import (
+    _require_rdkit,
+    evaluate_25_gates,
+    has_rotamer_prone_motif,
+    parse_structure_input,
+)
 from .solvents import resolve_solvent
 from .spectra_1d import (
     detect_unexplained_resonances,
@@ -155,12 +160,16 @@ def align_13c_hungarian(
     observed_dept: dict[float, str] | None = None,
     excluded_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     n_split_nuclei: int = 0,
+    allow_rotamer_doublets: bool = False,
 ) -> dict[str, Any]:
     """Stoichiometry-bounded Hungarian matching for 13C lines (V-10).
 
     ``n_line_mismatch`` is the difference between the number of observed lines and
     of distinct predicted carbons outside ``excluded_intervals``. Up to four extra
-    lines are allowed for each of the ``n_split_nuclei`` F or P atoms.
+    lines are allowed for each of the ``n_split_nuclei`` F or P atoms. When
+    ``allow_rotamer_doublets=True`` (gated to candidates carrying a rotamer-prone
+    partial double-bond motif), closely spaced sp2 pairs (<= 0.30 ppm at >= 105 ppm)
+    may share one predicted sp2 carbon slot without cascading errors across bands.
     """
     np, linear_sum_assignment = _require_scipy()
     if not observed_13c:
@@ -182,16 +191,17 @@ def align_13c_hungarian(
         }
     obs = sorted(float(v) for v in observed_13c)
     n_obs = len(obs)
-    # Identify experimental close sp2 doublets (<= 0.30 ppm at >= 105 ppm),
-    # characteristic of slow-exchange amide/atropisomer rotamer splitting.
+    # Identify experimental close sp2 doublets (<= 0.30 ppm at >= 105 ppm) only when
+    # rotamer-doublet splitting is chemically permitted for the candidate structure.
     is_close_sp2_doublet = [False] * n_obs
-    for idx_o in range(n_obs):
-        if obs[idx_o] < 105.0:
-            continue
-        left_close = idx_o > 0 and (obs[idx_o] - obs[idx_o - 1]) <= 0.30
-        right_close = (idx_o + 1) < n_obs and (obs[idx_o + 1] - obs[idx_o]) <= 0.30
-        if left_close or right_close:
-            is_close_sp2_doublet[idx_o] = True
+    if allow_rotamer_doublets:
+        for idx_o in range(n_obs):
+            if obs[idx_o] < 105.0:
+                continue
+            left_close = idx_o > 0 and (obs[idx_o] - obs[idx_o - 1]) <= 0.30
+            right_close = (idx_o + 1) < n_obs and (obs[idx_o + 1] - obs[idx_o]) <= 0.30
+            if left_close or right_close:
+                is_close_sp2_doublet[idx_o] = True
     has_sp2_rotamer_doublets = any(is_close_sp2_doublet)
 
     # Build stoichiometrically permitted slots: never split equivalence groups when
@@ -207,7 +217,12 @@ def align_13c_hungarian(
             extra_cap = min(needed, max(0, n_c - 1))
             for _ in range(extra_cap):
                 slots.append((grp, 1))
-            if has_sp2_rotamer_doublets and n_c == 1 and float(grp["shift_ppm"]) >= 105.0:
+            if (
+                allow_rotamer_doublets
+                and has_sp2_rotamer_doublets
+                and n_c == 1
+                and float(grp["shift_ppm"]) >= 105.0
+            ):
                 slots.append((grp, 2))
 
     n_slots = len(slots)
@@ -976,9 +991,9 @@ def compare_isomers_mcs_parity(
     # Guardrail #1: apply_calibration=False strictly enforced for inverse divergence auditing
     results = {}
     neural_provenance: dict[str, Any] | None = None
-    for label, smi, diag_atoms in (
-        ("candidate_a", structure_a, diag_a),
-        ("candidate_b", structure_b, diag_b),
+    for label, smi, cand_mol, diag_atoms in (
+        ("candidate_a", structure_a, mol_a, diag_a),
+        ("candidate_b", structure_b, mol_b, diag_b),
     ):
         gates = evaluate_25_gates(
             smi,
@@ -1000,6 +1015,7 @@ def compare_isomers_mcs_parity(
             experimental_13c_peaks,
             sim["predicted_13c"],
             n_split_nuclei=split_nuclei(stoich.counts),
+            allow_rotamer_doublets=has_rotamer_prone_motif(cand_mol),
         )
         score = _candidate_score(gates, a1h, a13c, confidence_cap=stoich.confidence_cap)
 
@@ -1266,11 +1282,13 @@ def verify_candidate_pool(
                 neural_provenance, sim.get("neural_metadata")
             )
             a1h = align_1h_hungarian(eff_1h_peaks, sim["predicted_1h"])
+            cand_mol = parse_structure_input(raw_struct, input_format=fmt)
             a13c = align_13c_hungarian(
                 eff_13c_peaks,
                 sim["predicted_13c"],
                 excluded_intervals=excluded_13c_intervals or (),
                 n_split_nuclei=split_nuclei(stoich.counts),
+                allow_rotamer_doublets=has_rotamer_prone_motif(cand_mol),
             )
             score = _candidate_score(
                 gate_eval,

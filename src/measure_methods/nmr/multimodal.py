@@ -12,7 +12,12 @@ import re
 from typing import Any
 
 from .forward import simulate_nmr_1d_2d
-from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
+from .gates import (
+    _require_rdkit,
+    evaluate_25_gates,
+    has_rotamer_prone_motif,
+    parse_structure_input,
+)
 from .scoring import (
     SPLIT_LINES_PER_HETERONUCLEUS,
     _apply_pairwise_mcs_refinement,
@@ -857,6 +862,7 @@ def verify_multimodal_candidate_pool(
                 sim["predicted_13c"],
                 excluded_intervals=excluded_13c_intervals,
                 n_split_nuclei=split_nuclei(counts),
+                allow_rotamer_doublets=has_rotamer_prone_motif(mol_no_h),
             )
             het_13c_allowance = SPLIT_LINES_PER_HETERONUCLEUS * split_nuclei(counts)
             unexplained = detect_unexplained_resonances(
