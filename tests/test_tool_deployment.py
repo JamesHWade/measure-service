@@ -250,7 +250,8 @@ def test_server_without_a_setting_offers_the_core_tools(tmp_path):
         [sys.executable, "-c", code], env=environment, capture_output=True, text=True, check=True
     )
     offered = json.loads(result.stdout)
-    assert len(offered["tools"]) == 26
+    assert len(offered["tools"]) == 27
     assert "measurement_analyze_sec" in offered["tools"]
+    assert "measurement_analyze_sec_mals" in offered["tools"]
     assert "measurement_create_experiment" not in offered["tools"]
     assert "experiments" in offered["off"]

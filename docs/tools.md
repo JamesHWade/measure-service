@@ -19,6 +19,7 @@ The current catalog contains 109 tools.
 | `measurement_analyze_chromatogram` | `traces` | `dataset_id`, `trace_id`, `method` | write | creates new record |
 | `measurement_analyze_dad` | `dad` | `acquisition_id`, `array_id`, `time_axis`, `method` | read | idempotent |
 | `measurement_analyze_sec` | `sec` | `dataset_id`, `trace_id`, `method` | write | creates new record |
+| `measurement_analyze_sec_mals` | `sec` | `dataset_id`, `method` | read | idempotent |
 | `measurement_annotate_record` | `discovery` | `record_kind`, `record_id`, `annotations`, `idempotency_key` | write | idempotent |
 | `measurement_applicable_tools` | `discovery` | `record_id` | read | idempotent |
 | `measurement_cancel_chromatogram_batch` | `batches` | `batch_id`, `idempotency_key`, `expected_revision` | write | idempotent |
@@ -142,6 +143,10 @@ Run noise-calibrated DAD spectral purity, EFA rank estimation, and 2D BEMG/MCR-A
 ### `measurement_analyze_sec`
 
 Calculate relative SEC molecular-weight moments from a baseline-corrected concentration trace and explicit standards.
+
+### `measurement_analyze_sec_mals`
+
+Calculate absolute SEC-MALS molecular-weight averages, multi-angle Rg (Zimm/Debye/Berry), conformation scaling, and ISO GUM uncertainty on aligned concentration and scattering traces.
 
 ### `measurement_annotate_record`
 

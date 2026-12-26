@@ -1637,6 +1637,221 @@ analyze <- function(input) {
     ))
   }
 
+  if (identical(input$operation, "sec_mals")) {
+    if (!requireNamespace("measure.sec", quietly = TRUE)) {
+      stop("The measure.sec R package is required for SEC-MALS analysis.")
+    }
+    mals_formals <- names(formals(measure.sec::step_sec_mals))
+    if (!all(c("formalism", "fit_order", "output_rg") %in% mals_formals)) {
+      stop(
+        "The installed measure.sec lacks multi-angle MALS support; install the updated measure.sec package."
+      )
+    }
+    method <- input$method
+    conc_trace <- input$concentration_trace
+    ls_traces <- input$scattering_traces
+    angles <- as_num(method$angles)
+    n_ang <- length(angles)
+    x <- as_num(conc_trace$axis)
+    conc_y <- as_num(conc_trace$signal)
+
+    df <- tibble::tibble(sample_id = as.character(conc_trace$sample_id))
+    df$conc <- measure::new_measure_list(list(
+      measure::new_measure_tbl(x, conc_y)
+    ))
+    mals_cols <- paste0("ls_", seq_len(n_ang))
+    for (j in seq_len(n_ang)) {
+      df[[mals_cols[[j]]]] <- measure::new_measure_list(list(
+        measure::new_measure_tbl(x, as_num(ls_traces[[j]]$signal))
+      ))
+    }
+
+    limits <- if (is.null(method$integration_range)) {
+      NULL
+    } else {
+      as_num(method$integration_range)
+    }
+    cal_const <- if (is.null(method$calibration_constants)) {
+      NULL
+    } else {
+      as_num(method$calibration_constants)
+    }
+    norm_fac <- if (is.null(method$normalization_factors)) {
+      NULL
+    } else {
+      as_num(method$normalization_factors)
+    }
+
+    mals_args <- list(
+      recipes::recipe(~., data = df),
+      mals_col = mals_cols,
+      concentration_col = "conc",
+      concentration_unit = method$concentration_unit,
+      dn_dc = as.numeric(method$dn_dc),
+      wavelength = as.numeric(method$wavelength_nm),
+      solvent_ri = as.numeric(method$solvent_ri),
+      angles = angles,
+      formalism = method$formalism,
+      fit_order = as.integer(method$fit_order),
+      second_virial = as.numeric(method$second_virial),
+      calibration_constant = cal_const,
+      normalization_factors = norm_fac,
+      output_mw = "mw_mals",
+      output_rg = if (n_ang >= 2L) "rg_mals" else NULL,
+      output_summary = if (n_ang >= 2L) ".mals_summary" else NULL,
+      min_signal = as.numeric(method$min_signal),
+      reject_outliers = isTRUE(method$reject_outliers)
+    )
+    if ("dn_dc_rel_error" %in% mals_formals) {
+      mals_args$dn_dc_rel_error <- as.numeric(method$dn_dc_rel_error)
+      mals_args$calibration_constant_rel_error <- as.numeric(
+        method$calibration_constant_rel_error
+      )
+      mals_args$injection_mass_rel_error <- as.numeric(
+        method$injection_mass_rel_error
+      )
+      mals_args$dn_dc_in_concentration <- isTRUE(method$dn_dc_in_concentration)
+    }
+    rec <- do.call(measure.sec::step_sec_mals, mals_args)
+    rec <- measure.sec::step_sec_mw_averages(
+      rec,
+      measures = "conc",
+      mw_col = "mw_mals",
+      integration_range = limits,
+      include_uncertainty = TRUE
+    )
+    trained <- recipes::prep(rec)
+    out <- recipes::bake(trained, new_data = NULL)
+
+    mals_diag <- if (n_ang >= 2L && ".mals_summary" %in% names(out)) {
+      out$.mals_summary[[1L]]
+    } else {
+      list()
+    }
+    summary_list <- list(
+      mn_g_mol = out$mw_mn[[1L]],
+      mw_g_mol = out$mw_mw[[1L]],
+      mz_g_mol = out$mw_mz[[1L]],
+      mp_g_mol = out$mw_mp[[1L]],
+      dispersity = out$mw_dispersity[[1L]]
+    )
+    if (n_ang >= 2L && length(mals_diag) > 0L) {
+      summary_list$rg_z_nm <- mals_diag$rg_z_nm
+      summary_list$rg_w_nm <- mals_diag$rg_w_nm
+    }
+
+    uncertainty <- list(
+      kind = "standard",
+      mn_g_mol = if ("mw_mn_uncertainty" %in% names(out)) {
+        out$mw_mn_uncertainty[[1L]]
+      } else {
+        NA_real_
+      },
+      mw_g_mol = if ("mw_mw_uncertainty" %in% names(out)) {
+        out$mw_mw_uncertainty[[1L]]
+      } else {
+        NA_real_
+      },
+      mz_g_mol = if ("mw_mz_uncertainty" %in% names(out)) {
+        out$mw_mz_uncertainty[[1L]]
+      } else {
+        NA_real_
+      },
+      dispersity = if ("mw_dispersity_uncertainty" %in% names(out)) {
+        out$mw_dispersity_uncertainty[[1L]]
+      } else {
+        NA_real_
+      }
+    )
+
+    budget_df <- NULL
+    if (
+      "measure_sec_uncertainty_budget" %in% getNamespaceExports("measure.sec")
+    ) {
+      budget_df <- as.data.frame(measure.sec::measure_sec_uncertainty_budget(
+        dn_dc_rel_error = as.numeric(method$dn_dc_rel_error),
+        calibration_constant_rel_error = as.numeric(
+          method$calibration_constant_rel_error
+        ),
+        injection_mass_rel_error = as.numeric(method$injection_mass_rel_error),
+        dn_dc_in_concentration = isTRUE(method$dn_dc_in_concentration)
+      ))
+    }
+
+    conformation <- NULL
+    if (
+      n_ang >= 2L &&
+        "rg_mals" %in% names(out) &&
+        "measure_sec_conformation" %in% getNamespaceExports("measure.sec")
+    ) {
+      conf_tbl <- measure.sec::measure_sec_conformation(
+        out,
+        mw_col = "mw_mals",
+        rg_col = "rg_mals",
+        concentration_col = "conc"
+      )
+      conformation <- list(
+        slope = conf_tbl$slope[[1L]],
+        slope_se = conf_tbl$slope_se[[1L]],
+        ci_low = conf_tbl$ci_low[[1L]],
+        ci_high = conf_tbl$ci_high[[1L]],
+        intercept = conf_tbl$intercept[[1L]],
+        r_squared = conf_tbl$r_squared[[1L]],
+        n_slices = as.integer(conf_tbl$n_slices[[1L]]),
+        regime = conf_tbl$regime[[1L]]
+      )
+    }
+
+    diagnostics <- list(
+      formalism = method$formalism,
+      fit_order = as.integer(method$fit_order),
+      n_angles = n_ang,
+      angles = I(angles),
+      calibrated = !is.null(cal_const),
+      integration_range = if (is.null(limits)) I(range(x)) else I(limits),
+      angular_r2_median = if (length(mals_diag) > 0L) {
+        mals_diag$angular_r2_median
+      } else {
+        NA_real_
+      },
+      n_outlier_angles = if (length(mals_diag) > 0L) {
+        as.integer(mals_diag$n_outlier_angles)
+      } else {
+        0L
+      },
+      isotropic_fraction = if (length(mals_diag) > 0L) {
+        mals_diag$isotropic_fraction
+      } else {
+        NA_real_
+      }
+    )
+
+    notes <- c(
+      "Absolute molar mass from SEC-MALS does not depend on polymer calibration standards, but depends directly on dn/dc, laser wavelength, solvent refractive index, and light-scattering calibration constants.",
+      "Supplied concentration and scattering traces are assumed baseline-corrected and inter-detector delay aligned.",
+      "Multiplicative calibration uncertainties (dn/dc, LS constant, injected mass) cancel in dispersity (Mw/Mn) while contributing to absolute Mn, Mw, and Mz."
+    )
+    if (is.null(cal_const)) {
+      notes <- c(
+        notes,
+        "No calibration_constants were supplied; molecular-weight outputs are relative/uncalibrated."
+      )
+    }
+
+    return(list(
+      kind = "sec_mals",
+      summary = summary_list,
+      uncertainty = uncertainty,
+      uncertainty_budget = budget_df,
+      conformation = conformation,
+      diagnostics = diagnostics,
+      notes = notes,
+      packages = package_versions(),
+      installed_r_code_md5 = package_code_fingerprints(),
+      r_version = as.character(getRversion())
+    ))
+  }
+
   if (identical(input$operation, "quantitation")) {
     method <- input$method
     standards <- data.frame(
