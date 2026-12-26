@@ -311,3 +311,34 @@ def test_inverse_regression_concentration_se_and_skimmed_batch_rejection():
 
     with pytest.raises(ValueError, match="rider-peak skimming"):
         _check_frozen_method({"baseline": "none", "smoothing": "none", "skim": "exponential"})
+
+
+def test_analysis_evidence_accepts_sst_and_deconvolution_peak_fields():
+    from measure_service import analysis_evidence
+
+    peaks = analysis_evidence._validate_peaks(
+        [
+            {
+                "peak_id": 1,
+                "location": 5.0,
+                "height": 2.0,
+                "left_base": 4.2,
+                "right_base": 5.8,
+                "area": 1.2,
+                "prominence": 1.9,
+                "area_basis": "fitted_component",
+                "fwhm": 0.4,
+                "tailing_factor": 1.05,
+                "asymmetry": 1.08,
+                "plates": 8000.0,
+                "resolution": None,
+                "snr": 250.0,
+                "saturated": False,
+                "cluster_id": 1,
+                "fit_model_name": "bemg",
+            }
+        ]
+    )
+    assert peaks[0]["tailing_factor"] == 1.05
+    assert peaks[0]["saturated"] is False
+    assert peaks[0]["fit_model_name"] == "bemg"
