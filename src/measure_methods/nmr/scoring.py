@@ -830,7 +830,7 @@ def _merge_neural_metadata(
     if not meta:
         return acc
     if acc is None:
-        return {
+        merged: dict[str, Any] = {
             "device": meta.get("device"),
             "zenodo_doi": meta.get("zenodo_doi"),
             "manifest_sha256": meta.get("manifest_sha256"),
@@ -843,6 +843,11 @@ def _merge_neural_metadata(
                 k: dict(v) for k, v in (meta.get("checkpoint_sha256") or {}).items()
             },
         }
+        if meta.get("ensemble_mode") is not None:
+            merged["ensemble_mode"] = meta["ensemble_mode"]
+        return merged
+    if meta.get("ensemble_mode") is not None and acc.get("ensemble_mode") is None:
+        acc["ensemble_mode"] = meta["ensemble_mode"]
     if int(meta.get("n_folds_1h") or 0) > int(acc.get("n_folds_1h") or 0):
         acc["n_folds_1h"] = meta["n_folds_1h"]
         acc["folds_1h"] = list(meta.get("folds_1h") or [])

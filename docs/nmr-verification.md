@@ -152,12 +152,17 @@ lookup:
 2. `measurement_nmr_refine_candidates`: runs a deterministic multi-round beam
    search (verify, diagnose localized mismatches, enumerate formula-preserving
    constitutional and stereochemical neighbors—aromatic/heterocyclic ring
-   positional swaps, pairwise ring-substituent exchanges, aza-heteroarene
-   nitrogen walks, fused-bicycle attachment walks, heterocyclic N-alkyl shifts,
-   ring carbonyl/heteroatom rearrangements, ester/amide/hydrazone/imine
-   orientation flips, alkyl branching rearrangements, carbonyl/heteroatom
-   slides, and `(R)/(S)`/`(E)/(Z)` stereoisomers—and re-verify) while preserving
-   round-by-round lineage and strict `specimen_id` linkage.
+   positional swaps, pairwise ring-substituent exchanges, cross-ring substituent
+   migrations, aza-heteroarene nitrogen walks, 5-membered azole/benzazole
+   heteroatom walks, aromatic and alicyclic fused-bicycle attachment walks,
+   linear/angular fused-ring annulation shifts, heterocyclic N-alkyl shifts,
+   ring carbonyl/heteroatom rearrangements, multi-ring linker flips covering
+   sulfonamides/sulfonates/carbamates/methylene-heteroatoms/chalcones,
+   ester/amide/hydrazone/imine orientation flips, alkyl branching rearrangements,
+   carbonyl/heteroatom slides, and `(R)/(S)`/`(E)/(Z)` stereoisomers—and
+   re-verify) while preserving round-by-round lineage and strict `specimen_id`
+   linkage. Unmatched 2D HSQC/HMBC and NOESY cross-peaks directly prioritize
+   the corresponding multi-ring and stereochemical operators.
 3. `measurement_nmr_consensus_rank`: aggregates multi-agent elucidation pools at
    the canonical Level-1 connectivity (`inchikey_14`) level, pairing Layer-2
    verification (`sota_5fold` or `physics_fallback`) with six-axis spectroscopic
@@ -189,6 +194,22 @@ lookup:
    `CH2`/`NH2` and geminal `-CH(CH3)2`/`-C(CH3)2-` tetrahedral parity across
    conformers so `pro-R` and `pro-S` environments are never scrambled during
    Boltzmann averaging.
+6. **Expanded 10-fold multi-task ensemble (`sota_10fold`) and first-principles
+   DFT GIAO OOD recalibration**: in addition to `physics_fallback` and
+   `sota_5fold` (dedicated 5-fold `H`/`C` NMRNet checkpoints), downloading the
+   open-license Zenodo `19142375` multi-task `All` ensemble
+   (`scripts/download_nmrnet_weights.py --nuclei H C All`) unlocks
+   `engine="sota_10fold"`, which pools the 5 dedicated single-nucleus folds with
+   the 5 joint multi-task `All` folds so per-atom `epistemic_std_ppm` captures
+   both within-ensemble variance and cross-task disagreement on OOD heterocycles
+   (strict fail-closed when `All` is absent). For high-epistemic-std OOD
+   candidates (e.g., cyclic guanidines/imines or sterically shielded protecting
+   groups), `measure_methods.nmr.dft_calibration` provides verified CHESHIRE
+   linear-scaling presets (`mPW1PW91/6-311+G(2d,p) SMD(CHCl3)`), Boltzmann
+   multi-conformer shielding averaging, ORCA/Gaussian GIAO input deck export and
+   shielding table parsers, and `recalibrate_simulation_with_dft_shieldings()`
+   for targeted `ood_only` or `full` recalibration with coordinate-locked 2D
+   updates (`observed_measurement: false`).
 
 ### Tiered automation: deterministic-first, single-agent default, selective escalation
 
@@ -201,12 +222,14 @@ reproducible, and useful without heavy agent orchestration:
    processing in R `measure` (`exact_phase`, `arpls`, rigid scalar referencing),
    digest-pinned bundle import (`measurement_nmr_import_evidence_bundle`),
    bounded Lorentzian deconvolution (`measurement_nmr_inspect_window`), 25 RDKit
-   gates, `sota_5fold` 1D/2D/MS/IR verification, atom-localized residual
-   critique (`measurement_nmr_diagnose_residuals`), deterministic closed-loop
-   refinement (`measurement_nmr_refine_candidates`), and offline HTML audit
-   reports. Handles routine confirmation, regioisomer/diastereomer resolution,
-   and multimodal elucidation (`30/30` on the bundled benchmark; `29/30` de novo
-   seed recovery) with zero LLM calls.
+   gates, `sota_5fold` / `sota_10fold` 1D/2D/MS/IR verification, atom-localized
+   residual critique (`measurement_nmr_diagnose_residuals`), deterministic
+   closed-loop refinement (`measurement_nmr_refine_candidates`), and offline
+   HTML audit reports. Handles routine confirmation, regioisomer/diastereomer
+   resolution, and multimodal elucidation (`30/30` 1D-only, `30/30` multimodal,
+   `30/30` de novo seed recovery, and `0/3` false-assignment negative controls
+   under `sota_10fold`; `29/30` across 1D/multimodal/critic under `sota_5fold`)
+   with zero LLM calls.
 2. **Tier 1 (single-agent + deterministic verifier, default for unknown de novo
    1D-only elucidation)**: one chemist agent iterates against the offline
    verifier, residual critic, and formula-preserving mutator. Because the

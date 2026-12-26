@@ -296,6 +296,41 @@ def inspect_sota_5fold_checkpoints(checkpoint_dir: str | Path | None = None) -> 
     )
 
 
+def inspect_sota_10fold_checkpoints(checkpoint_dir: str | Path | None = None) -> CheckpointStatus:
+    """Inspect whether dedicated H, C, and multi-task All checkpoints are ready for sota_10fold."""
+    base = inspect_sota_5fold_checkpoints(checkpoint_dir)
+    if not base.available:
+        return base
+    missing = [nuc for nuc in ("H", "C", "All") if nuc not in base.ensembles]
+    if missing:
+        return CheckpointStatus(
+            available=False,
+            reason=(
+                f"Expanded sota_10fold engine requires H, C, and All ensembles (missing {missing}); "
+                "run scripts/download_nmrnet_weights.py --nuclei H C All or use engine='sota_5fold'"
+            ),
+            checkpoint_dir=base.checkpoint_dir,
+            device=base.device,
+            manifest_schema=base.manifest_schema,
+            zenodo_doi=base.zenodo_doi,
+            ensembles=base.ensembles,
+        )
+    h_n = base.ensembles["H"]["n_folds"] + base.ensembles["All"]["n_folds"]
+    c_n = base.ensembles["C"]["n_folds"] + base.ensembles["All"]["n_folds"]
+    return CheckpointStatus(
+        available=True,
+        reason=(
+            f"NMRNet expanded 10-fold (single-task + multi-task All) engine ready on {base.device} "
+            f"(1H folds={h_n}, 13C folds={c_n})"
+        ),
+        checkpoint_dir=base.checkpoint_dir,
+        device=base.device,
+        manifest_schema=base.manifest_schema,
+        zenodo_doi=base.zenodo_doi,
+        ensembles=base.ensembles,
+    )
+
+
 def _build_unimat_module(
     torch_mod: Any,
     *,
@@ -780,6 +815,158 @@ def predict_mol_shifts_sota_5fold(
         "n_folds_13c": n_folds_c,
         "folds_1h": folds_h,
         "folds_13c": folds_c,
+        "device": ensemble.device,
+        "zenodo_doi": ensemble.manifest.get("zenodo_doi"),
+        "manifest_sha256": ensemble.manifest_sha256,
+        "dict_sha256": ensemble.dict_sha256,
+        "checkpoint_sha256": checkpoint_sha256,
+    }
+
+
+def predict_mol_shifts_sota_10fold(
+    mol_h: Any,
+    weighted_confs: list[tuple[int, float]],
+    *,
+    checkpoint_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Predict 1H/13C shifts by pooling dedicated (H/C) and multi-task (All) 5-fold ensembles.
+
+    Combines 5 single-nucleus folds with 5 multi-task All-nuclei folds (equal 10-fold
+    statistical pooling) so per-atom epistemic std captures both within-ensemble variance
+    and cross-task model disagreement on OOD heterocycles and functional groups.
+    """
+    status = inspect_sota_10fold_checkpoints(checkpoint_dir)
+    if not status.available:
+        raise RuntimeError(
+            f"Forward engine 'sota_10fold' is unavailable ({status.reason}); "
+            "refusing silent fallback to sota_5fold or physics_fallback"
+        )
+    ensemble = _get_loaded_ensemble(checkpoint_dir)
+    for req in ("H", "C", "All"):
+        if req not in ensemble.models:
+            raise RuntimeError(
+                f"Forward engine 'sota_10fold' requires loaded {req!r} ensemble; "
+                "refusing silent fallback"
+            )
+
+    atom_symbols = [atom.GetSymbol() for atom in mol_h.GetAtoms()]
+    conformer_coords: list[list[tuple[float, float, float]]] = []
+    conformer_weights: list[float] = []
+    n_atoms = mol_h.GetNumAtoms()
+
+    for cid, weight in weighted_confs:
+        conf = mol_h.GetConformer(cid)
+        coords = []
+        for idx in range(n_atoms):
+            pos = conf.GetAtomPosition(idx)
+            coords.append((float(pos.x), float(pos.y), float(pos.z)))
+        conformer_coords.append(coords)
+        conformer_weights.append(float(weight))
+
+    h_indices = [i for i, sym in enumerate(atom_symbols) if sym == "H"]
+    c_indices = [i for i, sym in enumerate(atom_symbols) if sym == "C"]
+
+    atom_h_shifts: dict[int, float] = {}
+    atom_h_stds: dict[int, float] = {}
+    fold_h_shifts: list[dict[int, float]] = []
+    atom_c_shifts: dict[int, float] = {}
+    atom_c_stds: dict[int, float] = {}
+    fold_c_shifts: list[dict[int, float]] = []
+    n_folds_h = 0
+    n_folds_c = 0
+    folds_h: list[int] = []
+    folds_c: list[int] = []
+    checkpoint_sha256: dict[str, dict[str, str]] = {}
+    inter_gap_h_max: float | None = None
+    inter_gap_c_max: float | None = None
+
+    all_per_fold: list[list[float]] | None = None
+    if h_indices or c_indices:
+        _a_mean, _a_std, _n_all, all_per_fold = ensemble.predict_conformers(
+            atom_symbols, conformer_coords, conformer_weights, nucleus_key="All"
+        )
+        checkpoint_sha256["All"] = dict(ensemble.fold_sha256.get("All", {}))
+
+    if h_indices and all_per_fold is not None:
+        _h_mean, _h_std, _n_h, h_per_fold = ensemble.predict_conformers(
+            atom_symbols, conformer_coords, conformer_weights, nucleus_key="H"
+        )
+        checkpoint_sha256["H"] = dict(ensemble.fold_sha256.get("H", {}))
+        combined_h = list(h_per_fold) + list(all_per_fold)
+        n_folds_h = len(combined_h)
+        folds_h = list(ensemble.fold_ids.get("H", [])) + list(ensemble.fold_ids.get("All", []))
+        fold_h_shifts = [{} for _ in range(n_folds_h)]
+        for f_idx, fold_vals in enumerate(combined_h):
+            for i in h_indices:
+                val = fold_vals[i]
+                if not math.isfinite(val):
+                    raise RuntimeError(
+                        f"NMRNet 10-fold 1H model {f_idx} produced non-finite prediction for atom {i}"
+                    )
+                fold_h_shifts[f_idx][i] = float(max(-5.0, min(25.0, val)))
+        n_single_h = len(h_per_fold)
+        gaps_h: list[float] = []
+        for i in h_indices:
+            vals = [f_map[i] for f_map in fold_h_shifts]
+            mean_v = sum(vals) / len(vals)
+            atom_h_shifts[i] = float(mean_v)
+            atom_h_stds[i] = (
+                float(math.sqrt(sum((v - mean_v) ** 2 for v in vals) / len(vals)))
+                if len(vals) > 1
+                else 0.0
+            )
+            m_single = sum(vals[:n_single_h]) / max(1, n_single_h)
+            m_all = sum(vals[n_single_h:]) / max(1, len(vals) - n_single_h)
+            gaps_h.append(abs(m_single - m_all))
+        inter_gap_h_max = round(max(gaps_h), 4) if gaps_h else 0.0
+
+    if c_indices and all_per_fold is not None:
+        _c_mean, _c_std, _n_c, c_per_fold = ensemble.predict_conformers(
+            atom_symbols, conformer_coords, conformer_weights, nucleus_key="C"
+        )
+        checkpoint_sha256["C"] = dict(ensemble.fold_sha256.get("C", {}))
+        combined_c = list(c_per_fold) + list(all_per_fold)
+        n_folds_c = len(combined_c)
+        folds_c = list(ensemble.fold_ids.get("C", [])) + list(ensemble.fold_ids.get("All", []))
+        fold_c_shifts = [{} for _ in range(n_folds_c)]
+        for f_idx, fold_vals in enumerate(combined_c):
+            for i in c_indices:
+                val = fold_vals[i]
+                if not math.isfinite(val):
+                    raise RuntimeError(
+                        f"NMRNet 10-fold 13C model {f_idx} produced non-finite prediction for atom {i}"
+                    )
+                fold_c_shifts[f_idx][i] = float(max(-20.0, min(250.0, val)))
+        n_single_c = len(c_per_fold)
+        gaps_c: list[float] = []
+        for i in c_indices:
+            vals = [f_map[i] for f_map in fold_c_shifts]
+            mean_v = sum(vals) / len(vals)
+            atom_c_shifts[i] = float(mean_v)
+            atom_c_stds[i] = (
+                float(math.sqrt(sum((v - mean_v) ** 2 for v in vals) / len(vals)))
+                if len(vals) > 1
+                else 0.0
+            )
+            m_single = sum(vals[:n_single_c]) / max(1, n_single_c)
+            m_all = sum(vals[n_single_c:]) / max(1, len(vals) - n_single_c)
+            gaps_c.append(abs(m_single - m_all))
+        inter_gap_c_max = round(max(gaps_c), 3) if gaps_c else 0.0
+
+    return {
+        "ensemble_mode": "sota_10fold_single_plus_multitask",
+        "atom_h_shifts": atom_h_shifts,
+        "atom_h_stds": atom_h_stds,
+        "fold_h_shifts": fold_h_shifts,
+        "atom_c_shifts": atom_c_shifts,
+        "atom_c_stds": atom_c_stds,
+        "fold_c_shifts": fold_c_shifts,
+        "n_folds_1h": n_folds_h,
+        "n_folds_13c": n_folds_c,
+        "folds_1h": folds_h,
+        "folds_13c": folds_c,
+        "inter_ensemble_1h_gap_max_ppm": inter_gap_h_max,
+        "inter_ensemble_13c_gap_max_ppm": inter_gap_c_max,
         "device": ensemble.device,
         "zenodo_doi": ensemble.manifest.get("zenodo_doi"),
         "manifest_sha256": ensemble.manifest_sha256,

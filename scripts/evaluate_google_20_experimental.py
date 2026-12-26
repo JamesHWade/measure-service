@@ -212,7 +212,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--engine",
-        choices=("physics_fallback", "sota_5fold"),
+        choices=("physics_fallback", "sota_5fold", "sota_10fold"),
         default="sota_5fold",
     )
     parser.add_argument(

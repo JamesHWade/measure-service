@@ -222,7 +222,7 @@ class NMRVerifyRequest(BaseModel):
     spectrum_13c_id: str | None = Field(default=None, max_length=64)
     peak_revision_13c_id: str | None = Field(default=None, max_length=64)
     candidates: list[NMRCandidateInput] = Field(min_length=1, max_length=MAX_CANDIDATES)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     require_complete_stereo: bool = False
     allow_implicit_salt_split: bool = False
     session_id: str | None = Field(default=None, max_length=64)
@@ -298,7 +298,7 @@ class NMRCompareRequest(BaseModel):
     solvent: str = Field(min_length=1, max_length=64)
     experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
     experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     allow_implicit_salt_split: bool = False
     session_id: str | None = Field(default=None, max_length=64)
 
@@ -326,7 +326,7 @@ class NMRPredict2DRequest(BaseModel):
     structure_a: str = Field(min_length=1, max_length=4096)
     structure_b: str = Field(min_length=1, max_length=4096)
     solvent: str = Field(min_length=1, max_length=64)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     tol_1h_ppm: float = Field(default=0.20, gt=0.0, le=5.0)
     tol_13c_ppm: float = Field(default=2.5, gt=0.0, le=30.0)
     include_4j_w: bool = False
@@ -1274,7 +1274,7 @@ class NMRVerifyMultimodalRequest(BaseModel):
     ms_evidence_id: str | None = Field(default=None, max_length=64)
     ir_evidence_id: str | None = Field(default=None, max_length=64)
     candidates: list[NMRCandidateInput] = Field(min_length=1, max_length=MAX_CANDIDATES)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     require_complete_stereo: bool = False
     allow_implicit_salt_split: bool = False
     tol_2d_1h_ppm: float = Field(default=0.35, gt=0.0, le=3.0)
@@ -1714,7 +1714,7 @@ class NMRDiagnoseResidualsRequest(BaseModel):
     plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
     ms_evidence_id: str | None = Field(default=None, max_length=64)
     ir_evidence_id: str | None = Field(default=None, max_length=64)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     top_k_outliers: int = Field(default=5, ge=1, le=20)
 
     @field_validator("experimental_13c_peaks", mode="before")
@@ -1770,7 +1770,7 @@ class NMRRefineCandidatesRequest(BaseModel):
     plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
     ms_evidence_id: str | None = Field(default=None, max_length=64)
     ir_evidence_id: str | None = Field(default=None, max_length=64)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     max_rounds: int = Field(default=2, ge=0, le=4)
     beam_width: int = Field(default=2, ge=1, le=4)
     max_proposals_per_round: int = Field(default=18, ge=1, le=32)
@@ -1836,7 +1836,7 @@ class NMRConsensusRankRequest(BaseModel):
     plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
     ms_evidence_id: str | None = Field(default=None, max_length=64)
     ir_evidence_id: str | None = Field(default=None, max_length=64)
-    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    engine: Literal["physics_fallback", "sota_5fold", "sota_10fold"] = "physics_fallback"
     require_complete_stereo: bool = False
 
     @field_validator("experimental_13c_peaks", mode="before")

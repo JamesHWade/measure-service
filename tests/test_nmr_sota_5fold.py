@@ -14,13 +14,14 @@ from measure_methods.nmr.nmrnet import (
     NMRNET_MANIFEST_SCHEMA,
     _build_unimat_module,
     inspect_sota_5fold_checkpoints,
+    inspect_sota_10fold_checkpoints,
 )
 from measure_methods.nmr.scoring import verify_candidate_pool
 from measure_methods.nmr.solvents import resolve_solvent
 from measure_service import nmr_worker
 
 
-def _write_synthetic_nmrnet_dir(root: Path) -> Path:
+def _write_synthetic_nmrnet_dir(root: Path, *, include_all: bool = False) -> Path:
     """Create a tiny valid 2-fold weights_only=True UniMat checkpoint bundle in tmp_path."""
     import torch
 
@@ -31,8 +32,12 @@ def _write_synthetic_nmrnet_dir(root: Path) -> Path:
     dict_sha = hashlib.sha256(dict_path.read_bytes()).hexdigest()
     vocab_size = len(vocab) + 1  # includes [MASK]
 
+    specs: list[tuple[str, float, float]] = [("H", 4.5, 2.0), ("C", 65.0, 40.0)]
+    if include_all:
+        specs.append(("All", 40.0, 25.0))
+
     ensembles: dict[str, dict] = {}
-    for nuc, mean_val, scale_val in (("H", 4.5, 2.0), ("C", 65.0, 40.0)):
+    for nuc, mean_val, scale_val in specs:
         nuc_dir = root / nuc
         nuc_dir.mkdir(parents=True, exist_ok=True)
         folds_meta = {}
@@ -476,3 +481,75 @@ def test_sota_5fold_all_ensemble_runs_forward_pass_once_for_both_nuclei(tmp_path
     assert sim["neural_metadata"]["folds_1h"] == [0]
     assert sim["neural_metadata"]["folds_13c"] == [0]
     assert "All" in sim["neural_metadata"]["checkpoint_sha256"]
+
+
+@pytest.mark.nmr_backend
+def test_sota_10fold_fails_closed_without_all_and_pools_single_plus_multitask(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("rdkit")
+    pytest.importorskip("scipy")
+    pytest.importorskip("torch")
+    from measure_methods.nmr import nmrnet as nmrnet_mod
+
+    # 1. With only H + C checkpoints, sota_10fold fails closed (no silent fallback to sota_5fold)
+    ckpt_5 = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_5only", include_all=False)
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_5))
+    monkeypatch.setenv("MEASURE_NMR_DEVICE", "cpu")
+
+    st10_missing = inspect_sota_10fold_checkpoints()
+    assert st10_missing.available is False
+    assert "All" in st10_missing.reason
+    with pytest.raises(RuntimeError, match="refusing silent fallback"):
+        simulate_nmr_1d_2d("CCO", engine="sota_10fold", include_2d=False)
+
+    # 2. With H + C + All checkpoints, sota_10fold runs All once and pools single + multi-task folds
+    ckpt_10 = _write_synthetic_nmrnet_dir(tmp_path / "nmrnet_10full", include_all=True)
+    monkeypatch.setenv("MEASURE_NMR_CHECKPOINT_DIR", str(ckpt_10))
+
+    st10_ok = inspect_sota_10fold_checkpoints()
+    assert st10_ok.available is True
+    caps = nmr_worker._capabilities()
+    assert caps["sota_10fold_available"] is True
+    assert "sota_10fold" in caps["supported_engines"]
+
+    ensemble = nmrnet_mod._get_loaded_ensemble()
+    calls: list[str] = []
+    orig_predict = ensemble.predict_conformers
+
+    def _counting_predict(*args, **kwargs):
+        calls.append(str(kwargs.get("nucleus_key")))
+        return orig_predict(*args, **kwargs)
+
+    monkeypatch.setattr(ensemble, "predict_conformers", _counting_predict)
+    solv, _ = resolve_solvent("CDCl3")
+    sim = simulate_nmr_1d_2d("CCO", solvent=solv, engine="sota_10fold", include_2d=True)
+    assert calls == ["All", "H", "C"]
+    assert sim["engine"] == "sota_10fold"
+    meta = sim["neural_metadata"]
+    assert meta["ensemble_mode"] == "sota_10fold_single_plus_multitask"
+    assert meta["n_folds_1h"] == 4
+    assert meta["n_folds_13c"] == 4
+    assert set(meta["checkpoint_sha256"]) == {"H", "C", "All"}
+    assert meta["inter_ensemble_1h_gap_max_ppm"] >= 0.0
+    assert meta["inter_ensemble_13c_gap_max_ppm"] >= 0.0
+    assert all(g["epistemic_std_ppm"] > 0.0 for g in sim["predicted_13c"])
+
+    verdict = verify_candidate_pool(
+        formula="C2H6O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=[
+            {"shift_ppm": 3.70, "multiplicity": "q", "integral_h": 2.0},
+            {"shift_ppm": 1.24, "multiplicity": "t", "integral_h": 3.0},
+        ],
+        experimental_13c_peaks=[58.3, 18.4],
+        candidates=[
+            {"label": "ethanol", "structure": "CCO"},
+            {"label": "dme", "structure": "COC"},
+        ],
+        engine="sota_10fold",
+    )
+    assert verdict["engine"] == "sota_10fold"
+    assert (
+        verdict["neural_model_provenance"]["ensemble_mode"] == "sota_10fold_single_plus_multitask"
+    )

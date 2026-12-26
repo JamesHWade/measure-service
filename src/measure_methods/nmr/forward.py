@@ -11,11 +11,16 @@ from .gates import (
     parse_structure_input,
     perceive_topicity,
 )
-from .nmrnet import inspect_sota_5fold_checkpoints, predict_mol_shifts_sota_5fold
+from .nmrnet import (
+    inspect_sota_5fold_checkpoints,
+    inspect_sota_10fold_checkpoints,
+    predict_mol_shifts_sota_5fold,
+    predict_mol_shifts_sota_10fold,
+)
 from .solvents import SolventSpec
 
 SOTA_5FOLD_WEIGHTS: tuple[float, ...] = (0.3453, 0.1194, 0.2989, 0.1910, 0.0455)
-SUPPORTED_FORWARD_ENGINES: tuple[str, ...] = ("physics_fallback", "sota_5fold")
+SUPPORTED_FORWARD_ENGINES: tuple[str, ...] = ("physics_fallback", "sota_5fold", "sota_10fold")
 
 
 def _reset_aromatic_rotors_90deg(mol_h: Any, conf_id: int, chelated_h: set[int]) -> int:
@@ -1210,6 +1215,11 @@ def _check_sota_5fold_available() -> tuple[bool, str]:
     return status.available, status.reason
 
 
+def _check_sota_10fold_available() -> tuple[bool, str]:
+    status = inspect_sota_10fold_checkpoints()
+    return status.available, status.reason
+
+
 def _resolve_n_conformers(
     mol_no_h: Any,
     *,
@@ -1219,7 +1229,7 @@ def _resolve_n_conformers(
     """Resolve effective Boltzmann conformer count consistently across 1D and 2D synthesis."""
     if n_conformers is not None:
         return max(1, int(n_conformers))
-    if engine == "sota_5fold":
+    if engine in {"sota_5fold", "sota_10fold"}:
         _, _, (_, rdMolDescriptors, _) = _require_rdkit()
         n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
         return 3 if n_rot <= 8 else 5
@@ -1250,6 +1260,13 @@ def simulate_nmr_1d_2d(
                 f"Forward engine 'sota_5fold' is unavailable ({reason}); "
                 "refusing silent fallback to physics_fallback"
             )
+    elif engine == "sota_10fold":
+        sota_ok, reason = _check_sota_10fold_available()
+        if not sota_ok:
+            raise RuntimeError(
+                f"Forward engine 'sota_10fold' is unavailable ({reason}); "
+                "refusing silent fallback to sota_5fold or physics_fallback"
+            )
 
     Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
@@ -1273,14 +1290,20 @@ def simulate_nmr_1d_2d(
     fold_h_shifts: list[dict[int, float]] = []
     fold_c_shifts: list[dict[int, float]] = []
     neural_meta: dict[str, Any] | None = None
+    is_neural_engine = engine in {"sota_5fold", "sota_10fold"}
 
-    if engine == "sota_5fold":
-        neural_out = predict_mol_shifts_sota_5fold(mol_h, weighted_confs)
+    if is_neural_engine:
+        neural_out = (
+            predict_mol_shifts_sota_10fold(mol_h, weighted_confs)
+            if engine == "sota_10fold"
+            else predict_mol_shifts_sota_5fold(mol_h, weighted_confs)
+        )
         atom_h_shifts = dict(neural_out["atom_h_shifts"])
         atom_c_shifts = dict(neural_out["atom_c_shifts"])
         fold_h_shifts = list(neural_out.get("fold_h_shifts", []))
         fold_c_shifts = list(neural_out.get("fold_c_shifts", []))
         neural_meta = {
+            "ensemble_mode": neural_out.get("ensemble_mode", "sota_5fold_single_task"),
             "n_folds_1h": neural_out["n_folds_1h"],
             "n_folds_13c": neural_out["n_folds_13c"],
             "folds_1h": list(neural_out.get("folds_1h") or []),
@@ -1293,8 +1316,16 @@ def simulate_nmr_1d_2d(
                 k: dict(v) for k, v in (neural_out.get("checkpoint_sha256") or {}).items()
             },
         }
+        if "inter_ensemble_1h_gap_max_ppm" in neural_out:
+            neural_meta["inter_ensemble_1h_gap_max_ppm"] = neural_out[
+                "inter_ensemble_1h_gap_max_ppm"
+            ]
+        if "inter_ensemble_13c_gap_max_ppm" in neural_out:
+            neural_meta["inter_ensemble_13c_gap_max_ppm"] = neural_out[
+                "inter_ensemble_13c_gap_max_ppm"
+            ]
 
-    # Fill physics shifts for physics_fallback; fail closed if sota_5fold missed any H/C atom
+    # Fill physics shifts for physics_fallback; fail closed if neural engine missed any H/C atom
     for atom in mol_h.GetAtoms():
         idx = atom.GetIdx()
         z = atom.GetAtomicNum()
@@ -1302,9 +1333,9 @@ def simulate_nmr_1d_2d(
             continue
         if z == 1 and idx in atom_h_shifts:
             continue
-        if engine == "sota_5fold" and z in (1, 6):
+        if is_neural_engine and z in (1, 6):
             raise RuntimeError(
-                f"Forward engine 'sota_5fold' did not produce a shift for atom {idx} (Z={z}); "
+                f"Forward engine {engine!r} did not produce a shift for atom {idx} (Z={z}); "
                 "refusing silent fallback to physics_fallback"
             )
         try:
@@ -1347,7 +1378,7 @@ def simulate_nmr_1d_2d(
     for grp in topicity["h_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_h_shifts[i] for i in idxs) / len(idxs)
-        pooled_std = _fold_pooled_std(fold_h_shifts, idxs, 4) if engine == "sota_5fold" else None
+        pooled_std = _fold_pooled_std(fold_h_shifts, idxs, 4) if is_neural_engine else None
         if (
             apply_calibration
             and grp["is_labile"]
@@ -1385,7 +1416,7 @@ def simulate_nmr_1d_2d(
     for grp in topicity["c_groups"]:
         idxs = grp["atom_indices"]
         pooled = sum(atom_c_shifts[i] for i in idxs) / len(idxs)
-        pooled_std = _fold_pooled_std(fold_c_shifts, idxs, 3) if engine == "sota_5fold" else None
+        pooled_std = _fold_pooled_std(fold_c_shifts, idxs, 3) if is_neural_engine else None
         pooled_r = round(float(pooled), 3)
         for i in idxs:
             c_shift_by_atom[i] = pooled_r

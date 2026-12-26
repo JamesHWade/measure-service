@@ -14,6 +14,15 @@ from .consensus import (
     evaluate_escalation_triggers,
     rank_consensus_elucidation_pool,
 )
+from .dft_calibration import (
+    CHESHIRE_SCALING_PRESETS,
+    boltzmann_average_dft_conformers,
+    export_dft_giao_inputs,
+    parse_gaussian_giao_shieldings,
+    parse_orca_giao_shieldings,
+    recalibrate_simulation_with_dft_shieldings,
+    scale_giao_shielding_to_shift,
+)
 from .elucidator import (
     diagnose_candidate_residuals,
     elucidate_closed_loop,
@@ -26,7 +35,9 @@ from .nmrnet import (
     NMRNET_MANIFEST_SCHEMA,
     CheckpointStatus,
     inspect_sota_5fold_checkpoints,
+    inspect_sota_10fold_checkpoints,
     predict_mol_shifts_sota_5fold,
+    predict_mol_shifts_sota_10fold,
 )
 from .scoring import summarize_2d_followup_discriminators
 from .solvents import (
@@ -45,6 +56,7 @@ from .stoichiometry import (
 )
 
 __all__ = [
+    "CHESHIRE_SCALING_PRESETS",
     "CheckpointStatus",
     "EXCHANGE_REGIMES",
     "FORBIDDEN_MODULES",
@@ -53,6 +65,7 @@ __all__ = [
     "SolventSpec",
     "StoichiometrySummary",
     "audit_no_network_or_db_imports",
+    "boltzmann_average_dft_conformers",
     "compute_13c_epistemic_diagnostics",
     "compute_ihd",
     "compute_psi_and_sp1",
@@ -61,16 +74,23 @@ __all__ = [
     "diagnose_candidate_residuals",
     "elucidate_closed_loop",
     "evaluate_escalation_triggers",
+    "export_dft_giao_inputs",
     "format_hill_formula",
     "has_rotamer_prone_motif",
     "inspect_sota_5fold_checkpoints",
+    "inspect_sota_10fold_checkpoints",
     "install_blind_file_guard",
     "list_solvents",
     "parse_formula",
+    "parse_gaussian_giao_shieldings",
+    "parse_orca_giao_shieldings",
     "predict_mol_shifts_sota_5fold",
+    "predict_mol_shifts_sota_10fold",
     "propose_structural_refinements",
     "rank_consensus_elucidation_pool",
+    "recalibrate_simulation_with_dft_shieldings",
     "resolve_solvent",
+    "scale_giao_shielding_to_shift",
     "summarize_2d_followup_discriminators",
     "summarize_stoichiometry",
     "synthesize_2d_from_predicted_1d",
