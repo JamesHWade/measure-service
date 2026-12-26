@@ -144,10 +144,11 @@ chemistry-guided structural refinement without an internal LLM or any web
 lookup:
 
 1. `measurement_nmr_diagnose_residuals`: computes atom-localized 1H/13C
-   residuals (carrying 5-fold `epistemic_std_ppm` under `sota_5fold`),
-   multiplicity conflicts, edited-HSQC `CH/CH3` versus `CH2` phase conflicts,
-   HRMS mass/isotope conflicts, and FTIR/Raman band conflicts, emitting
-   prioritized refinement hypotheses.
+   residuals (carrying 5-fold `epistemic_std_ppm` plus molecule-level
+   `ood_diagnostics` under `sota_5fold`), multiplicity conflicts, edited-HSQC
+   `CH/CH3` versus `CH2` phase conflicts, unmatched 2D HSQC/HMBC/NOESY
+   cross-peaks, HRMS mass/isotope conflicts, and FTIR/Raman band conflicts,
+   emitting prioritized refinement hypotheses.
 2. `measurement_nmr_refine_candidates`: runs a deterministic multi-round beam
    search (verify, diagnose localized mismatches, enumerate formula-preserving
    constitutional and stereochemical neighbors—aromatic/heterocyclic ring
@@ -169,6 +170,25 @@ lookup:
    Stage-1 consensus voting (`SP1` + `Psi`), and automatic Deeper Search
    escalation diagnostics. Hard constitutional gates remain strictly
    non-overridable by consensus votes.
+4. **Automatic qualitative 2D follow-up recommendations**: whenever
+   `measurement_nmr_verify_candidates`, `measurement_nmr_verify_multimodal`, or
+   `measurement_nmr_consensus_rank` flags an `ambiguous`/`underdetermined` tier
+   or escalation with two or more valid contenders, it attaches a compact
+   `prospective_2d_followup` payload (synthesized directly from the already-predicted
+   1D shifts with zero redundant neural inference, excluding any 2D experiments
+   already acquired). These discriminators are explicitly marked
+   `observed_measurement: false` and `qualitative_only: true` — they highlight
+   predicted `HMBC`/`HSQC`/`NOESY`/`COSY` cross-peaks, tolerances, solvent,
+   engine, and warnings without fabricating calibrated detection probabilities
+   or posteriors, and explain the limitation without inventing a preferred
+   experiment when the leading candidates have no distinguishing 2D predictions
+   within tolerance (including enantiomeric pairs in achiral solvents).
+5. **Conformer parity and prochiral alignment**: 3D Boltzmann conformer
+   generation canonicalizes SMILES atom order and enantiomer parity (`L == D` in
+   achiral solvents via exact `z -> -z` reflection) and aligns prochiral
+   `CH2`/`NH2` and geminal `-CH(CH3)2`/`-C(CH3)2-` tetrahedral parity across
+   conformers so `pro-R` and `pro-S` environments are never scrambled during
+   Boltzmann averaging.
 
 ### Tiered automation: deterministic-first, single-agent default, selective escalation
 

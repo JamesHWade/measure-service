@@ -38,13 +38,24 @@ from measure_methods.nmr.elucidator import (  # noqa: E402
     diagnose_candidate_residuals,
     propose_structural_refinements,
 )
+from measure_methods.nmr.forward import (  # noqa: E402
+    generate_boltzmann_conformers,
+    simulate_nmr_1d_2d,
+    synthesize_2d_from_predicted_1d,
+)
 from measure_methods.nmr.gates import (  # noqa: E402
     detect_intramolecular_hbond_rings,
     has_rotamer_prone_motif,
     parse_structure_input,
 )
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports  # noqa: E402
-from measure_methods.nmr.scoring import align_13c_hungarian  # noqa: E402
+from measure_methods.nmr.multimodal import verify_multimodal_candidate_pool  # noqa: E402
+from measure_methods.nmr.scoring import (  # noqa: E402
+    align_13c_hungarian,
+    summarize_2d_followup_discriminators,
+    verify_candidate_pool,
+)
+from measure_methods.nmr.solvents import resolve_solvent  # noqa: E402
 from measure_service import nmr_sessions, server  # noqa: E402
 from measure_service.storage import connect  # noqa: E402
 from measure_service.tool_catalog import TOOL_GROUPS  # noqa: E402
@@ -461,3 +472,179 @@ def test_mcp_measurement_nmr_consensus_rank_with_linked_evidence(tmp_path, monke
     # 2D-only mode preserves positive Psi instead of collapsing to 0
     assert lb[0]["consensus"]["psi"] > 50.0
     assert lb[0]["consensus_rank_score"] > 50.0
+
+
+def test_conformer_smiles_order_enantiomer_parity_and_prochiral_alignment():
+    import numpy as np
+
+    cdcl3, _ = resolve_solvent("CDCl3")
+    menthol_a = "C[C@@H]1CC[C@@H](C(C)C)[C@H](O)C1"
+    menthol_b = "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O"  # same molecule, different atom order
+    menthol_mirror = "CC(C)[C@H]1CC[C@H](C)C[C@@H]1O"  # exact mirror enantiomer (+)-menthol
+
+    sim_a = simulate_nmr_1d_2d(menthol_a, solvent=cdcl3, include_2d=True)
+    sim_b = simulate_nmr_1d_2d(menthol_b, solvent=cdcl3, include_2d=True)
+    sim_m = simulate_nmr_1d_2d(menthol_mirror, solvent=cdcl3, include_2d=True)
+
+    # Identical 13C and 1H shift spectra across SMILES orderings AND mirror enantiomers
+    assert [g["shift_ppm"] for g in sim_a["predicted_13c"]] == pytest.approx(
+        [g["shift_ppm"] for g in sim_b["predicted_13c"]], abs=1e-3
+    )
+    assert [g["shift_ppm"] for g in sim_a["predicted_13c"]] == pytest.approx(
+        [g["shift_ppm"] for g in sim_m["predicted_13c"]], abs=1e-3
+    )
+    assert [g["shift_ppm"] for g in sim_a["predicted_1h"]] == pytest.approx(
+        [g["shift_ppm"] for g in sim_b["predicted_1h"]], abs=1e-3
+    )
+    assert [g["shift_ppm"] for g in sim_a["predicted_1h"]] == pytest.approx(
+        [g["shift_ppm"] for g in sim_m["predicted_1h"]], abs=1e-3
+    )
+
+    # Prochiral CH2 and isopropyl gem-CH3 signed volumes remain consistent across conformers
+    mh, wconfs, _ = generate_boltzmann_conformers(parse_structure_input(menthol_b), n_conformers=4)
+    cids = [cid for cid, _ in wconfs]
+    for atom in mh.GetAtoms():
+        if atom.GetAtomicNum() != 6 or atom.GetDegree() != 4:
+            continue
+        hs = [nb.GetIdx() for nb in atom.GetNeighbors() if nb.GetAtomicNum() == 1]
+        heavies = [nb.GetIdx() for nb in atom.GetNeighbors() if nb.GetAtomicNum() != 1]
+        if len(hs) == 2 and len(heavies) == 2:
+            vols = []
+            for cid in cids:
+                conf = mh.GetConformer(cid)
+                pc = np.array(list(conf.GetAtomPosition(atom.GetIdx())))
+                v1 = np.array(list(conf.GetAtomPosition(heavies[0]))) - pc
+                v2 = np.array(list(conf.GetAtomPosition(heavies[1]))) - pc
+                vh = np.array(list(conf.GetAtomPosition(hs[0]))) - pc
+                vols.append(float(np.dot(np.cross(v1, v2), vh)))
+            assert all(v * vols[0] > 0.0 for v in vols[1:])
+
+    # Zero-re-inference 2D synthesis matches full simulate_nmr_1d_2d(include_2d=True)
+    reused_2d = synthesize_2d_from_predicted_1d(
+        menthol_b,
+        predicted_1h=sim_b["predicted_1h"],
+        predicted_13c=sim_b["predicted_13c"],
+        solvent=cdcl3,
+    )
+    assert len(reused_2d["hsqc"]) == len(sim_b["correlations_2d"]["hsqc"])
+    assert len(reused_2d["hmbc"]) == len(sim_b["correlations_2d"]["hmbc"])
+
+
+def test_prospective_2d_followup_and_diagnose_ood_diagnostics():
+    # 1. Ambiguous regioisomers trigger qualitative 2D followup in verify_candidate_pool & consensus
+    obs_1h = [
+        {"shift_ppm": 9.83, "multiplicity": "s", "integral_h": 1.0},
+        {"shift_ppm": 7.42, "multiplicity": "m", "integral_h": 2.0},
+        {"shift_ppm": 7.04, "multiplicity": "d", "integral_h": 1.0},
+        {"shift_ppm": 3.96, "multiplicity": "s", "integral_h": 3.0},
+    ]
+    obs_13c = [191.0, 151.7, 147.2, 129.9, 127.5, 114.4, 108.8, 56.1]
+    ver = verify_candidate_pool(
+        formula="C8H8O3",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        candidates=[
+            {"label": "vanillin", "structure": "COc1cc(C=O)ccc1O"},
+            {"label": "isovanillin", "structure": "COc1ccc(C=O)cc1O"},
+        ],
+        engine="physics_fallback",
+    )
+    if ver["confidence_tier"] in {"ambiguous", "underdetermined"}:
+        fup = ver["prospective_2d_followup"]
+        assert fup is not None
+        assert fup["observed_measurement"] is False
+        assert fup["qualitative_only"] is True
+        assert fup["discrimination_type"] == "constitutional_regioisomer"
+        assert fup["tolerances"] == {"1h_ppm": 0.2, "13c_ppm": 2.5}
+        assert fup["solvent"] == "CDCl3"
+        assert fup["engine"] == "physics_fallback"
+        assert isinstance(fup["warnings"], list)
+        assert len(fup["recommended_experiments"]) >= 1
+
+    # 2. Multimodal with already-acquired HSQC excludes HSQC and prioritizes NOESY for diastereomers
+    menthol_1h = [
+        {"shift_ppm": 3.41, "multiplicity": "m", "integral_h": 1.0},
+        {"shift_ppm": 2.18, "multiplicity": "m", "integral_h": 1.0},
+        {"shift_ppm": 1.97, "multiplicity": "m", "integral_h": 1.0},
+        {"shift_ppm": 1.65, "multiplicity": "m", "integral_h": 2.0},
+        {"shift_ppm": 1.42, "multiplicity": "m", "integral_h": 1.0},
+        {"shift_ppm": 1.11, "multiplicity": "m", "integral_h": 1.0},
+        {"shift_ppm": 0.97, "multiplicity": "m", "integral_h": 2.0},
+        {"shift_ppm": 0.92, "multiplicity": "d", "integral_h": 3.0},
+        {"shift_ppm": 0.90, "multiplicity": "d", "integral_h": 3.0},
+        {"shift_ppm": 0.81, "multiplicity": "d", "integral_h": 3.0},
+    ]
+    mm = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        formula="C10H20O",
+        experimental_1h_peaks=menthol_1h,
+        experimental_13c_peaks=[71.5, 50.1, 45.1, 34.6, 31.6, 25.8, 23.2, 22.2, 21.0, 16.1],
+        measured_2d_planes=[
+            {
+                "plane_id": "hsqc-1",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "cross_peaks": [{"f2_ppm": 3.41, "f1_ppm": 71.5, "sign": 1}],
+            }
+        ],
+        candidates=[
+            {"label": "menthol_L", "structure": "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O"},
+            {"label": "menthol_D", "structure": "CC(C)[C@H]1CC[C@H](C)C[C@@H]1O"},
+            {"label": "neomenthol", "structure": "CC(C)[C@@H]1CC[C@@H](C)C[C@@H]1O"},
+        ],
+        engine="physics_fallback",
+    )
+    fup_mm = mm["prospective_2d_followup"]
+    assert fup_mm is not None
+    assert fup_mm["observed_measurement"] is False
+    assert fup_mm["qualitative_only"] is True
+    # Skips achirally identical mirror enantiomer to compare against diastereomer
+    assert fup_mm["discrimination_type"] == "diastereomer_or_ez"
+    assert "HSQC" in fup_mm["excluded_already_acquired"]
+    assert all(r["experiment"] != "HSQC" for r in fup_mm["recommended_experiments"])
+
+    # 3. Pure enantiomeric pair explicitly discloses achiral 2D cannot distinguish them
+    en_ver = verify_candidate_pool(
+        formula="C10H20O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=menthol_1h,
+        experimental_13c_peaks=[71.5, 50.1, 45.1, 34.6, 31.6, 25.8, 23.2, 22.2, 21.0, 16.1],
+        candidates=[
+            {"label": "menthol_L", "structure": "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O"},
+            {"label": "menthol_D", "structure": "CC(C)[C@H]1CC[C@H](C)C[C@@H]1O"},
+        ],
+        engine="physics_fallback",
+    )
+    en_fup = summarize_2d_followup_discriminators(en_ver["leaderboard"], solvent_name="CDCl3")
+    assert en_fup is not None
+    assert en_fup["observed_measurement"] is False
+    assert en_fup["discrimination_type"] == "enantiomeric_pair"
+    assert en_fup["recommended_experiments"] == []
+    assert "enantiomers" in str(en_fup["note"]).lower()
+
+    # 3b. Control where non-enantiomeric candidates have no distinguishing 2D prediction
+    # within tolerance: explain limitation without inventing a preferred experiment
+    nodiff_fup = summarize_2d_followup_discriminators(
+        ver["leaderboard"],
+        solvent_name="CDCl3",
+        tol_1h_ppm=20.0,
+        tol_13c_ppm=250.0,
+    )
+    assert nodiff_fup is not None
+    assert nodiff_fup["observed_measurement"] is False
+    assert nodiff_fup["recommended_experiments"] == []
+    assert nodiff_fup["note"] is not None
+    assert "no preferred 2d experiment" in nodiff_fup["note"].lower()
+
+    # 4. diagnose_candidate_residuals exposes molecule-level ood_diagnostics
+    diag = diagnose_candidate_residuals(
+        "COc1cc(C=O)ccc1O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        formula="C8H8O3",
+        engine="physics_fallback",
+    )
+    assert isinstance(diag["ood_diagnostics"], dict)
+    assert "ood_high_epistemic" in diag["ood_diagnostics"]

@@ -28,6 +28,7 @@ from .scoring import (
     align_13c_hungarian,
     compute_open_world_confidence,
     split_nuclei,
+    summarize_2d_followup_discriminators,
 )
 from .solvents import resolve_solvent
 from .spectra_1d import (
@@ -759,6 +760,7 @@ def verify_multimodal_candidate_pool(
     tol_2d_13c_ppm: float = 4.5,
     excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    include_2d_followup: bool = True,
 ) -> dict[str, Any]:
     """Blind multimodal verification combining 1D NMR, measured 2D planes, and MS/IR constraints."""
     Chem, _, _ = _require_rdkit()
@@ -1149,6 +1151,26 @@ def verify_multimodal_candidate_pool(
             "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
         )
 
+    acquired_2d_exps = {
+        str(pl.get("experiment", "")).strip().lower()
+        for pl in (measured_2d_planes or [])
+        if str(pl.get("status", "acquired")).strip().lower() == "acquired" and pl.get("cross_peaks")
+    }
+    prospective_2d_followup = (
+        summarize_2d_followup_discriminators(
+            evaluated,
+            solvent_name=solvent_name,
+            engine=engine,
+            exclude_experiments=acquired_2d_exps,
+        )
+        if (
+            include_2d_followup
+            and confidence_tier in {"ambiguous", "underdetermined"}
+            and n_eligible >= 2
+        )
+        else None
+    )
+
     return {
         "blind_isolation": True,
         "apply_calibration": False,
@@ -1172,6 +1194,7 @@ def verify_multimodal_candidate_pool(
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": reasons,
+        "prospective_2d_followup": prospective_2d_followup,
         "n_input_candidates": len(candidates),
         "n_candidates": len(evaluated),
         "leaderboard": evaluated,

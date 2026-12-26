@@ -19,6 +19,7 @@ from .elucidator import (
     elucidate_closed_loop,
     propose_structural_refinements,
 )
+from .forward import synthesize_2d_from_predicted_1d
 from .gates import detect_intramolecular_hbond_rings, has_rotamer_prone_motif
 from .isolation import FORBIDDEN_MODULES, audit_no_network_or_db_imports, install_blind_file_guard
 from .nmrnet import (
@@ -27,6 +28,7 @@ from .nmrnet import (
     inspect_sota_5fold_checkpoints,
     predict_mol_shifts_sota_5fold,
 )
+from .scoring import summarize_2d_followup_discriminators
 from .solvents import (
     EXCHANGE_REGIMES,
     SOLVENT_TABLE,
@@ -69,5 +71,7 @@ __all__ = [
     "propose_structural_refinements",
     "rank_consensus_elucidation_pool",
     "resolve_solvent",
+    "summarize_2d_followup_discriminators",
     "summarize_stoichiometry",
+    "synthesize_2d_from_predicted_1d",
 ]
