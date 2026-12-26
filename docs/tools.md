@@ -11,12 +11,13 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 107 tools.
+The current catalog contains 109 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
 | `measurement_abandon_campaign_suggestion_attempt` | `campaigns` | `suggestion_attempt_id`, `expected_start_sha256`, `reason`, `idempotency_key` | write | idempotent |
 | `measurement_analyze_chromatogram` | `traces` | `dataset_id`, `trace_id`, `method` | write | creates new record |
+| `measurement_analyze_dad` | `dad` | `acquisition_id`, `array_id`, `time_axis`, `method` | read | idempotent |
 | `measurement_analyze_sec` | `sec` | `dataset_id`, `trace_id`, `method` | write | creates new record |
 | `measurement_annotate_record` | `discovery` | `record_kind`, `record_id`, `annotations`, `idempotency_key` | write | idempotent |
 | `measurement_applicable_tools` | `discovery` | `record_id` | read | idempotent |
@@ -24,6 +25,7 @@ The current catalog contains 107 tools.
 | `measurement_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_compare_sec` | `sec` | `analysis_ids` | read | idempotent |
 | `measurement_consume_campaign_snapshot` | `campaigns` | `campaign_id`, `proposal_id`, `snapshot_id`, `expected_revision`, `idempotency_key` | write | idempotent |
+| `measurement_correspond_peaks` | `batches` | `spec` | read | idempotent |
 | `measurement_create_campaign` | `campaigns` | `protocol_id`, `task_id`, `seed`, `policy`, `idempotency_key` | write | idempotent |
 | `measurement_create_chromatogram_batch` | `batches` | `batch`, `idempotency_key` | write | idempotent |
 | `measurement_create_experiment` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
@@ -133,6 +135,10 @@ Explicitly reconcile an unresolved owned suggestion as abandoned_unknown; this d
 
 Process one trace and detect/integrate peaks using measure; peak areas are not compound identities or concentrations.
 
+### `measurement_analyze_dad`
+
+Run noise-calibrated DAD spectral purity, EFA rank estimation, and 2D BEMG/MCR-ALS multi-component deconvolution on an owned native 2D array.
+
 ### `measurement_analyze_sec`
 
 Calculate relative SEC molecular-weight moments from a baseline-corrected concentration trace and explicit standards.
@@ -160,6 +166,10 @@ Compare stored SEC moments to the first analysis; report method and detector dif
 ### `measurement_consume_campaign_snapshot`
 
 Consume exactly one frozen complete generated observation for the pending proposal; preserve analytical unknowns and source-profile utility separately, with atomic budget/revision updates and retry receipts.
+
+### `measurement_correspond_peaks`
+
+Link peaks or deconvolved components across multiple chromatographic runs with explicit retention and spectral evidence, preserving elution-order swaps and ambiguity.
 
 ### `measurement_create_campaign`
 

@@ -114,16 +114,20 @@ def test_dad_tool_requires_explicit_native_axes_and_uses_authenticated_owner(mon
     async def exercise():
         async with create_connected_server_and_client_session(server.mcp._mcp_server) as client:
             tools = (await client.list_tools()).tools
-            assert [tool.name for tool in tools] == ["measurement_read_dad_plane"]
-            assert tools[0].annotations.readOnlyHint
+            assert [tool.name for tool in tools] == [
+                "measurement_read_dad_plane",
+                "measurement_analyze_dad",
+            ]
+            read_tool = tools[0]
+            assert read_tool.annotations.readOnlyHint
             arguments = {"acquisition_id": "owned", "array_id": array_id}
-            assert (await client.call_tool(tools[0].name, arguments)).isError
-            assert (await client.call_tool(tools[0].name, {**arguments, "time_axis": 3})).isError
-            result = await client.call_tool(tools[0].name, {**arguments, "time_axis": 2})
+            assert (await client.call_tool(read_tool.name, arguments)).isError
+            assert (await client.call_tool(read_tool.name, {**arguments, "time_axis": 3})).isError
+            result = await client.call_tool(read_tool.name, {**arguments, "time_axis": 2})
             assert not result.isError and result.structuredContent == {"array_id": array_id}
             args = {**arguments, "time_axis": 1, "time_range": [1, 1]}
-            assert not (await client.call_tool(tools[0].name, args)).isError
-            assert (await client.call_tool(tools[0].name, {**args, "time_range": [1]})).isError
+            assert not (await client.call_tool(read_tool.name, args)).isError
+            assert (await client.call_tool(read_tool.name, {**args, "time_range": [1]})).isError
 
     asyncio.run(exercise())
     assert calls == [

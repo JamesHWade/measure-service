@@ -36,6 +36,8 @@ from . import (
     campaign_suggestion_attempts,
     campaigns,
     connect_hosting,
+    correspondence,
+    dad_analysis,
     dad_plane,
     design_lineage,
     gaussian_producer,
@@ -88,6 +90,8 @@ from .capture_cache import (
     MAX_CAPTURES_PER_OWNER,
     CaptureCache,
 )
+from .correspondence import CorrespondenceSpec
+from .dad_analysis import DADAnalysisMethod
 from .experiments import AttemptSpec, ExperimentSpec, ResultSpec
 from .gaussian_producer import GaussianProducerSpec
 from .http_authority import http_transport_security, wrap_authority_headers
@@ -1335,6 +1339,30 @@ async def measurement_read_dad_plane(
     )
 
 
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_analyze_dad(
+    acquisition_id: RecordId,
+    array_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_MEMBER_BYTES)],
+    time_axis: Annotated[StrictInt, Field(ge=1, le=2)],
+    method: DADAnalysisMethod,
+    ctx: Context,
+    time_range: DetectorRange | None = None,
+    wavelength_range: DetectorRange | None = None,
+) -> dict[str, Any]:
+    """Run noise-calibrated DAD spectral purity, EFA rank estimation, and 2D BEMG/MCR-ALS multi-component deconvolution on an owned native 2D array."""
+    return await asyncio.to_thread(
+        dad_analysis.analyze_dad_plane,
+        identity(ctx),
+        acquisition_id,
+        array_id,
+        time_axis,
+        method,
+        time_range=time_range,
+        wavelength_range=wavelength_range,
+        worker=run_worker,
+    )
+
+
 @mcp.tool(annotations=RETRY_WRITE, structured_output=True)
 async def measurement_extract_ms_trace(
     acquisition_id: RecordId,
@@ -1733,6 +1761,13 @@ async def measurement_quantify_chromatogram_batch(
     return await asyncio.to_thread(
         batch_quantitation.quantify_batch, identity(ctx), batch_id, method, worker=run_worker
     )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_correspond_peaks(spec: CorrespondenceSpec, ctx: Context) -> dict[str, Any]:
+    """Link peaks or deconvolved components across multiple chromatographic runs with explicit retention and spectral evidence, preserving elution-order swaps and ambiguity."""
+    identity(ctx)
+    return await asyncio.to_thread(correspondence.correspond_peaks, spec, worker=run_worker)
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
