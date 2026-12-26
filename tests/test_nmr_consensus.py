@@ -551,6 +551,23 @@ def test_conformer_smiles_order_enantiomer_parity_and_prochiral_alignment():
     )
     assert flex_reused == flex_sim5["correlations_2d"]
 
+    # Isotope-labeled inputs preserve bijective, isotope-aware 3D hydrogen coordinates
+    for iso_smi in ("C([3H])([2H])O", "C([2H])([3H])O", "C[C@H]([2H])O", "C[C@@H]([2H])O"):
+        iso_mh, iso_confs, _ = generate_boltzmann_conformers(
+            parse_structure_input(iso_smi), n_conformers=3
+        )
+        for cid, _ in iso_confs:
+            conf = iso_mh.GetConformer(cid)
+            for bond in iso_mh.GetBonds():
+                d = conf.GetAtomPosition(bond.GetBeginAtomIdx()).Distance(
+                    conf.GetAtomPosition(bond.GetEndAtomIdx())
+                )
+                assert 0.85 <= d <= 1.80
+            for i in range(iso_mh.GetNumAtoms()):
+                for j in range(i + 1, iso_mh.GetNumAtoms()):
+                    d = conf.GetAtomPosition(i).Distance(conf.GetAtomPosition(j))
+                    assert d > 0.80
+
 
 def test_prospective_2d_followup_and_diagnose_ood_diagnostics():
     # 1. Ambiguous regioisomers trigger qualitative 2D followup in verify_candidate_pool & consensus

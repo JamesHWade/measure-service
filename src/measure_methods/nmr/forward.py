@@ -94,20 +94,28 @@ def _align_prochiral_centers_across_conformers(mol_h: Any, cids: list[int]) -> N
         nbs = list(atom.GetNeighbors())
         hs = [nb.GetIdx() for nb in nbs if nb.GetAtomicNum() == 1]
         heavies = [nb.GetIdx() for nb in nbs if nb.GetAtomicNum() != 1]
-        if len(hs) == 2 and len(heavies) == 2:
+        if (
+            len(hs) == 2
+            and len(heavies) == 2
+            and mol_h.GetAtomWithIdx(hs[0]).GetIsotope() == mol_h.GetAtomWithIdx(hs[1]).GetIsotope()
+        ):
             sites.append((atom.GetIdx(), heavies[0], heavies[1], [hs[0]], [hs[1]]))
-        me_groups: list[list[int]] = []
+        me_groups: list[tuple[tuple[int, int], list[int]]] = []
         other: list[int] = []
         for nb in nbs:
             if nb.GetAtomicNum() == 6:
                 nb_hs = [x.GetIdx() for x in nb.GetNeighbors() if x.GetAtomicNum() == 1]
                 nb_hv = [x.GetIdx() for x in nb.GetNeighbors() if x.GetAtomicNum() != 1]
                 if len(nb_hs) == 3 and len(nb_hv) == 1:
-                    me_groups.append([nb.GetIdx(), *nb_hs])
-                    continue
+                    h_isos = {mol_h.GetAtomWithIdx(h_i).GetIsotope() for h_i in nb_hs}
+                    if len(h_isos) == 1:
+                        me_groups.append(
+                            ((nb.GetIsotope(), next(iter(h_isos))), [nb.GetIdx(), *nb_hs])
+                        )
+                        continue
             other.append(nb.GetIdx())
-        if len(me_groups) == 2 and len(other) == 2:
-            sites.append((atom.GetIdx(), other[0], other[1], me_groups[0], me_groups[1]))
+        if len(me_groups) == 2 and len(other) == 2 and me_groups[0][0] == me_groups[1][0]:
+            sites.append((atom.GetIdx(), other[0], other[1], me_groups[0][1], me_groups[1][1]))
 
     if not sites:
         return
@@ -264,6 +272,10 @@ def generate_boltzmann_conformers(
 
     # Map canonical/reflected coordinates back onto the caller's exact mol_h atom ordering
     rep_no_h = Chem.RemoveHs(rep_mh)
+    if rep_no_h.GetNumAtoms() != mol_no_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
     match = mol_no_h.GetSubstructMatch(rep_no_h, useChirality=True)
     if len(match) != mol_no_h.GetNumAtoms():
         match = mol_no_h.GetSubstructMatch(rep_no_h, useChirality=False)
@@ -274,18 +286,30 @@ def generate_boltzmann_conformers(
 
     mol_h = Chem.AddHs(mol_no_h)
     mol_h.RemoveAllConformers()
-    rep_to_tgt: dict[int, int] = {}
+    if rep_mh.GetNumAtoms() != mol_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+
+    # Preserve exact isotope/chirality mappings for all atoms already in match
+    # (including isotopic hydrogens retained by Chem.RemoveHs), then pair only
+    # newly added hydrogens to guarantee a strict isotope-preserving bijection.
+    rep_to_tgt: dict[int, int] = {rep_i: tgt_i for rep_i, tgt_i in enumerate(match)}
+    used_tgt: set[int] = set(rep_to_tgt.values())
+    if len(used_tgt) != len(match):
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
     for rep_i, tgt_i in enumerate(match):
-        rep_to_tgt[rep_i] = tgt_i
         rep_hs = [
             nb.GetIdx()
             for nb in rep_mh.GetAtomWithIdx(rep_i).GetNeighbors()
-            if nb.GetAtomicNum() == 1
+            if nb.GetAtomicNum() == 1 and nb.GetIdx() not in rep_to_tgt
         ]
         tgt_hs = [
             nb.GetIdx()
             for nb in mol_h.GetAtomWithIdx(tgt_i).GetNeighbors()
-            if nb.GetAtomicNum() == 1
+            if nb.GetAtomicNum() == 1 and nb.GetIdx() not in used_tgt
         ]
         if len(rep_hs) != len(tgt_hs):
             return _embed_and_minimize_raw(
@@ -293,6 +317,20 @@ def generate_boltzmann_conformers(
             )
         for rh, th in zip(rep_hs, tgt_hs):
             rep_to_tgt[rh] = th
+            used_tgt.add(th)
+
+    if (
+        len(rep_to_tgt) != mol_h.GetNumAtoms()
+        or len(used_tgt) != mol_h.GetNumAtoms()
+        or any(
+            rep_mh.GetAtomWithIdx(ri).GetAtomicNum() != mol_h.GetAtomWithIdx(ti).GetAtomicNum()
+            or rep_mh.GetAtomWithIdx(ri).GetIsotope() != mol_h.GetAtomWithIdx(ti).GetIsotope()
+            for ri, ti in rep_to_tgt.items()
+        )
+    ):
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
 
     new_weighted: list[tuple[int, float]] = []
     for new_cid, (old_cid, w) in enumerate(rep_weighted):
