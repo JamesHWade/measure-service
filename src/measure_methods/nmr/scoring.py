@@ -5,7 +5,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .forward import simulate_nmr_1d_2d
+from .forward import (
+    _mirror_enantiomer_smiles,
+    simulate_nmr_1d_2d,
+    synthesize_2d_from_predicted_1d,
+)
 from .gates import (
     _require_rdkit,
     evaluate_25_gates,
@@ -1149,32 +1153,6 @@ def predict_2d_discriminators(
         include_4j_w=include_4j_w,
     )
 
-    def _find_unique(
-        peaks_src: list[dict[str, Any]],
-        peaks_ref: list[dict[str, Any]],
-        f2_key: str,
-        f1_key: str,
-        tol_f2: float,
-        tol_f1: float,
-        *,
-        symmetric: bool = False,
-    ) -> list[dict[str, Any]]:
-        unique = []
-        for pk in peaks_src:
-            x, y = float(pk[f2_key]), float(pk[f1_key])
-            matched = any(
-                (abs(x - float(r[f2_key])) <= tol_f2 and abs(y - float(r[f1_key])) <= tol_f1)
-                or (
-                    symmetric
-                    and abs(x - float(r[f1_key])) <= tol_f2
-                    and abs(y - float(r[f2_key])) <= tol_f1
-                )
-                for r in peaks_ref
-            )
-            if not matched:
-                unique.append(pk)
-        return unique
-
     c_a = sim_a["correlations_2d"]
     c_b = sim_b["correlations_2d"]
     assert c_a is not None and c_b is not None
@@ -1188,10 +1166,10 @@ def predict_2d_discriminators(
     )
     for exp_kind, k2, k1, t2, t1, sym in specs:
         discriminators[exp_kind] = {
-            "unique_to_candidate_a": _find_unique(
+            "unique_to_candidate_a": _find_unique_2d_peaks(
                 c_a[exp_kind], c_b[exp_kind], k2, k1, t2, t1, symmetric=sym
             ),
-            "unique_to_candidate_b": _find_unique(
+            "unique_to_candidate_b": _find_unique_2d_peaks(
                 c_b[exp_kind], c_a[exp_kind], k2, k1, t2, t1, symmetric=sym
             ),
         }
@@ -1212,6 +1190,216 @@ def predict_2d_discriminators(
     }
 
 
+def _find_unique_2d_peaks(
+    peaks_src: list[dict[str, Any]],
+    peaks_ref: list[dict[str, Any]],
+    f2_key: str,
+    f1_key: str,
+    tol_f2: float,
+    tol_f1: float,
+    *,
+    symmetric: bool = False,
+) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    for pk in peaks_src:
+        x, y = float(pk[f2_key]), float(pk[f1_key])
+        matched = any(
+            (abs(x - float(r[f2_key])) <= tol_f2 and abs(y - float(r[f1_key])) <= tol_f1)
+            or (
+                symmetric
+                and abs(x - float(r[f1_key])) <= tol_f2
+                and abs(y - float(r[f2_key])) <= tol_f1
+            )
+            for r in peaks_ref
+        )
+        if not matched:
+            unique.append(pk)
+    return unique
+
+
+def summarize_2d_followup_discriminators(
+    leaderboard: list[dict[str, Any]],
+    *,
+    solvent_name: str,
+    engine: str = "physics_fallback",
+    exclude_experiments: set[str] | frozenset[str] = frozenset(),
+    tol_1h_ppm: float = 0.20,
+    tol_13c_ppm: float = 2.5,
+    max_sample_peaks: int = 5,
+    precomputed_2d: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
+) -> dict[str, Any] | None:
+    """Summarize qualitative prospective 2D discriminators for the top two distinct contenders.
+
+    Reuses already-computed ``predicted_1h`` and ``predicted_13c`` shifts via
+    ``synthesize_2d_from_predicted_1d`` (zero redundant neural inference). Returns
+    strictly qualitative forward correlation differences without converting verifier
+    scores into calibrated detection probabilities or numerical information gain.
+    """
+    eligible = [r for r in leaderboard if r.get("passed_constitutional") and r.get("level2_smiles")]
+    if len(eligible) < 2:
+        return None
+
+    Chem, _, _ = _require_rdkit()
+    top_a = eligible[0]
+    smi_a = str(top_a["level2_smiles"])
+    try:
+        mir_a = _mirror_enantiomer_smiles(Chem, parse_structure_input(smi_a))
+    except Exception:
+        mir_a = None
+
+    # Prefer comparing top_a against the highest-ranked non-enantiomeric contender
+    top_b = next(
+        (r for r in eligible[1:] if str(r.get("level2_smiles")) not in {smi_a, mir_a}),
+        eligible[1],
+    )
+    smi_b = str(top_b["level2_smiles"])
+    is_enantiomeric = mir_a is not None and smi_b == mir_a and smi_b != smi_a
+
+    def _cand_summary(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "label": row.get("label"),
+            "level2_smiles": row.get("level2_smiles"),
+            "inchikey_14": row.get("inchikey_14"),
+            "inchikey_27": row.get("inchikey_27"),
+            "score": row.get("consensus_rank_score", row.get("score")),
+        }
+
+    solvent, solvent_warnings = resolve_solvent(solvent_name)
+    excl_lower = {e.strip().lower() for e in exclude_experiments if str(e).strip()}
+
+    if is_enantiomeric:
+        return {
+            "observed_measurement": False,
+            "qualitative_only": True,
+            "calibration_note": (
+                "Qualitative forward correlation differences only (not calibrated detection "
+                "probabilities or numerical information gain)."
+            ),
+            "engine": engine,
+            "solvent": solvent.canonical_name if solvent else solvent_name,
+            "tolerances": {"1h_ppm": tol_1h_ppm, "13c_ppm": tol_13c_ppm},
+            "warnings": list(solvent_warnings),
+            "discrimination_type": "enantiomeric_pair",
+            "compared_candidates": [_cand_summary(top_a), _cand_summary(top_b)],
+            "excluded_already_acquired": sorted(e.upper() for e in excl_lower),
+            "recommended_experiments": [],
+            "note": (
+                "Top two candidates are mirror-image enantiomers with identical 1D/2D NMR "
+                "spectra in achiral solvents; chiral solvating agents, Mosher esters, VCD/ECD, "
+                "or X-ray crystallography are required to assign absolute configuration."
+            ),
+        }
+
+    ik14_a = top_a.get("inchikey_14")
+    ik14_b = top_b.get("inchikey_14")
+    disc_type = (
+        "diastereomer_or_ez" if (ik14_a and ik14_a == ik14_b) else "constitutional_regioisomer"
+    )
+
+    c_a = (precomputed_2d or {}).get(smi_a)
+    if c_a is None:
+        c_a = synthesize_2d_from_predicted_1d(
+            str(top_a.get("input_structure") or smi_a),
+            predicted_1h=top_a.get("predicted_1h") or [],
+            predicted_13c=top_a.get("predicted_13c") or [],
+            solvent=solvent,
+            engine=engine,
+            input_format=str(top_a.get("_input_format") or "auto"),
+            n_conformers=top_a.get("n_conformers"),
+        )
+    c_b = (precomputed_2d or {}).get(smi_b)
+    if c_b is None:
+        c_b = synthesize_2d_from_predicted_1d(
+            str(top_b.get("input_structure") or smi_b),
+            predicted_1h=top_b.get("predicted_1h") or [],
+            predicted_13c=top_b.get("predicted_13c") or [],
+            solvent=solvent,
+            engine=engine,
+            input_format=str(top_b.get("_input_format") or "auto"),
+            n_conformers=top_b.get("n_conformers"),
+        )
+
+    specs = (
+        ("hmbc", "HMBC", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm, False),
+        ("hsqc", "HSQC", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm, False),
+        ("noesy", "NOESY", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm, True),
+        ("cosy", "COSY", "f2_1h_ppm", "f1_1h_ppm", tol_1h_ppm, tol_1h_ppm, True),
+    )
+
+    # Physical relevance tie-breaker order: NOESY leads for diastereomers/(E)/(Z),
+    # HMBC/HSQC lead for constitutional regioisomers.
+    priority_order = (
+        {"NOESY": 0, "HSQC": 1, "HMBC": 2, "COSY": 3}
+        if disc_type == "diastereomer_or_ez"
+        else {"HMBC": 0, "HSQC": 1, "COSY": 2, "NOESY": 3}
+    )
+
+    recommendations: list[dict[str, Any]] = []
+    for exp_key, exp_label, k2, k1, t2, t1, sym in specs:
+        if exp_key in excl_lower:
+            continue
+        uniq_a = _find_unique_2d_peaks(c_a[exp_key], c_b[exp_key], k2, k1, t2, t1, symmetric=sym)
+        uniq_b = _find_unique_2d_peaks(c_b[exp_key], c_a[exp_key], k2, k1, t2, t1, symmetric=sym)
+        n_total = len(uniq_a) + len(uniq_b)
+        if n_total == 0:
+            continue
+        recommendations.append(
+            {
+                "experiment": exp_label,
+                "n_unique_to_a": len(uniq_a),
+                "n_unique_to_b": len(uniq_b),
+                "n_total_discriminating": n_total,
+                "sample_unique_to_a": uniq_a[:max_sample_peaks],
+                "sample_unique_to_b": uniq_b[:max_sample_peaks],
+            }
+        )
+
+    if disc_type == "diastereomer_or_ez":
+        # Keep NOESY ahead whenever it offers discriminating cross-peaks
+        recommendations.sort(
+            key=lambda r: (
+                0 if r["experiment"] == "NOESY" else 1,
+                -int(r["n_total_discriminating"]),
+                priority_order.get(r["experiment"], 9),
+            )
+        )
+    else:
+        recommendations.sort(
+            key=lambda r: (
+                -int(r["n_total_discriminating"]),
+                priority_order.get(r["experiment"], 9),
+            )
+        )
+
+    limitation_note: str | None = None
+    if not recommendations:
+        limitation_note = (
+            f"No unacquired 2D NMR experiment yields distinguishing predicted cross-peaks "
+            f"between the leading candidates within tolerances (+/-{tol_1h_ppm:g} ppm 1H, "
+            f"+/-{tol_13c_ppm:g} ppm 13C); no preferred 2D experiment is recommended. "
+            "Consider tighter 1H J-coupling inspection, additional nuclei/modalities, or "
+            "higher-level DFT shift calculations."
+        )
+
+    return {
+        "observed_measurement": False,
+        "qualitative_only": True,
+        "calibration_note": (
+            "Qualitative forward correlation differences only (not calibrated detection "
+            "probabilities or numerical information gain)."
+        ),
+        "engine": engine,
+        "solvent": solvent.canonical_name if solvent else solvent_name,
+        "tolerances": {"1h_ppm": tol_1h_ppm, "13c_ppm": tol_13c_ppm},
+        "warnings": list(solvent_warnings),
+        "discrimination_type": disc_type,
+        "compared_candidates": [_cand_summary(top_a), _cand_summary(top_b)],
+        "excluded_already_acquired": sorted(e.upper() for e in excl_lower),
+        "recommended_experiments": recommendations,
+        "note": limitation_note,
+    }
+
+
 def verify_candidate_pool(
     *,
     formula: str,
@@ -1224,6 +1412,7 @@ def verify_candidate_pool(
     allow_implicit_salt_split: bool = False,
     excluded_1h_intervals: list[dict[str, Any]] | None = None,
     excluded_13c_intervals: list[dict[str, Any]] | None = None,
+    include_2d_followup: bool = True,
 ) -> dict[str, Any]:
     """Deterministically verify and rank a candidate pool with permutation invariance (V-14)."""
     solvent, solvent_warnings = resolve_solvent(solvent_name)
@@ -1466,6 +1655,21 @@ def verify_candidate_pool(
             "Unmatched extra high-SNR resonance(s) outside excluded solvent intervals suggest a mixture or impurity"
         )
 
+    final_tier = "underdetermined" if n_eligible == 0 else confidence["tier"]
+    prospective_2d_followup = (
+        summarize_2d_followup_discriminators(
+            evaluated,
+            solvent_name=solvent_name,
+            engine=engine,
+        )
+        if (
+            include_2d_followup
+            and final_tier in {"ambiguous", "underdetermined"}
+            and n_eligible >= 2
+        )
+        else None
+    )
+
     return {
         "blind_isolation": True,
         "apply_calibration": False,
@@ -1478,10 +1682,11 @@ def verify_candidate_pool(
         "warnings": pool_warnings,
         "mixture_or_impurity_warning": bool(top_unexplained.get("mixture_or_impurity_warning")),
         "unexplained_resonances": top_unexplained,
-        "confidence_tier": "underdetermined" if n_eligible == 0 else confidence["tier"],
+        "confidence_tier": final_tier,
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": abstention_reasons,
+        "prospective_2d_followup": prospective_2d_followup,
         "n_input_candidates": len(candidates),
         "n_candidates": len(evaluated),
         "n_gate_clean": n_eligible,

@@ -22,6 +22,7 @@ import math
 import re
 from typing import Any
 
+from .consensus import compute_13c_epistemic_diagnostics
 from .forward import simulate_nmr_1d_2d
 from .gates import (
     _require_rdkit,
@@ -103,6 +104,7 @@ def diagnose_candidate_residuals(
             "failed_gates": failed_gates,
             "mae_1h_ppm": None,
             "mae_13c_ppm": None,
+            "ood_diagnostics": None,
             "worst_1h_outliers": [],
             "worst_13c_outliers": [],
             "multiplicity_mismatches": [],
@@ -277,14 +279,17 @@ def diagnose_candidate_residuals(
     aryl_h_errs = [o for o in h1_outliers if 6.3 <= float(o["obs_ppm"]) <= 9.2]
     aryl_c_errs = [o for o in c13_outliers if 105.0 <= float(o["obs_ppm"]) <= 165.0]
     chelated_h_errs = [o for o in h1_outliers if float(o["obs_ppm"]) >= 11.0]
-    if has_aromatic_ring and (aryl_h_errs or aryl_c_errs or mult_mismatches):
+    unmatched_hsqc_hmbc = [
+        p for p in unmatched_2d_peaks if str(p.get("experiment", "")).upper() in {"HSQC", "HMBC"}
+    ]
+    if has_aromatic_ring and (aryl_h_errs or aryl_c_errs or mult_mismatches or unmatched_hsqc_hmbc):
         hypotheses.append(
             {
                 "operator": "ring_positional_swap",
                 "priority": 1,
                 "rationale": (
-                    f"Localized aromatic shift/multiplicity residuals "
-                    f"({len(aryl_h_errs)} 1H, {len(aryl_c_errs)} 13C outliers) "
+                    f"Localized aromatic shift/multiplicity/2D residuals "
+                    f"({len(aryl_h_errs)} 1H, {len(aryl_c_errs)} 13C, {len(unmatched_hsqc_hmbc)} 2D HSQC/HMBC) "
                     "indicate an ortho/meta/para or heterocyclic ring-substitution regioisomer"
                 ),
             }
@@ -441,6 +446,7 @@ def diagnose_candidate_residuals(
         "failed_gates": failed_gates,
         "mae_1h_ppm": a1h["mae_ppm"],
         "mae_13c_ppm": a13c["mae_ppm"],
+        "ood_diagnostics": compute_13c_epistemic_diagnostics(a13c),
         "mean_multiplicity_score": a1h.get("mean_multiplicity_score"),
         "mean_integral_rel_error": a1h.get("mean_integral_rel_error"),
         "worst_1h_outliers": h1_outliers,

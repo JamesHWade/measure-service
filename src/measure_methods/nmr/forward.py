@@ -59,28 +59,121 @@ def _reset_aromatic_rotors_90deg(mol_h: Any, conf_id: int, chelated_h: set[int])
     return n_reset
 
 
-def generate_boltzmann_conformers(
+def _mirror_enantiomer_smiles(Chem: Any, mol_no_h: Any) -> str:
+    """Return canonical isomeric SMILES of the mirror-image enantiomer (preserving E/Z)."""
+    inv = Chem.Mol(mol_no_h)
+    for atom in inv.GetAtoms():
+        tag = atom.GetChiralTag()
+        if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+        elif tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+    Chem.AssignStereochemistry(inv, cleanIt=True, force=True)
+    return str(Chem.MolToSmiles(inv, isomericSmiles=True, canonical=True))
+
+
+def _align_prochiral_centers_across_conformers(mol_h: Any, cids: list[int]) -> None:
+    """Align pro-R/pro-S tetrahedral parity of CH2/NH2 and geminal CH3 pairs across conformers.
+
+    RDKit ETKDG embeds each conformer independently and randomly swaps prochiral explicit-H
+    and terminal-CH3 atom indices (~50% probability), smearing diastereotopic 1H/13C shifts,
+    Karplus 3J couplings, and NOESY distances during Boltzmann averaging. Swapping identical
+    terminal groups when the signed tetrahedral volume flips relative to the reference
+    conformer is an exact molecular graph automorphism that preserves all energies and
+    interatomic distances while keeping pro-R/pro-S atom labels consistent across conformers.
+    """
+    if len(cids) < 2:
+        return
+    from rdkit.Geometry import Point3D
+
+    ref_conf = mol_h.GetConformer(cids[0])
+    sites: list[tuple[int, int, int, list[int], list[int]]] = []
+    for atom in mol_h.GetAtoms():
+        if atom.GetAtomicNum() not in (6, 7) or atom.GetDegree() != 4:
+            continue
+        nbs = list(atom.GetNeighbors())
+        hs = [nb.GetIdx() for nb in nbs if nb.GetAtomicNum() == 1]
+        heavies = [nb.GetIdx() for nb in nbs if nb.GetAtomicNum() != 1]
+        if (
+            len(hs) == 2
+            and len(heavies) == 2
+            and mol_h.GetAtomWithIdx(hs[0]).GetIsotope() == mol_h.GetAtomWithIdx(hs[1]).GetIsotope()
+        ):
+            sites.append((atom.GetIdx(), heavies[0], heavies[1], [hs[0]], [hs[1]]))
+        me_groups: list[tuple[tuple[int, int], list[int]]] = []
+        other: list[int] = []
+        for nb in nbs:
+            if nb.GetAtomicNum() == 6:
+                nb_hs = [x.GetIdx() for x in nb.GetNeighbors() if x.GetAtomicNum() == 1]
+                nb_hv = [x.GetIdx() for x in nb.GetNeighbors() if x.GetAtomicNum() != 1]
+                if len(nb_hs) == 3 and len(nb_hv) == 1:
+                    h_isos = {mol_h.GetAtomWithIdx(h_i).GetIsotope() for h_i in nb_hs}
+                    if len(h_isos) == 1:
+                        me_groups.append(
+                            ((nb.GetIsotope(), next(iter(h_isos))), [nb.GetIdx(), *nb_hs])
+                        )
+                        continue
+            other.append(nb.GetIdx())
+        if len(me_groups) == 2 and len(other) == 2 and me_groups[0][0] == me_groups[1][0]:
+            sites.append((atom.GetIdx(), other[0], other[1], me_groups[0][1], me_groups[1][1]))
+
+    if not sites:
+        return
+
+    def _signed_vol(conf: Any, c_idx: int, n1: int, n2: int, g_root: int) -> float:
+        pc = conf.GetAtomPosition(c_idx)
+        p1 = conf.GetAtomPosition(n1)
+        p2 = conf.GetAtomPosition(n2)
+        pg = conf.GetAtomPosition(g_root)
+        v1x, v1y, v1z = p1.x - pc.x, p1.y - pc.y, p1.z - pc.z
+        v2x, v2y, v2z = p2.x - pc.x, p2.y - pc.y, p2.z - pc.z
+        vgx, vgy, vgz = pg.x - pc.x, pg.y - pc.y, pg.z - pc.z
+        cx = v1y * v2z - v1z * v2y
+        cy = v1z * v2x - v1x * v2z
+        cz = v1x * v2y - v1y * v2x
+        return float(cx * vgx + cy * vgy + cz * vgz)
+
+    ref_signs = [_signed_vol(ref_conf, s[0], s[1], s[2], s[3][0]) for s in sites]
+    for cid in cids[1:]:
+        conf = mol_h.GetConformer(cid)
+        for site, v0 in zip(sites, ref_signs):
+            if abs(v0) < 1e-6:
+                continue
+            vc = _signed_vol(conf, site[0], site[1], site[2], site[3][0])
+            if v0 * vc < 0.0:
+                for idx_a, idx_b in zip(site[3], site[4]):
+                    pa = conf.GetAtomPosition(idx_a)
+                    pb = conf.GetAtomPosition(idx_b)
+                    conf.SetAtomPosition(idx_a, Point3D(pb.x, pb.y, pb.z))
+                    conf.SetAtomPosition(idx_b, Point3D(pa.x, pa.y, pa.z))
+
+
+def _embed_and_minimize_raw(
+    Chem: Any,
+    AllChem: Any,
     mol: Any,
     *,
-    n_conformers: int = 3,
-    seed: int = 42,
+    n_conformers: int,
+    seed: int,
 ) -> tuple[Any, list[tuple[int, float]], str]:
-    """Generate deterministic explicit-H ETKDGv3/MMFF94s conformers with 90 deg rotor reset (V-06)."""
-    Chem, AllChem, _ = _require_rdkit()
+    """Run deterministic ETKDGv3 + MMFF94s/UFF conformer sampling and return lowest-energy top-k."""
     mol_h = Chem.AddHs(mol)
+    mol_h.RemoveAllConformers()
     chelated_h = detect_intramolecular_chelate_hydrogens(mol_h)
+    keep_k = max(1, int(n_conformers))
+    pool_size = keep_k
 
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
     params.numThreads = 1
     params.useSmallRingTorsions = True
     params.maxIterations = 60
-    cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
+    cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=pool_size, params=params))
     embed_path = "ETKDGv3"
     if not cids:
         params.useRandomCoords = True
         params.maxIterations = 100
-        cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
+        cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=pool_size, params=params))
         embed_path = "ETKDGv3_random_coords"
     if not cids:
         cid = AllChem.EmbedMolecule(
@@ -117,13 +210,140 @@ def generate_boltzmann_conformers(
             energies.append((cid, e))
         embed_path += "+UFF"
 
+    # Retain the top keep_k lowest-energy conformers and align prochiral tetrahedral parity
+    energies.sort(key=lambda pair: (pair[1], pair[0]))
+    selected = energies[:keep_k]
+    _align_prochiral_centers_across_conformers(mol_h, [cid for cid, _ in selected])
+
     # Boltzmann weighting at 298.15 K (RT = 0.59248 kcal/mol)
-    min_e = min(e for _, e in energies)
+    min_e = min(e for _, e in selected)
     rt = 0.59248
-    raw_w = [math.exp(-max(0.0, e - min_e) / rt) for _, e in energies]
+    raw_w = [math.exp(-max(0.0, e - min_e) / rt) for _, e in selected]
     w_sum = sum(raw_w) or 1.0
-    weighted = [(cid, w / w_sum) for (cid, _), w in zip(energies, raw_w)]
+    weighted = [(cid, w / w_sum) for (cid, _), w in zip(selected, raw_w)]
     return mol_h, weighted, embed_path
+
+
+def generate_boltzmann_conformers(
+    mol: Any,
+    *,
+    n_conformers: int = 3,
+    seed: int = 42,
+) -> tuple[Any, list[tuple[int, float]], str]:
+    """Generate SMILES-order- and parity-invariant explicit-H ETKDGv3/MMFF94s conformers (V-06)."""
+    Chem, AllChem, _ = _require_rdkit()
+    from rdkit.Geometry import Point3D
+
+    mol_no_h = Chem.RemoveHs(mol)
+    try:
+        canon = str(Chem.MolToSmiles(mol_no_h, isomericSmiles=True, canonical=True))
+        mir = _mirror_enantiomer_smiles(Chem, mol_no_h)
+        use_mir = mir < canon
+        rep_smi = mir if use_mir else canon
+        rep_mol = Chem.MolFromSmiles(rep_smi)
+    except Exception:
+        rep_mol = None
+        use_mir = False
+
+    if rep_mol is None or rep_mol.GetNumAtoms() != mol_no_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+
+    rep_mh, rep_weighted, embed_path = _embed_and_minimize_raw(
+        Chem, AllChem, rep_mol, n_conformers=n_conformers, seed=seed
+    )
+
+    if use_mir:
+        # Exact 3D mirror reflection (z -> -z) restores the caller's enantiomer with
+        # identical interatomic distances, energies, and achiral NMR shifts.
+        for cid, _ in rep_weighted:
+            conf = rep_mh.GetConformer(cid)
+            for idx in range(rep_mh.GetNumAtoms()):
+                pt = conf.GetAtomPosition(idx)
+                conf.SetAtomPosition(idx, Point3D(pt.x, pt.y, -pt.z))
+        for atom in rep_mh.GetAtoms():
+            tag = atom.GetChiralTag()
+            if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+                atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+            elif tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+                atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        Chem.AssignStereochemistry(rep_mh, cleanIt=True, force=True)
+
+    # Map canonical/reflected coordinates back onto the caller's exact mol_h atom ordering
+    rep_no_h = Chem.RemoveHs(rep_mh)
+    if rep_no_h.GetNumAtoms() != mol_no_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+    match = mol_no_h.GetSubstructMatch(rep_no_h, useChirality=True)
+    if len(match) != mol_no_h.GetNumAtoms():
+        match = mol_no_h.GetSubstructMatch(rep_no_h, useChirality=False)
+    if len(match) != mol_no_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+
+    mol_h = Chem.AddHs(mol_no_h)
+    mol_h.RemoveAllConformers()
+    if rep_mh.GetNumAtoms() != mol_h.GetNumAtoms():
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+
+    # Preserve exact isotope/chirality mappings for all atoms already in match
+    # (including isotopic hydrogens retained by Chem.RemoveHs), then pair only
+    # newly added hydrogens to guarantee a strict isotope-preserving bijection.
+    rep_to_tgt: dict[int, int] = {rep_i: tgt_i for rep_i, tgt_i in enumerate(match)}
+    used_tgt: set[int] = set(rep_to_tgt.values())
+    if len(used_tgt) != len(match):
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+    for rep_i, tgt_i in enumerate(match):
+        rep_hs = [
+            nb.GetIdx()
+            for nb in rep_mh.GetAtomWithIdx(rep_i).GetNeighbors()
+            if nb.GetAtomicNum() == 1 and nb.GetIdx() not in rep_to_tgt
+        ]
+        tgt_hs = [
+            nb.GetIdx()
+            for nb in mol_h.GetAtomWithIdx(tgt_i).GetNeighbors()
+            if nb.GetAtomicNum() == 1 and nb.GetIdx() not in used_tgt
+        ]
+        if len(rep_hs) != len(tgt_hs):
+            return _embed_and_minimize_raw(
+                Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+            )
+        for rh, th in zip(rep_hs, tgt_hs):
+            rep_to_tgt[rh] = th
+            used_tgt.add(th)
+
+    if (
+        len(rep_to_tgt) != mol_h.GetNumAtoms()
+        or len(used_tgt) != mol_h.GetNumAtoms()
+        or any(
+            rep_mh.GetAtomWithIdx(ri).GetAtomicNum() != mol_h.GetAtomWithIdx(ti).GetAtomicNum()
+            or rep_mh.GetAtomWithIdx(ri).GetIsotope() != mol_h.GetAtomWithIdx(ti).GetIsotope()
+            for ri, ti in rep_to_tgt.items()
+        )
+    ):
+        return _embed_and_minimize_raw(
+            Chem, AllChem, mol_no_h, n_conformers=n_conformers, seed=seed
+        )
+
+    new_weighted: list[tuple[int, float]] = []
+    for new_cid, (old_cid, w) in enumerate(rep_weighted):
+        old_conf = rep_mh.GetConformer(old_cid)
+        new_conf = Chem.Conformer(mol_h.GetNumAtoms())
+        new_conf.SetId(new_cid)
+        for rep_i, tgt_i in rep_to_tgt.items():
+            pt = old_conf.GetAtomPosition(rep_i)
+            new_conf.SetAtomPosition(tgt_i, Point3D(pt.x, pt.y, pt.z))
+        mol_h.AddConformer(new_conf, assignId=False)
+        new_weighted.append((new_cid, w))
+
+    return mol_h, new_weighted, embed_path
 
 
 def _johnson_bovey_ring_current(mol_h: Any, conf: Any, atom_idx: int) -> float:
@@ -990,6 +1210,22 @@ def _check_sota_5fold_available() -> tuple[bool, str]:
     return status.available, status.reason
 
 
+def _resolve_n_conformers(
+    mol_no_h: Any,
+    *,
+    engine: str = "physics_fallback",
+    n_conformers: int | None = None,
+) -> int:
+    """Resolve effective Boltzmann conformer count consistently across 1D and 2D synthesis."""
+    if n_conformers is not None:
+        return max(1, int(n_conformers))
+    if engine == "sota_5fold":
+        _, _, (_, rdMolDescriptors, _) = _require_rdkit()
+        n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
+        return 3 if n_rot <= 8 else 5
+    return 3
+
+
 def simulate_nmr_1d_2d(
     structure: str,
     *,
@@ -1015,17 +1251,10 @@ def simulate_nmr_1d_2d(
                 "refusing silent fallback to physics_fallback"
             )
 
-    Chem, AllChem, (_, rdMolDescriptors, _) = _require_rdkit()
+    Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
     mol_no_h = Chem.RemoveHs(mol)
-    if n_conformers is None:
-        if engine == "sota_5fold":
-            n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
-            eff_n_conf = 3 if n_rot <= 8 else 5
-        else:
-            eff_n_conf = 3
-    else:
-        eff_n_conf = max(1, int(n_conformers))
+    eff_n_conf = _resolve_n_conformers(mol_no_h, engine=engine, n_conformers=n_conformers)
     mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
         mol_no_h, n_conformers=eff_n_conf, seed=seed
     )
@@ -1199,3 +1428,65 @@ def simulate_nmr_1d_2d(
     if neural_meta is not None:
         out_sim["neural_metadata"] = neural_meta
     return out_sim
+
+
+def synthesize_2d_from_predicted_1d(
+    structure: str,
+    *,
+    predicted_1h: list[dict[str, Any]],
+    predicted_13c: list[dict[str, Any]],
+    solvent: SolventSpec | None,
+    engine: str = "physics_fallback",
+    input_format: str = "auto",
+    n_conformers: int | None = None,
+    seed: int = 42,
+    include_4j_w: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """Synthesize coordinate-locked 2D correlations from already-predicted 1D shifts (zero neural rerun)."""
+    Chem, _, _ = _require_rdkit()
+    mol = parse_structure_input(structure, input_format=input_format)
+    mol_no_h = Chem.RemoveHs(mol)
+    eff_n_conf = _resolve_n_conformers(mol_no_h, engine=engine, n_conformers=n_conformers)
+    mol_h, weighted_confs, _ = generate_boltzmann_conformers(
+        mol_no_h, n_conformers=eff_n_conf, seed=seed
+    )
+    topicity = perceive_topicity(
+        mol_no_h,
+        solvent=solvent,
+        mol_h_3d=mol_h,
+        conf_id=weighted_confs[0][0],
+    )
+    n_atoms = mol_h.GetNumAtoms()
+    h_shift_by_atom: dict[int, float] = {}
+    h_group_by_atom: dict[int, str] = {}
+    for grp in predicted_1h:
+        shift = float(grp["shift_ppm"])
+        gid = str(grp["group_id"])
+        for idx in grp.get("atom_indices") or ():
+            i = int(idx)
+            if 0 <= i < n_atoms:
+                h_shift_by_atom[i] = shift
+                h_group_by_atom[i] = gid
+
+    c_shift_by_atom: dict[int, float] = {}
+    c_group_by_atom: dict[int, str] = {}
+    for grp in predicted_13c:
+        shift = float(grp["shift_ppm"])
+        gid = str(grp["group_id"])
+        for idx in grp.get("atom_indices") or ():
+            i = int(idx)
+            if 0 <= i < n_atoms:
+                c_shift_by_atom[i] = shift
+                c_group_by_atom[i] = gid
+
+    return _synthesize_2d_correlations(
+        mol_h,
+        topicity,
+        h_shift_by_atom,
+        c_shift_by_atom,
+        h_group_by_atom,
+        c_group_by_atom,
+        solvent,
+        include_4j_w=include_4j_w,
+        weighted_confs=weighted_confs,
+    )

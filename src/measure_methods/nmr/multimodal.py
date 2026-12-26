@@ -28,6 +28,7 @@ from .scoring import (
     align_13c_hungarian,
     compute_open_world_confidence,
     split_nuclei,
+    summarize_2d_followup_discriminators,
 )
 from .solvents import resolve_solvent
 from .spectra_1d import (
@@ -448,6 +449,22 @@ def _normalize_edited_hsqc_sign(raw_sign: int | None, sign_convention: str) -> i
     return None
 
 
+def _extract_acquired_2d_experiments(
+    measured_2d_planes: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+) -> set[str]:
+    """Return lowercase experiment names for usable acquired 2D planes, matching score_measured_2d_planes()."""
+    exps: set[str] = set()
+    for pl in measured_2d_planes or ():
+        if str(pl.get("status", "acquired")).strip().lower() != "acquired":
+            continue
+        if not any(not pk.get("flag_t1_noise", False) for pk in pl.get("cross_peaks") or ()):
+            continue
+        exp = str(pl.get("experiment") or "HSQC").strip().lower()
+        if exp:
+            exps.add(exp)
+    return exps
+
+
 def score_measured_2d_planes(
     predicted_2d: dict[str, list[dict[str, Any]]],
     measured_planes: list[dict[str, Any]],
@@ -759,6 +776,7 @@ def verify_multimodal_candidate_pool(
     tol_2d_13c_ppm: float = 4.5,
     excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    include_2d_followup: bool = True,
 ) -> dict[str, Any]:
     """Blind multimodal verification combining 1D NMR, measured 2D planes, and MS/IR constraints."""
     Chem, _, _ = _require_rdkit()
@@ -805,6 +823,7 @@ def verify_multimodal_candidate_pool(
 
     dedup_by_key: dict[str, dict[str, Any]] = {}
     evaluated: list[dict[str, Any]] = []
+    precomputed_2d: dict[str, dict[str, list[dict[str, Any]]]] = {}
     neural_provenance: dict[str, Any] | None = None
 
     for idx, item in enumerate(candidates):
@@ -1029,6 +1048,8 @@ def verify_multimodal_candidate_pool(
             "evidence_ms": res_ms,
             "evidence_ir": res_ir,
         }
+        if sim is not None and sim.get("correlations_2d") and std.get("level2_smiles"):
+            precomputed_2d[str(std["level2_smiles"])] = sim["correlations_2d"]
         dedup_by_key[dedup_key] = row
         evaluated.append(row)
 
@@ -1149,6 +1170,23 @@ def verify_multimodal_candidate_pool(
             "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
         )
 
+    acquired_2d_exps = _extract_acquired_2d_experiments(measured_2d_planes)
+    prospective_2d_followup = (
+        summarize_2d_followup_discriminators(
+            evaluated,
+            solvent_name=solvent_name,
+            engine=engine,
+            exclude_experiments=acquired_2d_exps,
+            precomputed_2d=precomputed_2d,
+        )
+        if (
+            include_2d_followup
+            and confidence_tier in {"ambiguous", "underdetermined"}
+            and n_eligible >= 2
+        )
+        else None
+    )
+
     return {
         "blind_isolation": True,
         "apply_calibration": False,
@@ -1172,6 +1210,7 @@ def verify_multimodal_candidate_pool(
         "reserve_h0_probability": confidence["reserve_h0_probability"],
         "abstain": abstain,
         "abstention_reasons": reasons,
+        "prospective_2d_followup": prospective_2d_followup,
         "n_input_candidates": len(candidates),
         "n_candidates": len(evaluated),
         "leaderboard": evaluated,

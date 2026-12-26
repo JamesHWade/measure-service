@@ -17,8 +17,8 @@ from .gates import (
     has_rotamer_prone_motif,
     parse_structure_input,
 )
-from .multimodal import verify_multimodal_candidate_pool
-from .scoring import verify_candidate_pool
+from .multimodal import _extract_acquired_2d_experiments, verify_multimodal_candidate_pool
+from .scoring import summarize_2d_followup_discriminators, verify_candidate_pool
 from .spectra_1d import filter_1h_peaks_by_exclusions, filter_13c_peaks_by_exclusions
 
 C13_BASE_SIGMA_PPM = 1.35
@@ -514,6 +514,7 @@ def rank_consensus_elucidation_pool(
     require_complete_stereo: bool = False,
     excluded_1h_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     excluded_13c_intervals: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    include_2d_followup: bool = True,
 ) -> dict[str, Any]:
     """Verify and rank a multi-agent elucidation pool using Layer-2 + E_pat + Psi + SP1 consensus.
 
@@ -546,6 +547,7 @@ def rank_consensus_elucidation_pool(
             require_complete_stereo=require_complete_stereo,
             excluded_1h_intervals=list(excluded_1h_intervals),
             excluded_13c_intervals=list(excluded_13c_intervals),
+            include_2d_followup=False,
         )
     else:
         base_verdict = verify_candidate_pool(
@@ -558,6 +560,7 @@ def rank_consensus_elucidation_pool(
             require_complete_stereo=require_complete_stereo,
             excluded_1h_intervals=list(excluded_1h_intervals),
             excluded_13c_intervals=list(excluded_13c_intervals),
+            include_2d_followup=False,
         )
 
     # Aggregate independent agent votes and proposer sets at the canonical Level-1 (IK14) level
@@ -721,6 +724,17 @@ def rank_consensus_elucidation_pool(
         leaderboard=enriched,
         confidence_tier=str(base_verdict.get("confidence_tier", "underdetermined")),
     )
+    acquired_2d_exps = _extract_acquired_2d_experiments(measured_2d_planes)
+    prospective_2d_followup = (
+        summarize_2d_followup_discriminators(
+            enriched,
+            solvent_name=solvent_name,
+            engine=engine,
+            exclude_experiments=acquired_2d_exps,
+        )
+        if (include_2d_followup and escalation["escalation_recommended"])
+        else None
+    )
 
     return {
         "blind_isolation": True,
@@ -733,6 +747,7 @@ def rank_consensus_elucidation_pool(
         "abstention_reasons": base_verdict.get("abstention_reasons", []),
         "level1_margin": level1_margin,
         "escalation": escalation,
+        "prospective_2d_followup": prospective_2d_followup,
         "neural_model_provenance": base_verdict.get("neural_model_provenance"),
         "leaderboard": enriched,
     }
