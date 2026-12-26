@@ -103,6 +103,7 @@ _CATALOG_ROWS = (
     ("measurement_consume_campaign_snapshot", "campaigns"),
     ("measurement_get_campaign_consumption", "campaigns"),
     ("measurement_read_dad_plane", "dad"),
+    ("measurement_analyze_dad", "dad"),
     ("measurement_register_acquisition", "ms"),
     ("measurement_get_acquisition", "ms"),
     ("measurement_extract_ms_trace", "ms"),
@@ -131,6 +132,7 @@ _CATALOG_ROWS = (
     ("measurement_recover_chromatogram_batch", "batches"),
     ("measurement_retry_chromatogram_batch_items", "batches"),
     ("measurement_quantify_chromatogram_batch", "batches"),
+    ("measurement_correspond_peaks", "batches"),
     ("measurement_analyze_chromatogram", "traces"),
     ("measurement_analyze_sec", "sec"),
     ("measurement_quantify_peak", "traces"),
@@ -342,6 +344,16 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         backend_step="read_measure_acquisition",
         task_categories=("dad",),
         declaration="Reads bounded time-wavelength slices and source rows from a native 2D DAD/PDA array acquisition.",
+    ),
+    "measurement_analyze_dad": ToolApplicability(
+        scope="data_record",
+        workflow_stage="analyze",
+        accepted_record_kinds=("acquisition",),
+        dimensionality=("2d_array",),
+        requires_r_backend=True,
+        backend_step="measure_dad_deconvolve",
+        task_categories=("dad",),
+        declaration="Runs noise-calibrated DAD spectral purity, EFA rank analysis, and 2D BEMG/MCR-ALS multi-component deconvolution on an owned 2D array.",
     ),
     # Native MS acquisitions
     "measurement_register_acquisition": _registry_tool(
@@ -565,6 +577,12 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         backend_step="measure_quantify_batch",
         task_categories=("quantitation", "batch", "chromatogram"),
         declaration="Calibrates one analyte from a batch's declared standards and calculates its unknown, blank and QC injections.",
+    ),
+    "measurement_correspond_peaks": _registry_tool(
+        "cross-run chromatographic peak correspondence",
+        "analyze",
+        declaration="Links peaks or deconvolved components across multiple runs using RT and spectral evidence, preserving elution-order swaps and ambiguity.",
+        requires_r_backend=True,
     ),
     # 1D chromatogram, SEC, quantitation and analysis evidence
     "measurement_analyze_chromatogram": ToolApplicability(

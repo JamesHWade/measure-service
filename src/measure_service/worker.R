@@ -1378,6 +1378,259 @@ analyze <- function(input) {
     )
   }
 
+  if (identical(input$operation, "analyze_dad")) {
+    if (!"measure_dad_deconvolve" %in% getNamespaceExports("measure")) {
+      stop(
+        "The installed measure backend does not provide measure_dad_deconvolve()."
+      )
+    }
+    selection <- native_dad_selection(input)
+    method <- input$method
+    return(
+      with_native_acquisition(
+        input,
+        function(acquisition, bundle) {
+          n_comp <- if (identical(method$n_components, "auto")) {
+            "auto"
+          } else {
+            as.integer(method$n_components)
+          }
+          res <- measure::measure_dad_deconvolve(
+            data = acquisition,
+            array_id = selection$array_id,
+            time_axis = selection$time_axis,
+            time_range = selection$time_range,
+            wavelength_range = selection$wavelength_range,
+            baseline = method$baseline,
+            n_components = n_comp,
+            max_components = as.integer(method$max_components),
+            method = method$method,
+            shape = method$shape,
+            unimodality = isTRUE(method$unimodality),
+            max_spectral_cosine = as.numeric(method$max_spectral_cosine)
+          )
+          comps <- res$components[,
+            setdiff(names(res$components), "params"),
+            drop = FALSE
+          ]
+          out <- list(
+            status = res$status,
+            n_components = as.integer(res$n_components),
+            r_squared = res$r_squared,
+            rmse = res$rmse,
+            purity = list(
+              is_spectrally_homogeneous = isTRUE(
+                res$purity$is_spectrally_homogeneous
+              ),
+              purity_angle = res$purity$purity_angle,
+              purity_threshold = res$purity$purity_threshold,
+              max_purity_ratio = res$purity$max_purity_ratio,
+              estimated_rank = as.integer(res$purity$estimated_rank),
+              variance_explained_1 = res$purity$variance_explained_1,
+              saturated_scans = as.integer(res$purity$saturated_scans)
+            ),
+            components = as.data.frame(comps),
+            times = I(as.numeric(res$times)),
+            wavelengths = I(as.numeric(res$wavelengths)),
+            profiles = lapply(seq_len(ncol(res$profiles)), function(j) {
+              I(as.numeric(res$profiles[, j]))
+            }),
+            spectra = lapply(seq_len(nrow(res$spectra)), function(j) {
+              I(as.numeric(res$spectra[j, ]))
+            }),
+            spectral_cosine = lapply(
+              seq_len(nrow(res$spectral_cosine)),
+              function(i) {
+                I(as.numeric(res$spectral_cosine[i, ]))
+              }
+            ),
+            warnings = I(as.character(res$warnings)),
+            caveat = res$caveat,
+            packages = package_versions(),
+            installed_r_code_md5 = package_code_fingerprints(),
+            r_version = as.character(getRversion())
+          )
+          if (!is.null(bundle$parser)) {
+            out$parser <- bundle$parser
+          }
+          out
+        }
+      )
+    )
+  }
+
+  if (identical(input$operation, "correspondence")) {
+    if (!"measure_correspondence" %in% getNamespaceExports("measure")) {
+      stop(
+        "The installed measure backend does not provide measure_correspondence()."
+      )
+    }
+    spec <- input$spec
+    obs_rows <- spec$observations
+    num_or_na <- function(x) if (is.null(x)) NA_real_ else as.numeric(x)
+    chr_or_na <- function(x) if (is.null(x)) NA_character_ else as.character(x)
+    obs_df <- tibble::tibble(
+      run_id = vapply(
+        obs_rows,
+        function(x) as.character(x$run_id),
+        character(1)
+      ),
+      feature_id = vapply(
+        obs_rows,
+        function(x) as.character(x$feature_id),
+        character(1)
+      ),
+      location = vapply(
+        obs_rows,
+        function(x) as.numeric(x$location),
+        numeric(1)
+      ),
+      record_level = vapply(
+        obs_rows,
+        function(x) as.character(x$record_level),
+        character(1)
+      )
+    )
+    if (
+      any(vapply(
+        obs_rows,
+        function(x) !is.null(x$predicted_location),
+        logical(1)
+      ))
+    ) {
+      obs_df$predicted_location <- vapply(
+        obs_rows,
+        function(x) num_or_na(x$predicted_location),
+        numeric(1)
+      )
+    }
+    if (any(vapply(obs_rows, function(x) !is.null(x$width), logical(1)))) {
+      obs_df$width <- vapply(
+        obs_rows,
+        function(x) num_or_na(x$width),
+        numeric(1)
+      )
+    }
+    if (any(vapply(obs_rows, function(x) !is.null(x$area), logical(1)))) {
+      obs_df$area <- vapply(obs_rows, function(x) num_or_na(x$area), numeric(1))
+    }
+    if (any(vapply(obs_rows, function(x) !is.null(x$height), logical(1)))) {
+      obs_df$height <- vapply(
+        obs_rows,
+        function(x) num_or_na(x$height),
+        numeric(1)
+      )
+    }
+    if (any(vapply(obs_rows, function(x) !is.null(x$polarity), logical(1)))) {
+      obs_df$polarity <- vapply(
+        obs_rows,
+        function(x) chr_or_na(x$polarity),
+        character(1)
+      )
+    }
+    if (any(vapply(obs_rows, function(x) !is.null(x$method_id), logical(1)))) {
+      obs_df$method_id <- vapply(
+        obs_rows,
+        function(x) chr_or_na(x$method_id),
+        character(1)
+      )
+    }
+    if (
+      any(vapply(obs_rows, function(x) !is.null(x$uv_spectrum), logical(1)))
+    ) {
+      obs_df$uv_spectrum <- lapply(obs_rows, function(x) {
+        if (is.null(x$uv_spectrum)) NULL else as_num(x$uv_spectrum)
+      })
+    }
+
+    ref_df <- NULL
+    if (
+      !is.null(spec$reference_standards) &&
+        length(spec$reference_standards) > 0L
+    ) {
+      refs <- spec$reference_standards
+      ref_df <- tibble::tibble(
+        analyte_id = vapply(
+          refs,
+          function(x) as.character(x$analyte_id),
+          character(1)
+        ),
+        location = vapply(refs, function(x) as.numeric(x$location), numeric(1))
+      )
+      if (any(vapply(refs, function(x) !is.null(x$analyte_name), logical(1)))) {
+        ref_df$analyte_name <- vapply(
+          refs,
+          function(x) chr_or_na(x$analyte_name),
+          character(1)
+        )
+      }
+      if (any(vapply(refs, function(x) !is.null(x$uv_spectrum), logical(1)))) {
+        ref_df$uv_spectrum <- lapply(refs, function(x) {
+          if (is.null(x$uv_spectrum)) NULL else as_num(x$uv_spectrum)
+        })
+      }
+      if (any(vapply(refs, function(x) !is.null(x$polarity), logical(1)))) {
+        ref_df$polarity <- vapply(
+          refs,
+          function(x) chr_or_na(x$polarity),
+          character(1)
+        )
+      }
+      if (any(vapply(refs, function(x) !is.null(x$method_id), logical(1)))) {
+        ref_df$method_id <- vapply(
+          refs,
+          function(x) chr_or_na(x$method_id),
+          character(1)
+        )
+      }
+      if (any(vapply(refs, function(x) !is.null(x$rt_tolerance), logical(1)))) {
+        ref_df$rt_tolerance <- vapply(
+          refs,
+          function(x) num_or_na(x$rt_tolerance),
+          numeric(1)
+        )
+      }
+    }
+
+    corr <- measure::measure_correspondence(
+      observations = obs_df,
+      reference_standards = ref_df,
+      rt_sigma = as.numeric(spec$rt_sigma),
+      rt_max_diff = if (is.null(spec$rt_max_diff)) {
+        Inf
+      } else {
+        as.numeric(spec$rt_max_diff)
+      },
+      rt_weight = as.numeric(spec$rt_weight),
+      width_weight = as.numeric(spec$width_weight),
+      uv_weight = if (is.null(spec$uv_weight)) {
+        NULL
+      } else {
+        as.numeric(spec$uv_weight)
+      },
+      min_uv_cosine = if (is.null(spec$min_uv_cosine)) {
+        NULL
+      } else {
+        as.numeric(spec$min_uv_cosine)
+      },
+      min_similarity = as.numeric(spec$min_similarity),
+      ambiguity_margin = as.numeric(spec$ambiguity_margin),
+      cross_method_policy = spec$cross_method_policy,
+      assignment_revision = spec$assignment_revision
+    )
+
+    return(list(
+      tracks = as.data.frame(corr$tracks),
+      assignments = as.data.frame(corr$assignments),
+      edges = as.data.frame(corr$edges),
+      matrix = as.data.frame(corr$matrix),
+      reference_matches = as.data.frame(corr$reference_matches),
+      packages = package_versions(),
+      installed_r_code_md5 = package_code_fingerprints(),
+      r_version = as.character(getRversion())
+    ))
+  }
+
   if (identical(input$operation, "quantitation")) {
     method <- input$method
     standards <- data.frame(
