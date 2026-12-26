@@ -1,0 +1,189 @@
+"""Inspect the current public BO-MCP REST view without making planner decisions."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+from uuid import UUID
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .bounded_json import preflight_json
+from .storage import canonical
+
+# Both upstream list operations silently limit GET to the oldest 500 records.
+# An exactly full page is indistinguishable from a truncated response.
+_GET_LIMIT = 500
+_MAX_BYTES = 4_000_000
+
+
+class _State(BaseModel):
+    spec_id: str
+    status: str
+    iteration: int = Field(ge=0)
+
+
+class _Campaign(_State):
+    id: str
+    updated_at: str
+
+
+class _Config(_State):
+    campaign_id: str
+    parameters: list[dict]
+    objectives: list[dict]
+    constraints: list[dict]
+    outcome_constraints: list[dict]
+    backend_requested: str | None = None
+    random_seed: int | None = None
+    initial_design_size: int | None = None
+    acquisition_beta: float | None = None
+    acquisition_optimization: dict | None = None
+    backend_options: dict | None = None
+    acknowledge_degradations: list[str] | None = None
+    backend_resolved: str | None
+    acquisition_method: str | None
+    batch_size: int
+    max_iterations: int | None
+    max_observations: int | None
+
+
+class _Suggestion(BaseModel):
+    campaign_id: str
+    suggestion_id: str
+    parameter_values: dict
+    status: str
+    provenance: dict
+
+
+class _Result(BaseModel):
+    campaign_id: str
+    id: str
+    suggestion_id: str | None
+    parameter_values: dict
+    objective_values: dict[str, float]
+    measurement_uncertainty: dict[str, float] | None
+    source: str
+
+
+class _Inspection(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    campaign: _Campaign
+    config: _Config
+    suggestions: list[_Suggestion] = Field(max_length=_GET_LIMIT - 1)
+    results: list[_Result] = Field(max_length=_GET_LIMIT - 1)
+
+
+def _identifier(value: str) -> str:
+    try:
+        if isinstance(value, str) and str(UUID(value)) == value:
+            return value
+    except ValueError:
+        pass
+    raise ValueError("Expected a canonical BO-MCP UUID")
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Ambiguous JSON")
+    return fields
+
+
+async def _get(client: httpx.AsyncClient, path: str) -> object:
+    async with client.stream(
+        "GET", path, headers={"Accept-Encoding": "identity"}, follow_redirects=False, auth=None
+    ) as response:
+        if response.status_code != 200:
+            raise ValueError(f"BO-MCP read refused (HTTP {response.status_code})")
+        if response.headers.get("content-encoding", "identity") != "identity":
+            raise ValueError("Expected an uncompressed BO-MCP response")
+        data = bytearray()
+        async for part in response.aiter_bytes():
+            if len(data) + len(part) > _MAX_BYTES:
+                raise ValueError("BO-MCP response exceeds byte limit")
+            data.extend(part)
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
+        preflight_json(value, "BO-MCP response", max_bytes=_MAX_BYTES, fail=ValueError)
+        return value
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid or ambiguous BO-MCP JSON") from None
+
+
+def _validate(view: _Inspection, campaign_id: str) -> None:
+    campaign, config = view.campaign, view.config
+    if campaign.id != campaign_id or config.campaign_id != campaign_id:
+        raise ValueError("Unexpected BO-MCP campaign")
+    _identifier(campaign.spec_id)
+    if (campaign.spec_id, campaign.status, campaign.iteration) != (
+        config.spec_id,
+        config.status,
+        config.iteration,
+    ):
+        raise ValueError("Inconsistent BO-MCP configuration")
+    if any(r.campaign_id != campaign_id for r in [*view.suggestions, *view.results]):
+        raise ValueError("BO-MCP row belongs to another campaign")
+    suggestions = {_identifier(s.suggestion_id) for s in view.suggestions}
+    results = {_identifier(r.id) for r in view.results}
+    if len(suggestions) != len(view.suggestions) or len(results) != len(view.results):
+        raise ValueError("Duplicate BO-MCP row ID")
+    # Repeated settings are valid, but each linked suggestion can be consumed once.
+    for result in view.results:
+        if result.suggestion_id is not None:
+            if result.suggestion_id not in suggestions:
+                raise ValueError("Unresolved or repeated BO-MCP suggestion")
+            suggestions.remove(result.suggestion_id)
+        for name, sd in (result.measurement_uncertainty or {}).items():
+            if name not in result.objective_values or sd < 0:
+                raise ValueError("Invalid BO-MCP measurement uncertainty")
+
+
+async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> dict:
+    """Read one small current campaign. The trusted REST server checks ownership.
+
+    Two matching reads detect visible changes but cannot establish an atomic or
+    historical snapshot. No result is a measurement-service evidence binding.
+    """
+    base = client.base_url
+    try:
+        local = ipaddress.ip_address(base.host).is_loopback
+    except ValueError:
+        local = base.host == "localhost"
+    if (
+        not base.host
+        or base.userinfo
+        or base.raw_path != b"/api/v1/"
+        or base.fragment
+        or client.params
+        or not (base.scheme == "https" or (local and base.scheme == "http"))
+    ):
+        raise ValueError("Use an HTTPS or loopback BO-MCP /api/v1/ base URL")
+    keys = client.headers.get_list("X-API-Key")
+    if len(keys) != 1 or not keys[0].strip():
+        raise ValueError("Configure one X-API-Key on the BO-MCP client")
+    campaign = f"campaigns/{_identifier(campaign_id)}"
+    routes = {
+        "campaign": campaign,
+        "config": f"{campaign}/config",
+        "suggestions": f"suggestions/{campaign_id}",
+        "results": f"results/{campaign_id}",
+    }
+    try:
+        rows = {name: await _get(client, path) for name, path in routes.items()}
+        view = _Inspection.model_validate(rows, strict=True)
+        _validate(view, campaign_id)
+        for name, path in routes.items():
+            if canonical(rows[name]) != canonical(await _get(client, path)):
+                raise ValueError("BO-MCP campaign changed during inspection")
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise ValueError("BO-MCP transport failed") from None
+    except (RecursionError, ValidationError):
+        raise ValueError("Invalid or potentially truncated BO-MCP response") from None
+    return {
+        "version": "bo-campaign-inspection/v1",
+        "historical_decision_supported": False,
+        "endpoint": str(base),
+        **view.model_dump(exclude_unset=True),
+    }

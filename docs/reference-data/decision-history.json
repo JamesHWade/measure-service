@@ -1,0 +1,84 @@
+{
+  "decision": {
+    "version": "measurement-decision/2",
+    "scope": {
+      "planner": "fixture",
+      "campaign_id": "resolution-review",
+      "campaign_revision": 3,
+      "intent_revision": 1,
+      "action_id": "scout-1",
+      "decision_id": "review-1",
+      "decision_revision": 1
+    },
+    "policy": "require-all-analytes/1",
+    "origin": "simulator_latent",
+    "evidence": {
+      "snapshot_id": "b39c65b1-4ed5-45cb-b6ed-5f150623de4f",
+      "snapshot_sha256": "ac860f7f5e2ba505102b6362bc0c1a94d3153cd499686c4adb7667dec7c6e7d1",
+      "contract_id": "7e828d92-8373-4f71-ba16-b7ae9890a2f5",
+      "members": [
+        {
+          "observation_id": "a0325c69-c9b3-4383-ad91-d92a8b1b60e5",
+          "attempt_id": "62f7d6eb-a4b6-4d81-b4bf-e40d6756a2b7",
+          "attempt_revision": 1,
+          "input_sha256": "9c48698f4423f156d72edbec9489026df0bf342de925f2779f97bd191c41b2d5",
+          "evidence_sha256": "bd33a3898d153a895a7a47129aa826e7927eaf0fe339f747e154221b57989dc8",
+          "assessment_sha256": "85e09351d43105a062abad62150bccc7dd2d7e8758d9e3c9392489c5801c62fb"
+        }
+      ]
+    },
+    "inputs": [
+      {
+        "observation_id": "a0325c69-c9b3-4383-ad91-d92a8b1b60e5",
+        "experiment_id": "07407a40-25bc-4f36-b61a-8d42e34baa52",
+        "experiment_input_sha256": "706f57473c37214836c22ad2f84c97d78827ebd2cc2dba3195f424dea3ae7b9e",
+        "attempt_input_sha256": "918ff52eb4de8c2a3e568ea7ac6e889e151274d6af46852d4280a37247ccbc94"
+      }
+    ],
+    "alternatives": [
+      "accept_method",
+      "review_evidence",
+      "revise_method"
+    ],
+    "choice": "review_evidence",
+    "reason": "C has no assignment. Analytical acceptance is unknown.",
+    "remaining_min": 12
+  },
+  "decision_sha256": "65c58030adc4ede0429c6843dfb2d917872b14e449075c2d971491ef03db5b66",
+  "original_acceptance": "unknown",
+  "corrected_acceptance": "not_accepted",
+  "correction": {
+    "snapshot_id": "2b0d7d2d-100f-487a-aa5d-b6082ee18028",
+    "snapshot_sha256": "0a03b027d2a11c6330131ebc922c3514878de1de7222174170f2b7cca8fa1078",
+    "contract_id": "7e828d92-8373-4f71-ba16-b7ae9890a2f5",
+    "members": [
+      {
+        "observation_id": "89551d0c-a6ab-4e67-a51a-c7d03df995b9",
+        "attempt_id": "62f7d6eb-a4b6-4d81-b4bf-e40d6756a2b7",
+        "attempt_revision": 1,
+        "input_sha256": "47dfc7990d534db65f4f5f8fe6d8297ea7871d664d32794c93d210c3e1ec1dd0",
+        "evidence_sha256": "5d9275560315593ffc276372c1411888d1a6ba6fd4e2d39bbe3b5c38f42bc16e",
+        "assessment_sha256": "7fe7fb109fe06a8008381cad29f6cf17f1f530708cdd8b2328a7f959578967f5"
+      }
+    ]
+  },
+  "original_result": "84290a30-8ddb-447f-9514-0e647d6ccd9f",
+  "supersedes_result": "84290a30-8ddb-447f-9514-0e647d6ccd9f",
+  "corrected_result": "6fb12f61-cd96-4c35-a417-461a05aca6e0",
+  "original_resolution_b": 1.6,
+  "corrected_resolution_b": 0.0,
+  "intended": [
+    {
+      "name": "acquisition_duration",
+      "unit": "min",
+      "value": 8
+    }
+  ],
+  "actual": [
+    {
+      "name": "acquisition_duration",
+      "unit": "min",
+      "value": 9
+    }
+  ]
+}

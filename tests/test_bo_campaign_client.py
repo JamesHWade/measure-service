@@ -1,0 +1,200 @@
+"""Exercise the upstream REST shapes locally. No planner or credentials required."""
+
+import asyncio
+import json
+from uuid import UUID
+
+import httpx
+import pytest
+
+from measure_service.bo_campaign_client import inspect_bo_campaign
+
+CAMPAIGN, SPEC, SUGGESTION, RESULT, OTHER = [str(UUID(int=n)) for n in range(1, 6)]
+BASE = "https://planner.example/api/v1/"
+DETAIL = f"campaigns/{CAMPAIGN}"
+CONFIG = DETAIL + "/config"
+SUGGESTIONS = f"suggestions/{CAMPAIGN}"
+RESULTS = f"results/{CAMPAIGN}"
+
+
+@pytest.fixture
+def resources():
+    state = {"spec_id": SPEC, "status": "active", "iteration": 3}
+    return {
+        DETAIL: {"id": CAMPAIGN, **state, "updated_at": "2026-01-01T09:00:00Z"},
+        CONFIG: {
+            "campaign_id": CAMPAIGN,
+            **state,
+            "parameters": [{"name": "temperature"}],
+            "objectives": [{"name": "strength"}],
+            "constraints": [],
+            "outcome_constraints": [],
+            "backend_requested": "auto",
+            "random_seed": 0,
+            "backend_resolved": "botorch",
+            "acquisition_method": "qLogEI",
+            "batch_size": 1,
+            "max_iterations": None,
+            "max_observations": 10,
+        },
+        SUGGESTIONS: [
+            {
+                "campaign_id": CAMPAIGN,
+                "suggestion_id": SUGGESTION,
+                "status": "accepted",
+                "parameter_values": {"temperature": 140},
+                "provenance": {"iteration": 2, "model_version": 1},
+            }
+        ],
+        RESULTS: [
+            {
+                "campaign_id": CAMPAIGN,
+                "id": RESULT,
+                "suggestion_id": SUGGESTION,
+                "parameter_values": {"temperature": 141},
+                "objective_values": {"strength": 0},
+                "measurement_uncertainty": {"strength": 0.3},
+                "source": "manual",
+            }
+        ],
+    }
+
+
+def inspect(handler, base=BASE, key="simulated", campaign=CAMPAIGN):
+    async def run():
+        async with httpx.AsyncClient(
+            base_url=base,
+            headers={"X-API-Key": key},
+            transport=httpx.MockTransport(handler),
+            follow_redirects=True,
+        ) as client:
+            return await inspect_bo_campaign(client, campaign)
+
+    return asyncio.run(run())
+
+
+def response(resources):
+    def get(request):
+        assert request.method == "GET"
+        assert request.headers["X-API-Key"] == "simulated"
+        assert request.url.path.startswith("/api/v1/")
+        return httpx.Response(200, json=resources[request.url.path.removeprefix("/api/v1/")])
+
+    return get
+
+
+@pytest.mark.parametrize("base", [BASE, "http://127.0.0.1:8000/api/v1/", "http://[::1]/api/v1/"])
+def test_inspect_preserves_different_run_settings_zero_and_unlinked_result(resources, base):
+    resources[RESULTS].append(
+        {
+            **resources[RESULTS][0],
+            "id": OTHER,
+            "suggestion_id": None,
+            "measurement_uncertainty": None,
+        }
+    )
+    resources[DETAIL]["historical_decision_supported"] = True
+    observed = inspect(response(resources), base=base)
+    assert observed["endpoint"] == base
+    assert observed["historical_decision_supported"] is False
+    assert observed["config"] == resources[CONFIG]
+    assert observed["results"] == resources[RESULTS]
+    assert observed["suggestions"] == resources[SUGGESTIONS]
+    assert "simulated" not in json.dumps(observed)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"base": "http://example.org/api/v1/"},
+        {"base": "https://user@example.org/api/v1/"},
+        {"base": BASE + "?x=1"},
+        {"base": BASE + "extra/"},
+        {"campaign": "../results"},
+        {"key": ""},
+    ],
+)
+def test_refuse_before_sending(kwargs):
+    with pytest.raises(ValueError):
+        inspect(lambda _: pytest.fail("unexpected request"), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "resource,field,bad",
+    [
+        (DETAIL, "id", OTHER),
+        (CONFIG, "spec_id", OTHER),
+        (CONFIG, "iteration", 4),
+        (SUGGESTIONS, "campaign_id", OTHER),
+        (RESULTS, "campaign_id", OTHER),
+        (RESULTS, "suggestion_id", OTHER),
+        (RESULTS, "measurement_uncertainty", {"wrong": 0.1}),
+        (RESULTS, "measurement_uncertainty", {"strength": -0.1}),
+    ],
+)
+def test_reject_mismatched_records(resources, resource, field, bad):
+    data = resources[resource]
+    row = data[0] if isinstance(data, list) else data
+    row[field] = bad
+    with pytest.raises(ValueError):
+        inspect(response(resources))
+
+
+@pytest.mark.parametrize("resource", [SUGGESTIONS, RESULTS])
+def test_reject_duplicate_and_ambiguous_full_page(resources, resource):
+    resources[resource] *= 2
+    with pytest.raises(ValueError, match="Duplicate"):
+        inspect(response(resources))
+    resources[resource] *= 250
+    with pytest.raises(ValueError, match="truncated"):
+        inspect(response(resources))
+
+
+@pytest.mark.parametrize("resource", [DETAIL, CONFIG, SUGGESTIONS, RESULTS])
+def test_reject_change_during_read(resources, resource):
+    count = 0
+
+    def get(request):
+        nonlocal count
+        if request.url.path == "/api/v1/" + resource:
+            count += 1
+            if count == 2:
+                return httpx.Response(200, json={})
+        return response(resources)(request)
+
+    with pytest.raises(ValueError, match="changed"):
+        inspect(get)
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 404])
+def test_no_redirect_or_error_details(status):
+    def fail(request):
+        assert request.url.host == "planner.example"
+        return httpx.Response(
+            status, headers={"Location": "https://elsewhere.example/"}, text="sensitive"
+        )
+
+    with pytest.raises(ValueError, match=str(status)) as exc:
+        inspect(fail)
+    assert "sensitive" not in str(exc.value)
+
+
+def test_transport_failure_is_sanitized():
+    def fail(request):
+        raise httpx.ConnectError("sensitive")
+
+    with pytest.raises(ValueError, match="transport failed") as exc:
+        inspect(fail)
+    assert "sensitive" not in str(exc.value)
+
+
+def test_reject_second_result_for_same_suggestion(resources):
+    resources[RESULTS].append({**resources[RESULTS][0], "id": OTHER})
+    with pytest.raises(ValueError, match="repeated"):
+        inspect(response(resources))
+
+
+def test_reject_malformed_ambiguous_and_oversized_json():
+    for data in [b"bad", b'{"id":1,"id":2}', b'{"x":1e999}', b" " * 4_000_001]:
+        with pytest.raises(ValueError, match="JSON|byte limit"):
+            inspect(lambda _: httpx.Response(200, content=data))

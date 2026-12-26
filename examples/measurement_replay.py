@@ -47,7 +47,7 @@ def check_binding(decision, scope, snapshot):
 
 
 @asynccontextmanager
-async def session(directory, groups):
+async def client_session(directory, groups):
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "measure_service"],
@@ -59,6 +59,13 @@ async def session(directory, groups):
     )
     async with stdio_client(server) as (read, write), ClientSession(read, write) as client:
         await client.initialize()
+
+        yield client
+
+
+@asynccontextmanager
+async def session(directory, groups):
+    async with client_session(directory, groups) as client:
 
         async def call(operation, **arguments):
             response = await client.call_tool("measurement_" + operation, arguments)
@@ -73,7 +80,7 @@ def duration(minutes):
     return [{"name": "acquisition_duration", "value": minutes, "unit": "min"}]
 
 
-async def setup(call):
+async def setup(call, *, on_decision=None):
     contract = await call(
         "register_observation_contract",
         title="Three required analytes",
@@ -178,6 +185,8 @@ async def setup(call):
             "remaining_min": 12,
         }
     )
+    if on_decision is not None:
+        on_decision(json.loads(decision), experiment, attempt)
     correction = dict(rows[-1], value=0, supersedes_result_id=ids[-1], explanation="Reprocessing")
     changed = await call(
         "record_results", **binding, results=[correction], idempotency_key="change"
