@@ -55,6 +55,10 @@ This narrow schema describes a simulated review. The choice, reason and
 a known scope. It cannot authenticate a planner, grant access, reserve resources
 or prove delivery to an external campaign.
 
+For a separate planner process and an independently retained decision digest,
+[inspect the campaign or recover the original decision](planner-inspection.md).
+The read-only example also checks the intended and actual settings.
+
 ## When would another measurement be worth its cost?
 
 Run the [coating example](../examples/coating_decision.py) with the installed
