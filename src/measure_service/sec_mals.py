@@ -198,7 +198,12 @@ def analyze_sec_mals(
 
     axis_unit = conc_trace["axis_unit"]
     conc_axis = conc_trace["axis"]
+    conc_injection = conc_trace["injection_id"]
     for trace in ls_traces:
+        if trace["injection_id"] != conc_injection:
+            raise ValueError(
+                "All concentration and scattering traces must belong to the same injection_id"
+            )
         if trace["axis_unit"] != axis_unit:
             raise ValueError(
                 "All concentration and scattering traces must share the same axis_unit"

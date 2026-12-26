@@ -1682,8 +1682,18 @@ analyze <- function(input) {
       as_num(method$normalization_factors)
     }
 
+    rec_base <- recipes::recipe(~., data = df)
+    if (!is.null(limits)) {
+      rec_base <- measure.sec::step_sec_integration_window(
+        rec_base,
+        measures = "conc",
+        start = limits[1L],
+        end = limits[2L]
+      )
+    }
+
     mals_args <- list(
-      recipes::recipe(~., data = df),
+      rec_base,
       mals_col = mals_cols,
       concentration_col = "conc",
       concentration_unit = method$concentration_unit,
@@ -1784,8 +1794,16 @@ analyze <- function(input) {
         "rg_mals" %in% names(out) &&
         "measure_sec_conformation" %in% getNamespaceExports("measure.sec")
     ) {
+      out_conf <- out
+      if (!is.null(limits)) {
+        conc_tbl <- out_conf$conc[[1L]]
+        outside <- conc_tbl$location < limits[1L] |
+          conc_tbl$location > limits[2L]
+        conc_tbl$value[outside] <- 0
+        out_conf$conc[[1L]] <- conc_tbl
+      }
       conf_tbl <- measure.sec::measure_sec_conformation(
-        out,
+        out_conf,
         mw_col = "mw_mals",
         rg_col = "rg_mals",
         concentration_col = "conc"

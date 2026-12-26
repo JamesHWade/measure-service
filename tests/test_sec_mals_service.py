@@ -157,6 +157,16 @@ def test_sec_mals_rejects_misaligned_or_non_sec_traces():
     with pytest.raises(ValueError, match="elution coordinates"):
         sec_mals.analyze_sec_mals("ds-1", bad_grid, "a" * 64, method, worker=lambda _: {})
 
+    bad_inj = {
+        "traces": [
+            dataset["traces"][0],
+            {**dataset["traces"][1], "injection_id": "inj2"},
+            dataset["traces"][2],
+        ]
+    }
+    with pytest.raises(ValueError, match="same injection_id"):
+        sec_mals.analyze_sec_mals("ds-1", bad_inj, "a" * 64, method, worker=lambda _: {})
+
 
 def test_sec_mals_mcp_tool_exposed_under_sec_group(tmp_path, monkeypatch):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
