@@ -16,7 +16,9 @@ from .spectra_1d import (
 from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
+UNMATCHED_13C_ASSIGN_COST = 18.0
 UNMATCHED_1H_PENALTY_PPM = 2.5
+UNMATCHED_1H_ASSIGN_COST = 2.5
 # Points lost for each line by which the 13C spectrum and the candidate's number
 # of distinct carbons disagree. A symmetric candidate cannot give extra lines, and
 # the shift error alone hides missing ones because only the best matches count.
@@ -42,23 +44,101 @@ def _require_scipy() -> tuple[Any, Any]:
     return np, linear_sum_assignment
 
 
-def _multiplicity_score(obs_mult: str | None, pred_mult: str | None) -> float:
+def _normalize_mult_code(mult: str | None) -> str:
+    if not mult:
+        return ""
+    s = " ".join(mult.strip().lower().replace(".", "").split())
+    if s in {"br s", "brs", "bs", "br", "broad s", "broad singlet", "singlet"}:
+        return "s"
+    if s in {"br d", "brd", "bd", "doublet"}:
+        return "d"
+    if s in {"br t", "brt", "bt", "triplet"}:
+        return "t"
+    if s in {"br q", "brq", "quartet"}:
+        return "q"
+    if s in {"br m", "brm", "bm", "multiplet", "comp", "complex"}:
+        return "m"
+    if s in {"p", "pent", "pentet", "quint", "quintet", "qt"}:
+        return "quint"
+    if s in {"sext", "sextet", "sx"}:
+        return "sext"
+    if s in {"sept", "septet", "hept", "heptet", "sp"}:
+        return "sept"
+    if s.startswith("br "):
+        return s[3:].strip()
+    return s
+
+
+def _j_coupling_score(
+    obs_j: list[float] | tuple[float, ...] | None,
+    pred_j: list[float] | tuple[float, ...] | None,
+) -> float | None:
+    """Compare B0-invariant scalar coupling constants J (Hz) between observed and predicted multiplets."""
+    if not obs_j or not pred_j:
+        return None
+    oj = [float(v) for v in obs_j if v is not None and math.isfinite(float(v)) and float(v) > 0.0]
+    pj = [float(v) for v in pred_j if v is not None and math.isfinite(float(v)) and float(v) > 0.0]
+    if not oj or not pj:
+        return None
+    # Compare dominant (largest) J coupling: exact within 1.5 Hz, decaying linearly to 0 at 6.0 Hz
+    d_max = abs(max(oj) - max(pj))
+    if d_max <= 1.5:
+        return 1.0
+    if d_max >= 6.0:
+        return 0.0
+    return round(1.0 - (d_max - 1.5) / 4.5, 4)
+
+
+def _multiplicity_score(
+    obs_mult: str | None,
+    pred_mult: str | None,
+    *,
+    obs_j: list[float] | tuple[float, ...] | None = None,
+    pred_j: list[float] | tuple[float, ...] | None = None,
+) -> float:
     if not obs_mult or not pred_mult:
         return 1.0
-    o = obs_mult.strip().lower().replace(".", "")
-    p = pred_mult.strip().lower().replace(".", "")
+    o = _normalize_mult_code(obs_mult)
+    p = _normalize_mult_code(pred_mult)
+    if not o or not p:
+        return 1.0
     if o == p:
         return 1.0
+    complex_mults = {"quint", "sext", "sept", "ddd", "ddt", "dtd", "tdd", "dq", "qd", "dt", "td"}
     if "m" in {o, p}:
+        other = p if o == "m" else o
+        if other in complex_mults:
+            return 0.90
         return 0.75
-    if "br" in o and "br" in p:
-        return 0.9
     if {o, p} == {"t", "q"}:
         return 0.0
-    if {o, p} == {"s", "d"} or {o, p} == {"s", "t"} or {o, p} == {"s", "q"}:
+    if {o, p} == {"s", "t"} or {o, p} == {"s", "q"}:
         return 0.0
+    if {o, p} == {"s", "d"}:
+        # Narrow long-range (4J <= 2.5 Hz) or small 5-membered heteroaromatic (3J <= 4.0 Hz)
+        # doublets frequently appear as broadened singlets or narrow doublets at 300-400 MHz.
+        oj = [float(v) for v in (obs_j or ()) if v is not None and math.isfinite(float(v))]
+        pj = [float(v) for v in (pred_j or ()) if v is not None and math.isfinite(float(v))]
+        if o == "d" and oj and max(oj) <= 2.5:
+            return 0.85
+        if p == "d" and pj and max(pj) <= 4.0:
+            return 0.65
+        return 0.0
+    # Apparent triplet / overlapping doublet-of-doublets & doublet-of-triplets families
+    if {o, p} == {"dd", "t"}:
+        return 0.75
+    if o in {"dt", "td", "ddd"} and p in {"d", "t", "dd", "dt", "td", "ddd"}:
+        return 0.75
+    if p in {"dt", "td", "ddd"} and o in {"d", "t", "dd", "dt", "td", "ddd"}:
+        return 0.75
+    if o in {"dq", "qd"} and p in {"d", "q", "dd", "dq", "qd"}:
+        return 0.75
+    if p in {"dq", "qd"} and o in {"d", "q", "dd", "dq", "qd"}:
+        return 0.75
     if o.startswith("d") and p.startswith("d"):
-        return 0.6
+        return 0.70
+    if o in complex_mults and p in complex_mults:
+        return 0.65
     return 0.25
 
 
@@ -85,8 +165,10 @@ def align_13c_hungarian(
     if not observed_13c:
         return {
             "mae_ppm": None,
+            "matched_mae_ppm": None,
             "rmse_ppm": None,
             "max_abs_error_ppm": None,
+            "matched_max_abs_error_ppm": None,
             "n_observed": 0,
             "n_matched": 0,
             "n_unmatched_obs": 0,
@@ -114,8 +196,10 @@ def align_13c_hungarian(
     if n_slots == 0:
         return {
             "mae_ppm": UNMATCHED_13C_PENALTY_PPM,
+            "matched_mae_ppm": None,
             "rmse_ppm": UNMATCHED_13C_PENALTY_PPM,
             "max_abs_error_ppm": UNMATCHED_13C_PENALTY_PPM,
+            "matched_max_abs_error_ppm": None,
             "n_observed": n_obs,
             "n_matched": 0,
             "n_unmatched_obs": n_obs,
@@ -126,9 +210,11 @@ def align_13c_hungarian(
             "matches": [],
         }
 
-    # Pad columns with dummy unmatched slots if n_obs > n_slots
-    n_cols = max(n_slots, n_obs)
-    cost = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
+    # Always append n_obs explicit unmatched columns at UNMATCHED_13C_ASSIGN_COST
+    # so a trace impurity/extra line plus missing quaternary carbons never forces
+    # a non-physical cross-band domino cascade (e.g., aromatic 115 ppm -> aliphatic 54 ppm).
+    n_cols = n_slots + n_obs
+    cost = np.full((n_obs, n_cols), UNMATCHED_13C_ASSIGN_COST, dtype=float)
     raw_err = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
     for i, o_ppm in enumerate(obs):
         obs_d = observed_dept.get(o_ppm) if observed_dept else None
@@ -143,6 +229,7 @@ def align_13c_hungarian(
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
+    matched_errs: list[float] = []
     n_unmatched = 0
     matched_gids: set[str] = set()
     for i, j in zip(row_ind, col_ind):
@@ -167,6 +254,7 @@ def align_13c_hungarian(
             res = p_ppm - o_ppm
             err = float(raw_err[int(i), int(j)])
             abs_errs.append(err)
+            matched_errs.append(err)
             matched_gids.add(str(slot["group_id"]))
             matches.append(
                 {
@@ -203,11 +291,14 @@ def align_13c_hungarian(
         surplus = max(0, surplus - SPLIT_LINES_PER_HETERONUCLEUS * n_split_nuclei)
 
     mae = float(sum(abs_errs) / len(abs_errs))
+    matched_mae = float(sum(matched_errs) / len(matched_errs)) if matched_errs else None
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     return {
         "mae_ppm": round(mae, 4),
+        "matched_mae_ppm": round(matched_mae, 4) if matched_mae is not None else None,
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
+        "matched_max_abs_error_ppm": round(max(matched_errs), 4) if matched_errs else None,
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
         "n_unmatched_obs": n_unmatched,
@@ -228,10 +319,12 @@ def align_1h_hungarian(
     if not observed_1h:
         return {
             "mae_ppm": None,
+            "matched_mae_ppm": None,
             "weighted_mae_ppm": None,
             "rmse_ppm": None,
             "max_abs_error_ppm": None,
             "mean_multiplicity_score": None,
+            "mean_j_score": None,
             "n_observed": 0,
             "n_matched": 0,
             "n_unmatched_obs": 0,
@@ -246,47 +339,125 @@ def align_1h_hungarian(
     # declared solvent (e.g., oxalic acid in D2O), keep active_preds empty so any
     # supplied 1H observations remain unmatched rather than undoing solvent exchange.
     active_preds = [g for g in predicted_1h if not g.get("exchanged_in_solvent", False)]
+    non_labile_active = [g for g in active_preds if not g.get("is_labile", False)]
 
     n_obs = len(obs)
-    # Never split equivalence groups when len(obs) <= len(active_preds); when
-    # observations outnumber active groups, expose all stoichiometrically allowed
-    # split slots so the Hungarian optimizer chooses the optimal group(s) to split.
+    # Always expose stoichiometrically permitted split slots for multi-proton non-labile
+    # groups (capped at min(3, n_protons - 1)) so rotamer-split piperazine/amide CH2s or
+    # diastereotopic pairs can split cleanly even when aromatic multiplets overlap elsewhere
+    # in the spectrum (making n_obs <= len(non_labile_active)). A graduated tie-breaker
+    # ensures primary 1-to-1 slots are always preferred unless splitting prevents a larger
+    # cross-region mismatch or illegal labile-slot capture.
     slots: list[tuple[dict[str, Any], bool]] = [(grp, False) for grp in active_preds]
-    if n_obs > len(active_preds):
-        needed = n_obs - len(active_preds)
-        for grp in active_preds:
-            extra_cap = min(needed, max(0, int(grp.get("n_protons", 1)) - 1))
+    for grp in active_preds:
+        n_h = int(grp.get("n_protons", 1))
+        n_parents = len(grp.get("parent_atom_indices") or [])
+        if grp.get("is_labile"):
+            if n_obs > len(active_preds):
+                extra_cap = min(n_obs - len(active_preds), max(0, n_h - 1))
+                for _ in range(extra_cap):
+                    slots.append((grp, True))
+        elif n_parents == 1 and n_h >= 3 and n_obs <= len(non_labile_active):
+            # Freely rotating single-carbon methyl (-CH3) protons are strictly homotopic
+            # in solution NMR; do not split them when observations do not exceed non-labile groups.
+            continue
+        else:
+            max_split = (
+                max(3, n_obs - len(non_labile_active)) if n_obs > len(non_labile_active) else 3
+            )
+            extra_cap = min(max_split, max(0, n_h - 1))
             for _ in range(extra_cap):
                 slots.append((grp, True))
 
     n_slots = len(slots)
-    n_cols = max(n_slots, n_obs)
-    cost = np.full((n_obs, n_cols), UNMATCHED_1H_PENALTY_PPM, dtype=float)
+    # Always append n_obs explicit unmatched columns at UNMATCHED_1H_ASSIGN_COST
+    # so missing resonances + extra peaks cannot trigger cross-region domino cascades.
+    n_cols = n_slots + n_obs
+    cost = np.full((n_obs, n_cols), UNMATCHED_1H_ASSIGN_COST, dtype=float)
     for i, pk in enumerate(obs):
         o_ppm = float(pk["shift_ppm"])
         o_mult = pk.get("multiplicity")
         o_int = pk.get("integral_h")
+        o_j = pk.get("j_hz")
         for j, (slot, is_extra) in enumerate(slots):
             p_ppm = float(slot["shift_ppm"])
-            m_score = _multiplicity_score(o_mult, slot.get("multiplicity"))
+            p_j = slot.get("j_hz")
+            m_score = _multiplicity_score(o_mult, slot.get("multiplicity"), obs_j=o_j, pred_j=p_j)
+            j_score = _j_coupling_score(o_j, p_j)
+            j_cost = 0.12 * (1.0 - j_score) if j_score is not None else 0.0
             int_cost = 0.0
             if o_int is not None and float(o_int) > 0.0:
                 p_h_val = float(slot.get("n_protons", 1))
                 if is_extra:
-                    # Splitting a multi-proton group across multiple observations allows
-                    # per-peak integrals down to 1H; penalize only if o_int > p_h_val.
-                    int_cost = 0.30 * max(0.0, float(o_int) - p_h_val) / max(1.0, float(o_int))
+                    # A split sub-slot can only absorb a strict fraction of the parent group's
+                    # protons (e.g., 1H + 1H from a 2H CH2, or 1H + 1H + 2H from a 4H pair);
+                    # assigning a full-group integral (>= p_h_val) to an extra split slot
+                    # would double-count protons (e.g., 2H + 2H = 4H on a 2H singlet).
+                    if float(o_int) >= p_h_val - 0.15:
+                        int_cost = 0.80 + 0.20 * max(0.0, float(o_int) - p_h_val) / max(
+                            1.0, float(o_int)
+                        )
+                    else:
+                        int_cost = 0.0
                 else:
-                    int_cost = 0.30 * abs(float(o_int) - p_h_val) / max(1.0, float(o_int))
-            # Multiplicity and proton-stoichiometry costs break shift ties without overriding large shift errors
+                    int_cost = 0.20 * abs(float(o_int) - p_h_val) / max(1.0, float(o_int))
+            # Uncertainty-aware Bayesian assignment distance: predictions with large 5-fold
+            # epistemic uncertainty (epistemic_std_ppm) are assigned on an uncertainty-scaled
+            # metric so a noisy fold never forces an observed peak to steal another proton's
+            # slot or drop into the unmatched column (raw |pred - obs| is always reported).
+            raw_shift_err = abs(o_ppm - p_ppm)
+            s_ep = float(slot.get("epistemic_std_ppm") or 0.0)
+            shift_cost = (
+                raw_shift_err / math.sqrt(1.0 + (s_ep / 0.45) ** 2) if s_ep > 0.0 else raw_shift_err
+            )
+            labile_mismatch_pen = 0.0
+            if slot.get("is_labile"):
+                o_norm = _normalize_mult_code(o_mult)
+                is_labile_shape = o_norm in {"", "s"} or ("br" in (o_mult or "").lower())
+                delta_op = o_ppm - p_ppm
+                if is_labile_shape and (-2.0 <= delta_op <= 6.5):
+                    shift_cost = min(shift_cost, UNMATCHED_1H_ASSIGN_COST - 0.05)
+                elif (m_score >= 0.7 and -2.0 <= delta_op <= 3.5) or (
+                    o_norm in {"d", "t", "dd", "q"} and abs(delta_op) <= 0.60
+                ):
+                    # Coupled amide/alcohol NH/OH (e.g., CONH-CH2 triplet in DMSO-d6)
+                    # matching closely in shift is allowed without a non-labile mismatch penalty.
+                    pass
+                elif delta_op < -2.0:
+                    # Never let epistemic downweighting drag a far-upfield aliphatic peak
+                    # (>2 ppm below predicted NH/OH) into a downfield labile slot.
+                    shift_cost = raw_shift_err
+                    if not is_labile_shape:
+                        labile_mismatch_pen = 0.65
+                elif not is_labile_shape:
+                    # Non-labile resolved multiplets (d, t, q, dd) strongly resist stealing labile OH/NH slots
+                    labile_mismatch_pen = 0.65
+            # Multiplicity, J-coupling, and proton-stoichiometry costs break shift ties;
+            # extra split slots carry a graduated preference penalty so primary 1-to-1 slots
+            # are always chosen first when no splitting is needed.
+            if not is_extra:
+                extra_pen = 0.0
+            elif n_obs <= len(non_labile_active):
+                extra_pen = 0.25
+            elif n_obs <= len(active_preds):
+                extra_pen = 0.08
+            else:
+                extra_pen = 1e-4
             cost[i, j] = (
-                abs(o_ppm - p_ppm) + 0.35 * (1.0 - m_score) + int_cost + (1e-4 if is_extra else 0.0)
+                shift_cost
+                + labile_mismatch_pen
+                + 0.15 * (1.0 - m_score)
+                + j_cost
+                + int_cost
+                + extra_pen
             )
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
     abs_errs: list[float] = []
+    matched_errs: list[float] = []
     mult_scores: list[float] = []
+    j_scores: list[float] = []
     int_rel_errs: list[float] = []
     n_unmatched = 0
     matched_gids: set[str] = set()
@@ -304,12 +475,15 @@ def align_1h_hungarian(
                     "obs_ppm": round(o_ppm, 4),
                     "obs_multiplicity": pk.get("multiplicity"),
                     "obs_integral_h": pk.get("integral_h"),
+                    "obs_j_hz": pk.get("j_hz"),
                     "pred_ppm": None,
                     "pred_multiplicity": None,
+                    "pred_j_hz": None,
                     "pred_n_protons": None,
                     "residual_ppm": None,
                     "abs_error_ppm": UNMATCHED_1H_PENALTY_PPM,
                     "multiplicity_score": 0.0,
+                    "j_score": None,
                     "group_id": None,
                     "is_labile": False,
                     "epistemic_std_ppm": None,
@@ -322,22 +496,33 @@ def align_1h_hungarian(
             p_ppm = float(slot["shift_ppm"])
             res = p_ppm - o_ppm
             err = abs(res)
-            m_score = _multiplicity_score(pk.get("multiplicity"), slot.get("multiplicity"))
+            o_j = pk.get("j_hz")
+            p_j = slot.get("j_hz")
+            m_score = _multiplicity_score(
+                pk.get("multiplicity"), slot.get("multiplicity"), obs_j=o_j, pred_j=p_j
+            )
+            j_score = _j_coupling_score(o_j, p_j)
             p_h = int(slot.get("n_protons", 1))
             abs_errs.append(err)
+            matched_errs.append(err)
             mult_scores.append(m_score)
+            if j_score is not None:
+                j_scores.append(j_score)
             matched_gids.add(str(slot["group_id"]))
             matches.append(
                 {
                     "obs_ppm": round(o_ppm, 4),
                     "obs_multiplicity": pk.get("multiplicity"),
                     "obs_integral_h": pk.get("integral_h"),
+                    "obs_j_hz": o_j,
                     "pred_ppm": round(p_ppm, 4),
                     "pred_multiplicity": slot.get("multiplicity"),
+                    "pred_j_hz": p_j,
                     "pred_n_protons": p_h,
                     "residual_ppm": round(res, 4),
                     "abs_error_ppm": round(err, 4),
                     "multiplicity_score": round(m_score, 3),
+                    "j_score": round(j_score, 3) if j_score is not None else None,
                     "group_id": slot["group_id"],
                     "is_labile": bool(slot.get("is_labile", False)),
                     "epistemic_std_ppm": slot.get("epistemic_std_ppm"),
@@ -419,6 +604,7 @@ def align_1h_hungarian(
     pred_cov = 1.0 - (n_missing_pred / n_non_labile) if n_non_labile > 0 else 1.0
 
     mae = float(sum(abs_errs) / len(abs_errs))
+    matched_mae = float(sum(matched_errs) / len(matched_errs)) if matched_errs else None
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
     mean_int_err = float(sum(int_rel_errs) / len(int_rel_errs)) if int_rel_errs else None
 
@@ -446,10 +632,12 @@ def align_1h_hungarian(
 
     return {
         "mae_ppm": round(mae, 4),
+        "matched_mae_ppm": round(matched_mae, 4) if matched_mae is not None else None,
         "weighted_mae_ppm": weighted_mae,
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
         "mean_multiplicity_score": round(float(sum(mult_scores) / len(mult_scores)), 4),
+        "mean_j_score": round(float(sum(j_scores) / len(j_scores)), 4) if j_scores else None,
         "mean_integral_rel_error": round(mean_int_err, 4) if mean_int_err is not None else None,
         "n_observed": n_obs,
         "n_matched": n_obs - n_unmatched,
@@ -477,15 +665,23 @@ def _candidate_score(
     mae_1h = align_1h.get("weighted_mae_ppm")
     if mae_1h is None:
         mae_1h = align_1h["mae_ppm"]
-    mae_13c = align_13c["mae_ppm"]
+    mae_13c = align_13c.get("matched_mae_ppm")
+    if mae_13c is None:
+        mae_13c = align_13c["mae_ppm"]
     if mae_1h is None and mae_13c is None:
         return 0.0
     score = float(confidence_cap)
     if mae_13c is not None:
         # 13C MAE: 1.5 ppm -> ~6 pt penalty; 5 ppm -> ~20 pt penalty
         score -= min(55.0, 4.0 * mae_13c)
-        if align_13c["max_abs_error_ppm"] is not None and align_13c["max_abs_error_ppm"] > 6.0:
-            score -= min(18.0, 1.2 * (align_13c["max_abs_error_ppm"] - 6.0))
+        n_unm_c = int(align_13c.get("n_unmatched_obs", 0))
+        if n_unm_c > 0:
+            score -= min(24.0, 4.5 * n_unm_c)
+        c_max = align_13c.get("matched_max_abs_error_ppm")
+        if c_max is None:
+            c_max = align_13c.get("max_abs_error_ppm")
+        if c_max is not None and c_max > 6.0:
+            score -= min(18.0, 1.2 * (c_max - 6.0))
         cov_13c = float(align_13c.get("pred_coverage", 1.0))
         if cov_13c < 1.0:
             score -= min(45.0, 45.0 * (1.0 - cov_13c))
@@ -498,6 +694,9 @@ def _candidate_score(
         m_score = align_1h.get("mean_multiplicity_score")
         if m_score is not None:
             score -= 8.0 * (1.0 - m_score)
+        j_score = align_1h.get("mean_j_score")
+        if j_score is not None:
+            score -= 3.0 * (1.0 - j_score)
         int_err = align_1h.get("mean_integral_rel_error")
         if int_err is not None:
             score -= min(18.0, 18.0 * int_err)
@@ -1077,6 +1276,7 @@ def verify_candidate_pool(
             "label": label,
             "aliases": [label],
             "input_structure": raw_struct,
+            "_input_format": fmt,
             "level1_smiles": std.get("level1_smiles"),
             "level2_smiles": std.get("level2_smiles"),
             "inchikey_14": std.get("inchikey_14"),
@@ -1105,6 +1305,18 @@ def verify_candidate_pool(
     for row in evaluated:
         row["aliases"] = sorted(row["aliases"])
         row["label"] = row["aliases"][0]
+
+    # Guardrail #2: permutation-invariant pairwise rdFMCS localized divergence resolution
+    # among closely ranked high-MCS contenders so shared scaffolds cannot dilute diagnostic
+    # 13C/1H residuals at the site of regioisomeric or stereochemical divergence.
+    _apply_pairwise_mcs_refinement(
+        evaluated,
+        confidence_cap=stoich.confidence_cap,
+        require_complete_stereo=require_complete_stereo,
+    )
+
+    for row in evaluated:
+        row.pop("_input_format", None)
 
     # Deterministic, permutation-invariant sort: score desc, 13C MAE asc, 1H MAE asc, inchikey_14 asc
     evaluated.sort(
@@ -1208,3 +1420,155 @@ def verify_candidate_pool(
         "n_gate_clean": n_eligible,
         "leaderboard": evaluated,
     }
+
+
+def _apply_pairwise_mcs_refinement(
+    evaluated: list[dict[str, Any]],
+    *,
+    confidence_cap: float = 100.0,
+    require_complete_stereo: bool = False,
+    score_window: float = 5.0,
+    min_mcs_fraction: float = 0.65,
+    max_contenders: int = 6,
+) -> None:
+    """Permutation-invariant Guardrail #2 rdFMCS localized divergence adjustment in place.
+
+    Identifies closely ranked high-MCS contenders (regioisomers / diastereomers where
+    a large shared scaffold dilutes global MAE) and applies a strictly antisymmetric,
+    bounded adjustment based on localized diagnostic-locus 13C and non-labile 1H errors.
+    """
+    eligible = [
+        r
+        for r in evaluated
+        if r.get("passed_constitutional")
+        and (not require_complete_stereo or r.get("passed_stereochemical"))
+        and r.get("level2_smiles")
+        and float(r.get("score", 0.0)) > 0.0
+    ]
+    if len(eligible) < 2:
+        return
+    top_score = max(float(r["score"]) for r in eligible)
+    contenders = [r for r in eligible if float(r["score"]) >= top_score - score_window]
+    if len(contenders) < 2:
+        return
+    # Canonical sort ensures exact permutation invariance regardless of input order
+    contenders.sort(
+        key=lambda r: (
+            -float(r["score"]),
+            str(r.get("inchikey_27") or ""),
+            str(r.get("level2_smiles") or ""),
+        )
+    )
+    contenders = contenders[:max_contenders]
+
+    Chem, _, _ = _require_rdkit()
+    from rdkit.Chem import rdFMCS
+
+    mols: dict[int, Any] = {}
+    for idx, row in enumerate(contenders):
+        # Parse the exact input_structure used during simulate_nmr_1d_2d so heavy-atom
+        # indices match alignment_13c['matches'][*]['atom_indices'] 1-to-1.
+        src_struct = str(row.get("input_structure") or row["level2_smiles"])
+        src_fmt = str(row.get("_input_format") or "auto")
+        mol = Chem.RemoveHs(parse_structure_input(src_struct, input_format=src_fmt))
+        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+        mols[idx] = mol
+
+    def _diag_loss(row: dict[str, Any], diag_atoms: set[int]) -> tuple[float | None, int]:
+        c_errs = [
+            float(m["abs_error_ppm"])
+            for m in row.get("alignment_13c", {}).get("matches", [])
+            if not m.get("unmatched")
+            and m.get("abs_error_ppm") is not None
+            and (set(m.get("atom_indices", [])) & diag_atoms)
+        ]
+        if len(c_errs) < 2:
+            return None, len(c_errs)
+        h_errs = [
+            float(m["abs_error_ppm"])
+            for m in row.get("alignment_1h", {}).get("matches", [])
+            if not m.get("unmatched")
+            and not m.get("is_labile")
+            and m.get("abs_error_ppm") is not None
+            and (set(m.get("parent_atom_indices", [])) & diag_atoms)
+        ]
+        c_mean = sum(c_errs) / len(c_errs)
+        c_max = max(c_errs)
+        loss = (c_mean / 1.50) + 0.25 * max(0.0, c_max - 2.5) / 1.50
+        if h_errs:
+            loss += 0.35 * ((sum(h_errs) / len(h_errs)) / 0.15)
+        return loss, len(c_errs)
+
+    orig_scores = [float(r["score"]) for r in contenders]
+    deltas: dict[int, list[float]] = {i: [] for i in range(len(contenders))}
+    peers: dict[int, set[int]] = {i: {i} for i in range(len(contenders))}
+    for i in range(len(contenders)):
+        for j in range(i + 1, len(contenders)):
+            ma, mb = mols[i], mols[j]
+            max_heavy = max(1, max(ma.GetNumHeavyAtoms(), mb.GetNumHeavyAtoms()))
+            mcs = rdFMCS.FindMCS(
+                [ma, mb],
+                ringMatchesRingOnly=True,
+                completeRingsOnly=False,
+                bondCompare=rdFMCS.BondCompare.CompareOrderExact,
+                atomCompare=rdFMCS.AtomCompare.CompareElements,
+                timeout=2,
+            )
+            if not mcs or mcs.numAtoms == 0:
+                continue
+            mcs_frac = float(mcs.numAtoms) / max_heavy
+            if mcs_frac < min_mcs_fraction:
+                continue
+            pat = Chem.MolFromSmarts(mcs.smartsString)
+            if pat is None:
+                continue
+            match_a = set(ma.GetSubstructMatch(pat))
+            match_b = set(mb.GetSubstructMatch(pat))
+            if not match_a or not match_b:
+                continue
+
+            def _expand(m: Any, shared: set[int]) -> set[int]:
+                core = set(range(m.GetNumHeavyAtoms())) - shared
+                if not core:
+                    # Pure stereoisomers: use chiral centers and E/Z double bonds
+                    for a in m.GetAtoms():
+                        if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+                            core.add(a.GetIdx())
+                    for b in m.GetBonds():
+                        if (
+                            b.GetBondType() == Chem.BondType.DOUBLE
+                            and b.GetStereo() != Chem.BondStereo.STEREONONE
+                        ):
+                            core.update((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+                diag = set(core)
+                for u in core:
+                    for nb in m.GetAtomWithIdx(u).GetNeighbors():
+                        diag.add(nb.GetIdx())
+                return diag
+
+            diag_a = _expand(ma, match_a)
+            diag_b = _expand(mb, match_b)
+            loss_a, nc_a = _diag_loss(contenders[i], diag_a)
+            loss_b, nc_b = _diag_loss(contenders[j], diag_b)
+            if loss_a is None or loss_b is None or nc_a < 2 or nc_b < 2:
+                continue
+            # Scale smoothly by how strongly the shared scaffold dilutes global MAE
+            dilution_w = min(2.5, 0.8 + 2.0 * max(0.0, mcs_frac - min_mcs_fraction))
+            adv = max(-3.5, min(3.5, dilution_w * (loss_b - loss_a)))
+            deltas[i].append(adv)
+            deltas[j].append(-adv)
+            peers[i].add(j)
+            peers[j].add(i)
+
+    for idx, row in enumerate(contenders):
+        if deltas[idx]:
+            adj = sum(deltas[idx]) / len(deltas[idx])
+            # Independence of irrelevant alternatives (IIA) ceiling: winning a pairwise
+            # localized comparison against a lower-scoring high-MCS sibling can reorder
+            # within the peer group but must never inflate a candidate above the highest
+            # raw score in its compared peer neighborhood (so adding a weak sibling can
+            # never catapult a scaffold past an unrelated higher-scoring contender).
+            peer_ceiling = min(confidence_cap, max(orig_scores[k] for k in peers[idx]))
+            new_score = max(0.0, min(peer_ceiling, orig_scores[idx] + adj))
+            row["mcs_localized_adjustment"] = round(new_score - orig_scores[idx], 4)
+            row["score"] = round(float(new_score), 4)

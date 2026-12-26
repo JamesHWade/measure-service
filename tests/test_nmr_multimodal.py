@@ -1029,3 +1029,97 @@ def test_selenium_isotope_ratio_and_skipped_charge_coeluting_impurity_warning():
     assert ms_row["coeluting_impurity_warning"] is True
     assert res_charged_imp["abstain"] is True
     assert any("co-eluting impurity" in msg for msg in res_charged_imp["abstention_reasons"])
+
+
+@pytest.mark.nmr_backend
+def test_smooth_2d_hsqc_kernel_has_no_step_cliff_and_reconciles_diastereotopic_ch2():
+    # 1. Continuity across the former d_norm = 1.45 binary cliff:
+    #    A 0.03 shift in normalized distance (1.43 vs 1.46) must produce a smooth small delta
+    #    (< 2.0 pts on a 1-peak plane, vs the former 50+ pt binary discontinuity), while d=0
+    #    gives full credit and d>=2.0 gives zero match weight.
+    pred_2d = {
+        "hsqc": [
+            {
+                "f2_1h_ppm": 2.00,
+                "f1_13c_ppm": 45.0,
+                "phase": -1,
+                "dept_type": "CH2",
+                "c_group": "C1",
+                "h_group": "H1",
+            }
+        ],
+        "cosy": [],
+        "hmbc": [],
+    }
+
+    def _eval_hsqc_at_df2(df2: float) -> float:
+        plane = {
+            "plane_id": "p1",
+            "experiment": "HSQC",
+            "sign_convention": "edited_ch_pos_ch2_neg",
+            "status": "acquired",
+            "cross_peaks": [{"f2_ppm": 2.00 + df2, "f1_ppm": 45.0, "sign": -1}],
+        }
+        return float(score_measured_2d_planes(pred_2d, [plane])["score_delta"])
+
+    s_exact = _eval_hsqc_at_df2(0.0)
+    s_143 = _eval_hsqc_at_df2(0.45 * 1.43)
+    s_146 = _eval_hsqc_at_df2(0.45 * 1.46)
+    s_far = _eval_hsqc_at_df2(0.45 * 2.20)
+    assert s_exact > s_143 > s_146 > s_far
+    assert (s_143 - s_146) < 2.0
+
+    # 2. Diastereotopic CH2 (1 carbon C1 producing 2 HSQC cross-peaks for H1a and H1b):
+    #    observing either 1 merged CH2 peak or 2 resolved diastereotopic peaks must both be
+    #    treated as consistent without a false CH2 count penalty.
+    pred_diast_ch2 = {
+        "hsqc": [
+            {
+                "f2_1h_ppm": 1.60,
+                "f1_13c_ppm": 45.0,
+                "phase": -1,
+                "dept_type": "CH2",
+                "c_group": "C1",
+                "h_group": "H1a",
+            },
+            {
+                "f2_1h_ppm": 1.95,
+                "f1_13c_ppm": 45.0,
+                "phase": -1,
+                "dept_type": "CH2",
+                "c_group": "C1",
+                "h_group": "H1b",
+            },
+        ],
+        "cosy": [],
+        "hmbc": [],
+    }
+    res_one = score_measured_2d_planes(
+        pred_diast_ch2,
+        [
+            {
+                "plane_id": "p_one",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "status": "acquired",
+                "cross_peaks": [{"f2_ppm": 1.62, "f1_ppm": 45.0, "sign": -1}],
+            }
+        ],
+    )
+    res_two = score_measured_2d_planes(
+        pred_diast_ch2,
+        [
+            {
+                "plane_id": "p_two",
+                "experiment": "HSQC",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "status": "acquired",
+                "cross_peaks": [
+                    {"f2_ppm": 1.60, "f1_ppm": 45.0, "sign": -1},
+                    {"f2_ppm": 1.95, "f1_ppm": 45.0, "sign": -1},
+                ],
+            }
+        ],
+    )
+    assert res_one["score_delta"] > 0.0
+    assert res_two["score_delta"] > res_one["score_delta"]

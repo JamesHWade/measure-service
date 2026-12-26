@@ -27,7 +27,9 @@ def _reset_aromatic_rotors_90deg(mol_h: Any, conf_id: int, chelated_h: set[int])
     Chem, _, (_, _, rdMolTransforms) = _require_rdkit()
     conf = mol_h.GetConformer(conf_id)
     n_reset = 0
-    # Match aryl-C(ar) single bond to sp2 substituent (amide, ester, carbonyl, vinyl, nitro)
+    # Match aryl-C(ar) single bond to sp2 substituent (amide, ester, carbonyl, vinyl, nitro).
+    # Never twist Ar-OH / Ar-OR / Ar-SR out of plane (n->pi* conjugation keeps phenols coplanar).
+    ranks = list(Chem.CanonicalRankAtoms(mol_h, breakTies=False))
     pat = Chem.MolFromSmarts("[c;r6]:[c;r6]-[C,N;X3]=[O,N,C]")
     if pat is None:
         return 0
@@ -43,7 +45,6 @@ def _reset_aromatic_rotors_90deg(mol_h: Any, conf_id: int, chelated_h: set[int])
         if skip:
             continue
         # Only reset symmetrically flanked aryl rings (two equivalent ortho carbons)
-        ranks = list(Chem.CanonicalRankAtoms(mol_h, breakTies=False))
         ortho_nbs = [
             nb.GetIdx()
             for nb in mol_h.GetAtomWithIdx(c_ipso).GetNeighbors()
@@ -73,10 +74,12 @@ def generate_boltzmann_conformers(
     params.randomSeed = seed
     params.numThreads = 1
     params.useSmallRingTorsions = True
+    params.maxIterations = 60
     cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
     embed_path = "ETKDGv3"
     if not cids:
         params.useRandomCoords = True
+        params.maxIterations = 100
         cids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=max(1, n_conformers), params=params))
         embed_path = "ETKDGv3_random_coords"
     if not cids:
@@ -619,9 +622,13 @@ def _predict_h1_atom_physics(
 
 
 def _estimate_h1_multiplicity(
-    mol_h: Any, h_atom_indices: list[int], solvent: SolventSpec | None, exchanged_set: set[int]
+    mol_h: Any,
+    h_atom_indices: list[int],
+    solvent: SolventSpec | None,
+    exchanged_set: set[int],
+    weighted_confs: list[tuple[int, float]] | None = None,
 ) -> tuple[str, list[float]]:
-    """Estimate first-order 1H multiplet code and approximate 3J_HH couplings (Hz)."""
+    """Estimate first-order 1H multiplet code and physically grounded J_HH couplings (Hz)."""
     Chem, _, (_, _, rdMolTransforms) = _require_rdkit()
     rep_idx = h_atom_indices[0]
     h_atom = mol_h.GetAtomWithIdx(rep_idx)
@@ -639,9 +646,35 @@ def _estimate_h1_multiplicity(
                     return "q", [5.2]
         return "br s", []
 
-    conf = mol_h.GetConformer(0)
-    vicinal_j: list[float] = []
-    # Count vicinal H neighbors on adjacent carbons (and OH in DMSO-d6)
+    raw_confs = weighted_confs if weighted_confs else [(0, 1.0)]
+    pos_confs = [(mol_h.GetConformer(int(cid)), float(w)) for cid, w in raw_confs if float(w) > 0.0]
+    if not pos_confs:
+        pos_confs = [(mol_h.GetConformer(0), 1.0)]
+    w_tot = sum(w for _, w in pos_confs)
+    norm_confs = [(c, w / w_tot) for c, w in pos_confs]
+
+    # All protons in this equivalence group attached to the same representative parent carbon
+    same_parent_hs = [
+        h_i
+        for h_i in h_atom_indices
+        if mol_h.GetAtomWithIdx(h_i).GetNeighbors()[0].GetIdx() == parent.GetIdx()
+    ] or [rep_idx]
+    ring_info = mol_h.GetRingInfo()
+    atom_rings = ring_info.AtomRings()
+
+    couplings: list[float] = []
+
+    # 1. Geminal 2J coupling for diastereotopic CH2 / terminal =CH2 protons
+    other_gem_hs = [
+        nb.GetIdx()
+        for nb in parent.GetNeighbors()
+        if nb.GetAtomicNum() == 1 and nb.GetIdx() not in h_atom_indices
+    ]
+    if other_gem_hs:
+        is_alkene_ch2 = parent.GetHybridization() == Chem.HybridizationType.SP2
+        couplings.extend([1.8 if is_alkene_ch2 else 12.5] * len(other_gem_hs))
+
+    # 2. Vicinal 3J couplings on adjacent carbons (and OH in DMSO-d6)
     for nb in parent.GetNeighbors():
         if nb.GetAtomicNum() == 1:
             continue
@@ -653,54 +686,112 @@ def _estimate_h1_multiplicity(
             ]
             if not nb_hs:
                 continue
+            bond = mol_h.GetBondBetweenAtoms(parent.GetIdx(), nb.GetIdx())
             if parent.GetIsAromatic() and nb.GetIsAromatic():
-                j_est = 7.8
-            elif any(
-                b.GetBondType() == Chem.BondType.DOUBLE
-                for b in parent.GetBonds()
-                if b.GetOtherAtomIdx(parent.GetIdx()) == nb.GetIdx()
-            ):
+                # Ring-size and heteroatom-aware aromatic 3J
+                shared_5 = [
+                    r
+                    for r in atom_rings
+                    if len(r) == 5 and parent.GetIdx() in r and nb.GetIdx() in r
+                ]
+                shared_6 = [
+                    r
+                    for r in atom_rings
+                    if len(r) == 6 and parent.GetIdx() in r and nb.GetIdx() in r
+                ]
+                if shared_5 and not shared_6:
+                    ring_zs = {mol_h.GetAtomWithIdx(i).GetAtomicNum() for i in shared_5[0]}
+                    if 8 in ring_zs:
+                        j_est = 3.5  # furan 3J(H3,H4)
+                    elif 16 in ring_zs:
+                        j_est = 5.0  # thiophene 3J
+                    elif 7 in ring_zs:
+                        j_est = 2.8  # pyrrole 3J
+                    else:
+                        j_est = 3.8
+                else:
+                    # Pyridine alpha-beta 3J (~4.9 Hz) vs benzenoid 3J (~7.8 Hz)
+                    adj_ring_n = any(
+                        x.GetIsAromatic() and x.GetAtomicNum() == 7 and x.GetTotalDegree() == 2
+                        for x in list(parent.GetNeighbors()) + list(nb.GetNeighbors())
+                    )
+                    j_est = 5.0 if adj_ring_n else 7.8
+                couplings.extend([round(j_est, 1)] * len(nb_hs))
+            elif bond is not None and bond.GetBondType() == Chem.BondType.DOUBLE:
                 ang = abs(
                     rdMolTransforms.GetDihedralDeg(
-                        conf, rep_idx, parent.GetIdx(), nb.GetIdx(), nb_hs[0]
+                        norm_confs[0][0], rep_idx, parent.GetIdx(), nb.GetIdx(), nb_hs[0]
                     )
                 )
                 j_est = 15.5 if ang > 120.0 else 10.5
+                couplings.extend([round(j_est, 1)] * len(nb_hs))
             else:
-                # Karplus approximation averaged across vicinal protons on nb
-                js = []
-                for nh in nb_hs:
-                    phi = math.radians(
-                        rdMolTransforms.GetDihedralDeg(
-                            conf, rep_idx, parent.GetIdx(), nb.GetIdx(), nh
-                        )
-                    )
-                    j_val = 7.76 * (math.cos(phi) ** 2) - 1.10 * math.cos(phi) + 1.40
-                    js.append(max(0.5, j_val))
-                j_est = sum(js) / len(js)
-            vicinal_j.extend([round(j_est, 1)] * len(nb_hs))
+                # Single C-C bond: rotationally average freely rotating acyclic rotors
+                # (CH3, acyclic CH2/CH) across all equivalent parent Hs and conformers;
+                # keep individual diastereotopic couplings distinct on rigid ring bonds.
+                is_freely_rotating = (bond is None or not bond.IsInRing()) or len(
+                    same_parent_hs
+                ) >= 3
+                if is_freely_rotating:
+                    j_accum = 0.0
+                    n_pairs = len(same_parent_hs) * len(nb_hs)
+                    for conf, w in norm_confs:
+                        pair_sum = 0.0
+                        for hi in same_parent_hs:
+                            for nh in nb_hs:
+                                phi = math.radians(
+                                    rdMolTransforms.GetDihedralDeg(
+                                        conf, hi, parent.GetIdx(), nb.GetIdx(), nh
+                                    )
+                                )
+                                j_val = 7.76 * (math.cos(phi) ** 2) - 1.10 * math.cos(phi) + 1.40
+                                pair_sum += max(0.5, j_val)
+                        j_accum += w * (pair_sum / max(1, n_pairs))
+                    # For methyl/ethyl free rotation, blend toward classical rotational average ~6.8 Hz
+                    if len(same_parent_hs) == 3 and (bond is None or not bond.IsInRing()):
+                        j_accum = 0.5 * j_accum + 0.5 * 6.8
+                    couplings.extend([round(j_accum, 1)] * len(nb_hs))
+                else:
+                    for nh in nb_hs:
+                        j_nh = 0.0
+                        for conf, w in norm_confs:
+                            phi = math.radians(
+                                rdMolTransforms.GetDihedralDeg(
+                                    conf, rep_idx, parent.GetIdx(), nb.GetIdx(), nh
+                                )
+                            )
+                            j_val = 7.76 * (math.cos(phi) ** 2) - 1.10 * math.cos(phi) + 1.40
+                            j_nh += w * max(0.5, j_val)
+                        couplings.append(round(j_nh, 1))
         elif nb.GetAtomicNum() == 8 and solvent is not None and solvent.activates_hcoh_coupling:
             oh_hs = [
                 x.GetIdx()
                 for x in nb.GetNeighbors()
                 if x.GetAtomicNum() == 1 and x.GetIdx() not in exchanged_set
             ]
-            vicinal_j.extend([5.2] * len(oh_hs))
+            couplings.extend([5.2] * len(oh_hs))
 
-    n_coup = len(vicinal_j)
+    couplings.sort(reverse=True)
+    n_coup = len(couplings)
     if n_coup == 0:
         return "s", []
     if n_coup == 1:
-        return "d", [vicinal_j[0]]
+        return "d", [couplings[0]]
     if n_coup == 2:
-        if abs(vicinal_j[0] - vicinal_j[1]) <= 1.5:
-            return "t", [round(sum(vicinal_j) / 2.0, 1)]
-        return "dd", sorted(vicinal_j, reverse=True)
+        if abs(couplings[0] - couplings[1]) <= 1.5:
+            return "t", [round(sum(couplings) / 2.0, 1)]
+        return "dd", couplings
     if n_coup == 3:
-        if max(vicinal_j) - min(vicinal_j) <= 1.5:
-            return "q", [round(sum(vicinal_j) / 3.0, 1)]
-        return "m", sorted(vicinal_j, reverse=True)[:3]
-    return "m", sorted(vicinal_j, reverse=True)[:3]
+        if couplings[0] - couplings[2] <= 1.5:
+            return "q", [round(sum(couplings) / 3.0, 1)]
+        if abs(couplings[0] - couplings[1]) <= 1.5:
+            return "td", [round(0.5 * (couplings[0] + couplings[1]), 1), couplings[2]]
+        if abs(couplings[1] - couplings[2]) <= 1.5:
+            return "dt", [couplings[0], round(0.5 * (couplings[1] + couplings[2]), 1)]
+        return "ddd", couplings
+    if n_coup == 4 and couplings[0] - couplings[-1] <= 1.6:
+        return "quint", [round(sum(couplings) / 4.0, 1)]
+    return "m", couplings[:3]
 
 
 def _synthesize_2d_correlations(
@@ -907,7 +998,7 @@ def simulate_nmr_1d_2d(
     apply_calibration: bool = False,
     include_2d: bool = True,
     include_4j_w: bool = False,
-    n_conformers: int = 3,
+    n_conformers: int | None = None,
     seed: int = 42,
     input_format: str = "auto",
 ) -> dict[str, Any]:
@@ -924,11 +1015,19 @@ def simulate_nmr_1d_2d(
                 "refusing silent fallback to physics_fallback"
             )
 
-    Chem, AllChem, _ = _require_rdkit()
+    Chem, AllChem, (_, rdMolDescriptors, _) = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
     mol_no_h = Chem.RemoveHs(mol)
+    if n_conformers is None:
+        if engine == "sota_5fold":
+            n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
+            eff_n_conf = 3 if n_rot <= 8 else 5
+        else:
+            eff_n_conf = 3
+    else:
+        eff_n_conf = max(1, int(n_conformers))
     mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
-        mol_no_h, n_conformers=n_conformers, seed=seed
+        mol_no_h, n_conformers=eff_n_conf, seed=seed
     )
     topicity = perceive_topicity(
         mol_no_h,
@@ -1032,7 +1131,9 @@ def simulate_nmr_1d_2d(
         for i in idxs:
             h_shift_by_atom[i] = pooled_r
             h_group_by_atom[i] = grp["group_id"]
-        mult, j_hz = _estimate_h1_multiplicity(mol_h, idxs, solvent, exchanged_set)
+        mult, j_hz = _estimate_h1_multiplicity(
+            mol_h, idxs, solvent, exchanged_set, weighted_confs=weighted_confs
+        )
         h_entry: dict[str, Any] = {
             "group_id": grp["group_id"],
             "shift_ppm": pooled_r,
