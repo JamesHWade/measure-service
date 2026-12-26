@@ -220,6 +220,10 @@ The batch supplies the roles and integration settings. The call adds:
 - a nominal concentration for every standard and QC, by batch item number
 - a dilution factor for any diluted QC or unknown
 - optional `1/x` or `1/x2` weighting, reporting limits and acceptance limits
+- optional internal-standard (ISTD) normalization via `internal_standard_window`
+  (disjoint from `retention_window`), `internal_standard_name` and
+  `internal_standard_conc`, fitting analyte/ISTD peak area ratios instead of raw
+  analyte areas
 
 | Outcome | Meaning |
 | --- | --- |
@@ -238,18 +242,29 @@ limits.
 
 The call is refused when its answer could mislead:
 
-- The batch applies an ALS baseline or smoothing. This calculation integrates
-  the stored signal and would skip them.
+- The batch applies an ALS baseline, smoothing, fitted overlapping-peak
+  deconvolution (`overlap != "valley"`), or rider-peak skimming (`skim != "none"`).
+  This calculation integrates the stored signal directly and would skip them.
 - Traces differ in separation, channel, detector or units, or are SEC.
-- The window extends beyond a recorded signal.
+- `retention_window` or `internal_standard_window` extends beyond a recorded
+  signal, or the two windows overlap.
 - There are fewer than three standard concentrations, or a reporting limit is
   outside them.
 - A batch item has the role `reference`.
 
-The retention window is the only evidence that a peak is the analyte. The tool
-applies no internal-standard correction or uncertainty interval, and its limits
-are not validated quantitation limits. It does not check for detector
-saturation, which flattens peaks and makes their areas too small.
+The retention window is the only evidence that a peak is the analyte (and, when
+`internal_standard_window` is supplied, the only evidence that a peak is the
+internal standard). Without `internal_standard_window`, no internal-standard
+correction is applied; with it, calibration fits the analyte/ISTD area ratio
+using caller-declared settings without verifying ISTD identity or constant
+spiking across vials. Each quantified injection includes `concentration_se`, a
+first-order inverse-regression standard error propagated from the weighted
+calibration fit's covariance and residual standard error (scaled by
+`dilution_factor`); it is not a full uncertainty budget, confidence interval, or
+validated quantitation limit, and it does not include dilution, preparation, or
+ISTD-ratio variance. Batch quantitation also does not withhold detector-saturated
+peaks (which flatten peak tops and underestimate areas), even though single-trace
+chromatogram peak tables expose a `saturated` flag.
 
 The result is returned, not stored. It includes the batch and source digests,
 the R package versions and its own digest, so save the response if you need it
