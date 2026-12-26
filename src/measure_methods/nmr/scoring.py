@@ -16,7 +16,7 @@ from .spectra_1d import (
 from .stoichiometry import summarize_stoichiometry
 
 UNMATCHED_13C_PENALTY_PPM = 25.0
-UNMATCHED_13C_ASSIGN_COST = 18.0
+UNMATCHED_13C_ASSIGN_COST = 13.5
 UNMATCHED_1H_PENALTY_PPM = 2.5
 UNMATCHED_1H_ASSIGN_COST = 2.5
 # Points lost for each line by which the 13C spectrum and the candidate's number
@@ -28,6 +28,7 @@ CARBON_COUNT_PENALTY_MAX = 20.0
 # Coupling to F or P splits carbon lines, so extra lines are not evidence there.
 SPLIT_LINES_PER_HETERONUCLEUS = 4
 DEPT_MISMATCH_PENALTY_PPM = 25.0
+C13_BASE_SIGMA_PPM = 1.35
 H1_BASE_SIGMA_PPM = 0.25
 H1_LABILE_SIGMA_PPM = 1.50
 
@@ -166,6 +167,7 @@ def align_13c_hungarian(
         return {
             "mae_ppm": None,
             "matched_mae_ppm": None,
+            "weighted_mae_ppm": None,
             "rmse_ppm": None,
             "max_abs_error_ppm": None,
             "matched_max_abs_error_ppm": None,
@@ -180,23 +182,40 @@ def align_13c_hungarian(
         }
     obs = sorted(float(v) for v in observed_13c)
     n_obs = len(obs)
+    # Identify experimental close sp2 doublets (<= 0.30 ppm at >= 105 ppm),
+    # characteristic of slow-exchange amide/atropisomer rotamer splitting.
+    is_close_sp2_doublet = [False] * n_obs
+    for idx_o in range(n_obs):
+        if obs[idx_o] < 105.0:
+            continue
+        left_close = idx_o > 0 and (obs[idx_o] - obs[idx_o - 1]) <= 0.30
+        right_close = (idx_o + 1) < n_obs and (obs[idx_o + 1] - obs[idx_o]) <= 0.30
+        if left_close or right_close:
+            is_close_sp2_doublet[idx_o] = True
+    has_sp2_rotamer_doublets = any(is_close_sp2_doublet)
+
     # Build stoichiometrically permitted slots: never split equivalence groups when
     # len(obs) <= len(predicted_13c); when observations outnumber predicted groups,
     # expose all stoichiometrically allowed split slots so Hungarian optimization
     # chooses the optimal group(s) to split rather than greedy shift order.
-    slots: list[tuple[dict[str, Any], bool]] = [(grp, False) for grp in predicted_13c]
+    # slot_kind: 0 = primary, 1 = stoichiometric multi-C split, 2 = sp2 rotamer-doublet split
+    slots: list[tuple[dict[str, Any], int]] = [(grp, 0) for grp in predicted_13c]
     if n_obs > len(predicted_13c):
         needed = n_obs - len(predicted_13c)
         for grp in predicted_13c:
-            extra_cap = min(needed, max(0, int(grp.get("n_carbons", 1)) - 1))
+            n_c = int(grp.get("n_carbons", 1))
+            extra_cap = min(needed, max(0, n_c - 1))
             for _ in range(extra_cap):
-                slots.append((grp, True))
+                slots.append((grp, 1))
+            if has_sp2_rotamer_doublets and n_c == 1 and float(grp["shift_ppm"]) >= 105.0:
+                slots.append((grp, 2))
 
     n_slots = len(slots)
     if n_slots == 0:
         return {
             "mae_ppm": UNMATCHED_13C_PENALTY_PPM,
             "matched_mae_ppm": None,
+            "weighted_mae_ppm": None,
             "rmse_ppm": UNMATCHED_13C_PENALTY_PPM,
             "max_abs_error_ppm": UNMATCHED_13C_PENALTY_PPM,
             "matched_max_abs_error_ppm": None,
@@ -218,13 +237,23 @@ def align_13c_hungarian(
     raw_err = np.full((n_obs, n_cols), UNMATCHED_13C_PENALTY_PPM, dtype=float)
     for i, o_ppm in enumerate(obs):
         obs_d = observed_dept.get(o_ppm) if observed_dept else None
-        for j, (slot, is_extra) in enumerate(slots):
+        for j, (slot, slot_kind) in enumerate(slots):
+            if slot_kind == 2 and not is_close_sp2_doublet[i]:
+                # Rotamer-doublet slots may ONLY absorb peaks belonging to an
+                # experimental <= 0.30 ppm sp2 doublet.
+                cost[i, j] = UNMATCHED_13C_ASSIGN_COST + 5.0
+                continue
             c = abs(o_ppm - float(slot["shift_ppm"]))
             if obs_d and slot.get("dept_type") and obs_d.upper() != str(slot["dept_type"]).upper():
                 c += DEPT_MISMATCH_PENALTY_PPM
             raw_err[i, j] = c
-            # Tiny deterministic tie-breaker prefers distinct primary groups before splitting
-            cost[i, j] = c + (1e-4 if is_extra else 0.0)
+            if slot_kind == 0:
+                extra_pen = 0.0
+            elif slot_kind == 1:
+                extra_pen = 1e-4
+            else:
+                extra_pen = 0.55
+            cost[i, j] = c + extra_pen
 
     row_ind, col_ind = linear_sum_assignment(cost)
     matches: list[dict[str, Any]] = []
@@ -249,7 +278,7 @@ def align_13c_hungarian(
                 }
             )
         else:
-            slot, _is_extra = slots[int(j)]
+            slot, _slot_kind = slots[int(j)]
             p_ppm = float(slot["shift_ppm"])
             res = p_ppm - o_ppm
             err = float(raw_err[int(i), int(j)])
@@ -293,9 +322,29 @@ def align_13c_hungarian(
     mae = float(sum(abs_errs) / len(abs_errs))
     matched_mae = float(sum(matched_errs) / len(matched_errs)) if matched_errs else None
     rmse = float(math.sqrt(sum(e * e for e in abs_errs) / len(abs_errs)))
+
+    has_epistemic = any(
+        (not m["unmatched"]) and m.get("epistemic_std_ppm") is not None for m in matches
+    )
+    weighted_mae: float | None = None
+    if has_epistemic and matched_errs:
+        s0_sq = C13_BASE_SIGMA_PPM * C13_BASE_SIGMA_PPM
+        w_sum = 0.0
+        we_sum = 0.0
+        for m in matches:
+            if m["unmatched"]:
+                continue
+            err = float(m["abs_error_ppm"])
+            s_ep = float(m.get("epistemic_std_ppm") or 0.0)
+            w = s0_sq / (s0_sq + s_ep * s_ep)
+            w_sum += w
+            we_sum += w * err
+        weighted_mae = round(float(we_sum / max(w_sum, 1e-12)), 4)
+
     return {
         "mae_ppm": round(mae, 4),
         "matched_mae_ppm": round(matched_mae, 4) if matched_mae is not None else None,
+        "weighted_mae_ppm": weighted_mae,
         "rmse_ppm": round(rmse, 4),
         "max_abs_error_ppm": round(max(abs_errs), 4),
         "matched_max_abs_error_ppm": round(max(matched_errs), 4) if matched_errs else None,

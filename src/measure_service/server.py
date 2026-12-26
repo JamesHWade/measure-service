@@ -2127,6 +2127,15 @@ async def measurement_nmr_refine_candidates(
     return await asyncio.to_thread(nmr_sessions.refine_nmr_candidates, owner, request)
 
 
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_nmr_consensus_rank(
+    request: nmr_sessions.NMRConsensusRankRequest, ctx: Context
+) -> dict[str, Any]:
+    """Rank a multi-agent NMR candidate pool by combining Layer-2 verification, six-axis spectroscopic pattern scoring (E_pat), 13C OOD epistemic calibration, Stage-1 consensus voting (SP1 + Psi), and Deeper Search escalation triggers."""
+    owner = identity(ctx)
+    return await asyncio.to_thread(nmr_sessions.consensus_rank_nmr_candidates, owner, request)
+
+
 @mcp.tool(annotations=WRITE, structured_output=True)
 async def measurement_nmr_import_evidence_bundle(
     request: nmr_sessions.NMRImportEvidenceBundleRequest, ctx: Context

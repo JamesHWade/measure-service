@@ -7,6 +7,13 @@ reused standalone or invoked through ``measure_service.nmr_worker``.
 
 from __future__ import annotations
 
+from .consensus import (
+    compute_13c_epistemic_diagnostics,
+    compute_psi_and_sp1,
+    compute_spectroscopic_pattern_score,
+    evaluate_escalation_triggers,
+    rank_consensus_elucidation_pool,
+)
 from .elucidator import (
     diagnose_candidate_residuals,
     elucidate_closed_loop,
@@ -43,9 +50,13 @@ __all__ = [
     "SolventSpec",
     "StoichiometrySummary",
     "audit_no_network_or_db_imports",
+    "compute_13c_epistemic_diagnostics",
     "compute_ihd",
+    "compute_psi_and_sp1",
+    "compute_spectroscopic_pattern_score",
     "diagnose_candidate_residuals",
     "elucidate_closed_loop",
+    "evaluate_escalation_triggers",
     "format_hill_formula",
     "inspect_sota_5fold_checkpoints",
     "install_blind_file_guard",
@@ -53,6 +64,7 @@ __all__ = [
     "parse_formula",
     "predict_mol_shifts_sota_5fold",
     "propose_structural_refinements",
+    "rank_consensus_elucidation_pool",
     "resolve_solvent",
     "summarize_stoichiometry",
 ]

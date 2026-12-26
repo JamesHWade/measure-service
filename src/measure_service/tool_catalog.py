@@ -153,6 +153,7 @@ _CATALOG_ROWS = (
     ("measurement_nmr_verify_multimodal", "nmr"),
     ("measurement_nmr_diagnose_residuals", "nmr"),
     ("measurement_nmr_refine_candidates", "nmr"),
+    ("measurement_nmr_consensus_rank", "nmr"),
     ("measurement_nmr_import_evidence_bundle", "nmr"),
     ("measurement_nmr_export_report", "nmr"),
 )
@@ -718,6 +719,11 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "closed-loop NMR refinement",
         "analyze",
         declaration="Runs multi-round blind verify, residual diagnosis and formula-preserving constitutional/stereochemical mutation refinement over seed candidates.",
+    ),
+    "measurement_nmr_consensus_rank": _registry_tool(
+        "multi-agent NMR consensus ranking",
+        "analyze",
+        declaration="Ranks multi-agent NMR candidate pools using Layer-2 verification, six-axis E_pat pattern scores, 13C OOD epistemic calibration, SP1/Psi consensus scoring and Deeper Search escalation diagnostics.",
     ),
     "measurement_nmr_import_evidence_bundle": _registry_tool(
         "measure-nmr-evidence/1 bundle",

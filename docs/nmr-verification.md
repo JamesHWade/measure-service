@@ -151,17 +151,58 @@ lookup:
 2. `measurement_nmr_refine_candidates`: runs a deterministic multi-round beam
    search (verify, diagnose localized mismatches, enumerate formula-preserving
    constitutional and stereochemical neighbors—aromatic/heterocyclic ring
-   positional swaps, heterocyclic N-alkyl shifts, ring carbonyl/heteroatom
-   rearrangements, ester/amide orientation flips, alkyl branching
-   rearrangements, carbonyl/heteroatom slides, and `(R)/(S)`/`(E)/(Z)`
-   stereoisomers—and re-verify) while preserving round-by-round lineage and
-   strict `specimen_id` linkage.
+   positional swaps, pairwise ring-substituent exchanges, aza-heteroarene
+   nitrogen walks, fused-bicycle attachment walks, heterocyclic N-alkyl shifts,
+   ring carbonyl/heteroatom rearrangements, ester/amide/hydrazone/imine
+   orientation flips, alkyl branching rearrangements, carbonyl/heteroatom
+   slides, and `(R)/(S)`/`(E)/(Z)` stereoisomers—and re-verify) while preserving
+   round-by-round lineage and strict `specimen_id` linkage.
+3. `measurement_nmr_consensus_rank`: aggregates multi-agent elucidation pools at
+   the canonical Level-1 connectivity (`inchikey_14`) level, pairing Layer-2
+   verification (`sota_5fold` or `physics_fallback`) with six-axis spectroscopic
+   pattern scoring (`E_pat`: symmetry, hybridization, spin/J, polarization,
+   chelated/labile proton consistency, and 2D/stoichiometry parity), 13C
+   epistemic out-of-distribution (`OOD`) inverse-variance calibration,
+   rotamer-aware 13C sp2 doublet handling, guarded Stage-1 consensus voting
+   (`SP1` + `Psi`), and automatic Deeper Search escalation diagnostics. Hard
+   constitutional gates remain strictly non-overridable by consensus votes.
+
+### Tiered automation: deterministic-first, single-agent default, selective escalation
+
+Running a five-agent LLM ensemble on every spectrum is token-heavy and
+unnecessary for routine analytical work. The workflow is intentionally designed
+in three progressively heavier tiers so day-to-day NMR analysis stays fast,
+reproducible, and useful without heavy agent orchestration:
+
+1. **Tier 0 (zero-agent deterministic pipeline)**: raw Bruker FID / 2D HSQC
+   processing in R `measure` (`exact_phase`, `arpls`, rigid scalar referencing),
+   digest-pinned bundle import (`measurement_nmr_import_evidence_bundle`),
+   bounded Lorentzian deconvolution (`measurement_nmr_inspect_window`), 25 RDKit
+   gates, `sota_5fold` 1D/2D/MS/IR verification, atom-localized residual
+   critique (`measurement_nmr_diagnose_residuals`), deterministic closed-loop
+   refinement (`measurement_nmr_refine_candidates`), and offline HTML audit
+   reports. Handles routine confirmation, regioisomer/diastereomer resolution,
+   and multimodal elucidation (`30/30` on the bundled benchmark; `29/30` de novo
+   seed recovery) with zero LLM calls.
+2. **Tier 1 (single-agent + deterministic verifier, default for unknown de novo
+   1D-only elucidation)**: one chemist agent iterates against the offline
+   verifier, residual critic, and formula-preserving mutator. Because the
+   deterministic verifier and mutator absorb most of the search burden, a single
+   agent already resolves the large majority of hard open-literature 1D-only
+   unknowns (and 2D HSQC/HMBC or HRMS/IR eliminates ambiguity far more cheaply
+   than multiplying LLM calls).
+3. **Tier 2 (selective multi-agent escalation, opt-in)**: only when
+   `measurement_nmr_consensus_rank` flags concrete blind escalation triggers
+   (low Layer-2 score, unmatched 13C resonances, or high 13C OOD epistemic
+   variance with a tight runner-up margin) does an external orchestrator need to
+   invoke additional independent proposers and pool votes via `SP1` + `Psi`.
 
 When `sota_5fold` supplies per-resonance 5-fold epistemic uncertainty
-(`epistemic_std_ppm`), 1H candidate ranking also uses heteroscedastic
-inverse-variance weighting (`weighted_mae_ppm`) combining ensemble epistemic
-variance with textbook solvent/exchange variance on labile `-OH`/`-NH`/`-COOH`
-protons while continuing to report raw unweighted `mae_ppm`, `rmse_ppm`, and
+(`epistemic_std_ppm`), both 1H and 13C candidate diagnostics expose
+heteroscedastic inverse-variance weighting (`weighted_mae_ppm`) combining
+ensemble epistemic variance with textbook solvent/exchange variance on labile
+`-OH`/`-NH`/`-COOH` protons (1H) and base chemical-shift variance (13C) while
+continuing to report raw unweighted `mae_ppm`, `rmse_ppm`, and
 `max_abs_error_ppm`.
 
 ## Example workflows and frozen benchmarks

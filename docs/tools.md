@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 106 tools.
+The current catalog contains 107 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -69,6 +69,7 @@ The current catalog contains 106 tools.
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
 | `measurement_nmr_compare_isomers` | `nmr` | `request` | write | creates new record |
+| `measurement_nmr_consensus_rank` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_diagnose_residuals` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_export_report` | `nmr` | `request` | read | idempotent |
 | `measurement_nmr_get_session` | `nmr` | `session_id` | read | idempotent |
@@ -339,6 +340,10 @@ Report the optional isolated NMR verification sidecar runtime, supported forward
 ### `measurement_nmr_compare_isomers`
 
 Run pairwise rdFMCS localized divergence-locus parity analysis (Guardrails #1-#3) and six-part spectroscopic evidence summary between two candidate isomers.
+
+### `measurement_nmr_consensus_rank`
+
+Rank a multi-agent NMR candidate pool by combining Layer-2 verification, six-axis spectroscopic pattern scoring (E_pat), 13C OOD epistemic calibration, Stage-1 consensus voting (SP1 + Psi), and Deeper Search escalation triggers.
 
 ### `measurement_nmr_diagnose_residuals`
 

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from measure_methods.nmr.consensus import rank_consensus_elucidation_pool
 from measure_methods.nmr.elucidator import (
     diagnose_candidate_residuals,
     elucidate_closed_loop,
@@ -197,6 +198,22 @@ def dispatch(request: dict[str, Any]) -> dict[str, Any]:
                 beam_width=int(payload.get("beam_width", 2)),
                 max_proposals_per_round=int(payload.get("max_proposals_per_round", 18)),
                 include_stereoisomers=bool(payload.get("include_stereoisomers", True)),
+                excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
+                excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
+            )
+        elif op == "consensus_rank":
+            result = rank_consensus_elucidation_pool(
+                formula=payload.get("formula"),
+                solvent_name=str(payload["solvent"]),
+                experimental_1h_peaks=list(payload.get("experimental_1h_peaks", [])),
+                experimental_13c_peaks=list(payload.get("experimental_13c_peaks", [])),
+                candidates=list(payload["candidates"]),
+                n_agents=payload.get("n_agents"),
+                measured_2d_planes=list(payload.get("measured_2d_planes", [])),
+                ms_evidence=payload.get("ms_evidence"),
+                ir_evidence=payload.get("ir_evidence"),
+                engine=str(payload.get("engine", "physics_fallback")),
+                require_complete_stereo=bool(payload.get("require_complete_stereo", False)),
                 excluded_1h_intervals=list(payload.get("excluded_1h_intervals", [])),
                 excluded_13c_intervals=list(payload.get("excluded_13c_intervals", [])),
             )

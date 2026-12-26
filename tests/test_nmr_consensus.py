@@ -1,0 +1,410 @@
+"""Tests for multi-agent NMR consensus ranking, OOD calibration, rotamer alignment, and mutators (#172)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+pytestmark = pytest.mark.nmr_backend
+
+
+def _has_nmr_deps() -> bool:
+    try:
+        __import__("rdkit")
+        __import__("numpy")
+        __import__("scipy")
+        return True
+    except ImportError:
+        return False
+
+
+if not _has_nmr_deps():
+    pytest.skip(
+        "optional measure_methods.nmr dependencies (rdkit, numpy, scipy) are not installed",
+        allow_module_level=True,
+    )
+
+from mcp.shared.memory import create_connected_server_and_client_session  # noqa: E402
+
+from measure_methods.nmr.consensus import (  # noqa: E402
+    compute_13c_epistemic_diagnostics,
+    compute_spectroscopic_pattern_score,
+    count_close_sp2_rotamer_doublets,
+    evaluate_escalation_triggers,
+    rank_consensus_elucidation_pool,
+)
+from measure_methods.nmr.elucidator import (  # noqa: E402
+    diagnose_candidate_residuals,
+    propose_structural_refinements,
+)
+from measure_methods.nmr.isolation import audit_no_network_or_db_imports  # noqa: E402
+from measure_methods.nmr.scoring import align_13c_hungarian  # noqa: E402
+from measure_service import nmr_sessions, server  # noqa: E402
+from measure_service.storage import connect  # noqa: E402
+from measure_service.tool_catalog import TOOL_GROUPS  # noqa: E402
+
+
+def test_consensus_module_has_zero_network_or_db_imports():
+    assert audit_no_network_or_db_imports() == []
+
+
+def test_rotamer_doublet_detection_and_non_cascading_13c_alignment():
+    # Two close sp2 rotamer doublets (<= 0.30 ppm at >= 105 ppm) plus well-separated peaks
+    obs = [165.10, 164.92, 132.45, 132.30, 128.10, 55.20]
+    assert count_close_sp2_rotamer_doublets(obs) == 2
+
+    pred = [
+        {
+            "group_id": "C0",
+            "shift_ppm": 165.00,
+            "n_carbons": 1,
+            "dept_type": "C",
+            "atom_indices": [0],
+            "epistemic_std_ppm": 0.6,
+        },
+        {
+            "group_id": "C1",
+            "shift_ppm": 132.35,
+            "n_carbons": 1,
+            "dept_type": "CH",
+            "atom_indices": [1],
+            "epistemic_std_ppm": 0.7,
+        },
+        {
+            "group_id": "C2",
+            "shift_ppm": 128.00,
+            "n_carbons": 1,
+            "dept_type": "CH",
+            "atom_indices": [2],
+            "epistemic_std_ppm": 0.5,
+        },
+        {
+            "group_id": "C3",
+            "shift_ppm": 55.10,
+            "n_carbons": 1,
+            "dept_type": "CH3",
+            "atom_indices": [3],
+            "epistemic_std_ppm": 0.4,
+        },
+    ]
+    aligned = align_13c_hungarian(obs, pred)
+    # Both rotamer doublets are cleanly absorbed without cascading errors into C2/C3
+    assert aligned["n_unmatched_obs"] == 0
+    assert aligned["matched_mae_ppm"] < 0.25
+    assert aligned["weighted_mae_ppm"] is not None
+    assert aligned["weighted_mae_ppm"] < 0.25
+
+    # Non-doublet extra peaks (spaced > 0.30 ppm apart) must NOT trigger rotamer splitting
+    obs_non_doublet = [165.10, 150.00, 132.45, 128.10, 55.20]
+    assert count_close_sp2_rotamer_doublets(obs_non_doublet) == 0
+    aligned_non = align_13c_hungarian(obs_non_doublet, pred)
+    assert aligned_non["n_unmatched_obs"] == 1
+
+
+def test_13c_epistemic_ood_diagnostics_downweight_high_variance_atoms():
+    aligned = {
+        "matches": [
+            {"unmatched": False, "abs_error_ppm": 0.5, "epistemic_std_ppm": 0.4},
+            {"unmatched": False, "abs_error_ppm": 0.6, "epistemic_std_ppm": 0.5},
+            {"unmatched": False, "abs_error_ppm": 6.0, "epistemic_std_ppm": 3.0},
+            {"unmatched": False, "abs_error_ppm": 4.5, "epistemic_std_ppm": 2.1},
+        ]
+    }
+    ood = compute_13c_epistemic_diagnostics(aligned)
+    assert ood["ood_high_epistemic"] is True
+    assert ood["n_ood_13c_atoms"] == 2
+    assert ood["max_13c_epistemic_std_ppm"] == pytest.approx(3.0, abs=1e-4)
+    # Heteroscedastic weighted MAE must be well below unweighted mean (2.9 ppm)
+    assert ood["weighted_13c_mae_ppm"] < 1.8
+
+
+def test_spectroscopic_pattern_score_chelation_and_labile_discrimination():
+    # Salicylaldehyde (intramolecular S(6) H-bond) vs 4-hydroxybenzaldehyde (non-chelated)
+    obs_1h = [
+        {"shift_ppm": 11.45, "multiplicity": "s", "integral_h": 1.0},
+        {"shift_ppm": 9.89, "multiplicity": "s", "integral_h": 1.0},
+        {"shift_ppm": 7.55, "multiplicity": "d", "integral_h": 1.0},
+        {"shift_ppm": 7.52, "multiplicity": "t", "integral_h": 1.0},
+        {"shift_ppm": 7.01, "multiplicity": "t", "integral_h": 1.0},
+        {"shift_ppm": 6.98, "multiplicity": "d", "integral_h": 1.0},
+    ]
+    obs_13c = [196.6, 161.6, 137.0, 133.7, 120.7, 119.8, 117.6]
+    res = rank_consensus_elucidation_pool(
+        formula="C7H6O2",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        candidates=[
+            {"label": "salicylaldehyde", "structure": "O=Cc1ccccc1O"},
+            {"label": "4_hydroxybenzaldehyde", "structure": "O=Cc1ccc(O)cc1"},
+        ],
+        engine="physics_fallback",
+    )
+    by_label = {r["label"]: r for r in res["leaderboard"]}
+    sal_pat = by_label["salicylaldehyde"]["pattern_score"]
+    p_pat = by_label["4_hydroxybenzaldehyde"]["pattern_score"]
+    assert sal_pat["s_labile"] > p_pat["s_labile"]
+    assert 0.0 <= sal_pat["e_pat"] <= 1.0
+
+    # Direct pattern score call returns all 6 axes
+    direct = compute_spectroscopic_pattern_score(
+        structure="O=Cc1ccccc1O",
+        solvent_name="CDCl3",
+        observed_1h_peaks=obs_1h,
+        observed_13c_peaks=obs_13c,
+        predicted_1h=by_label["salicylaldehyde"]["predicted_1h"],
+        predicted_13c=by_label["salicylaldehyde"]["predicted_13c"],
+        alignment_1h=by_label["salicylaldehyde"]["alignment_1h"],
+        alignment_13c=by_label["salicylaldehyde"]["alignment_13c"],
+    )
+    assert set(direct) >= {
+        "e_pat",
+        "s_sym",
+        "s_hyb",
+        "s_spin_j",
+        "s_pol",
+        "s_labile",
+        "s_2d",
+        "n_rotamer_doublets_detected",
+    }
+
+
+def test_consensus_pool_permutation_invariance_vote_aggregation_and_gate_immunity():
+    obs_1h = [
+        {"shift_ppm": 7.98, "multiplicity": "d", "integral_h": 2.0, "j_hz": [8.4]},
+        {"shift_ppm": 7.26, "multiplicity": "d", "integral_h": 2.0, "j_hz": [8.4]},
+        {"shift_ppm": 2.58, "multiplicity": "s", "integral_h": 3.0},
+        {"shift_ppm": 2.41, "multiplicity": "s", "integral_h": 3.0},
+    ]
+    obs_13c = [197.9, 143.9, 134.8, 129.2, 128.4, 26.5, 21.6]
+
+    # Duplicate Level-1 candidates with split proposers + a gate-failing wrong-formula structure
+    # that even receives 5/5 votes (hard RDKit gates MUST veto consensus!)
+    cands_a = [
+        {
+            "label": "para_a",
+            "structure": "CC(=O)c1ccc(C)cc1",
+            "proposers": ["agent_1", "agent_2"],
+        },
+        {
+            "label": "para_b_dup",
+            "structure": "Cc1ccc(C(C)=O)cc1",
+            "proposers": ["agent_3", "agent_4"],
+        },
+        {
+            "label": "ortho",
+            "structure": "CC(=O)c1ccccc1C",
+            "proposers": ["agent_5"],
+        },
+        {
+            "label": "wrong_formula_5votes",
+            "structure": "CC(=O)c1ccccc1",
+            "proposers": ["agent_1", "agent_2", "agent_3", "agent_4", "agent_5"],
+        },
+    ]
+    cands_b = list(reversed(cands_a))
+
+    res_a = rank_consensus_elucidation_pool(
+        formula="C9H10O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        candidates=cands_a,
+        n_agents=5,
+        engine="physics_fallback",
+    )
+    res_b = rank_consensus_elucidation_pool(
+        formula="C9H10O",
+        solvent_name="CDCl3",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        candidates=cands_b,
+        n_agents=5,
+        engine="physics_fallback",
+    )
+
+    assert [r["inchikey_14"] for r in res_a["leaderboard"]] == [
+        r["inchikey_14"] for r in res_b["leaderboard"]
+    ]
+    assert [r["consensus_rank_score"] for r in res_a["leaderboard"]] == pytest.approx(
+        [r["consensus_rank_score"] for r in res_b["leaderboard"]], abs=0.05
+    )
+
+    top1 = res_a["leaderboard"][0]
+    assert top1["passed_constitutional"] is True
+    assert top1["consensus"]["votes"] == 4
+    assert top1["consensus"]["proposers"] == ["agent_1", "agent_2", "agent_3", "agent_4"]
+    assert top1["consensus"]["strong_consensus"] is True
+    assert res_a["level1_margin"] is not None and res_a["level1_margin"] > 0.0
+
+    # Gate-failing candidate with 5/5 votes is strictly vetoed to the bottom
+    bad = next(r for r in res_a["leaderboard"] if not r["passed_constitutional"])
+    assert bad["rank"] == len(res_a["leaderboard"])
+    assert bad["consensus"]["strong_consensus"] is False
+    assert bad["consensus"]["psi"] < 25.0
+
+
+def test_escalation_triggers_detect_conflict_and_ood_uncertainty():
+    lb = [
+        {
+            "passed_constitutional": True,
+            "score": 84.5,
+            "inchikey_14": "AAAAAAAAAAAAAA",
+            "alignment_13c": {"n_unmatched_obs": 1, "matched_max_abs_error_ppm": 6.2},
+            "ood_diagnostics": {
+                "ood_high_epistemic": True,
+                "max_13c_epistemic_std_ppm": 2.9,
+                "n_ood_13c_atoms": 2,
+            },
+            "consensus": {"votes": 1},
+        },
+        {
+            "passed_constitutional": True,
+            "score": 82.8,
+            "inchikey_14": "BBBBBBBBBBBBBB",
+            "alignment_13c": {"n_unmatched_obs": 0, "matched_max_abs_error_ppm": 3.1},
+            "ood_diagnostics": {"ood_high_epistemic": False},
+            "consensus": {"votes": 4},
+        },
+    ]
+    esc = evaluate_escalation_triggers(leaderboard=lb, confidence_tier="ambiguous")
+    assert esc["escalation_recommended"] is True
+    assert esc["consensus_conflict"] is True
+    assert len(esc["escalation_reasons"]) >= 5
+
+
+def test_new_medicinal_chemistry_mutators_and_residual_hypotheses():
+    # 1. heteroaryl_nitrogen_walk: quinoline -> isoquinoline (unreachable by ring_positional_swap)
+    py_props = propose_structural_refinements(
+        "c1ccc2ncccc2c1", max_proposals=24, include_stereoisomers=False
+    )
+    py_ops = {p["mutation_operator"] for p in py_props}
+    py_smis = {p["structure"] for p in py_props}
+    assert "heteroaryl_nitrogen_walk" in py_ops
+    assert "c1ccc2cnccc2c1" in py_smis
+
+    # 2. hydrazone_orientation_flip: benzaldehyde acylhydrazone flip
+    hz_props = propose_structural_refinements(
+        "O=C(N/N=C/c1ccccc1)c1ccco1", max_proposals=32, include_stereoisomers=False
+    )
+    assert "hydrazone_orientation_flip" in {p["mutation_operator"] for p in hz_props}
+
+    # 3. ring_substituent_exchange: cross-ring pendant swap on a diaryl scaffold
+    diaryl_props = propose_structural_refinements(
+        "COc1ccc(Cc2ccccc2Cl)cc1", max_proposals=32, include_stereoisomers=False
+    )
+    assert "ring_substituent_exchange" in {p["mutation_operator"] for p in diaryl_props}
+    assert "COc1ccccc1Cc1ccc(Cl)cc1" in {p["structure"] for p in diaryl_props}
+
+    # 4. fused_bicycle_attachment_walk: 5-methoxyindole -> 4/6/7-methoxyindole
+    ind_props = propose_structural_refinements(
+        "COc1ccc2[nH]ccc2c1", max_proposals=24, include_stereoisomers=False
+    )
+    assert "fused_bicycle_attachment_walk" in {p["mutation_operator"] for p in ind_props}
+    assert "COc1cccc2[nH]ccc12" in {p["structure"] for p in ind_props}
+
+    # 5. Residual diagnosis recommends new hypotheses for aza-heteroarene + hydrazone + fused rings
+    diag = diagnose_candidate_residuals(
+        "O=C(N/N=C/c1ccc2ccccc2c1)c1cccnc1",
+        solvent_name="DMSO-d6",
+        experimental_1h_peaks=[
+            {"shift_ppm": 12.25, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 8.85, "multiplicity": "s", "integral_h": 1.0},
+            {"shift_ppm": 7.60, "multiplicity": "m", "integral_h": 10.0},
+        ],
+        experimental_13c_peaks=[
+            160.8,
+            149.1,
+            148.5,
+            146.2,
+            137.1,
+            134.5,
+            133.2,
+            131.8,
+            129.0,
+            128.4,
+            127.8,
+            127.2,
+            126.9,
+            126.5,
+            124.2,
+            123.1,
+            122.4,
+        ],
+        formula="C17H13N3O",
+        engine="physics_fallback",
+    )
+    ops = {h["operator"] for h in diag["actionable_hypotheses"]}
+    assert "heteroaryl_nitrogen_walk" in ops
+    assert "hydrazone_orientation_flip" in ops
+    assert "fused_bicycle_attachment_walk" in ops
+
+
+def test_mcp_measurement_nmr_consensus_rank_with_linked_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("MEASURE_MCP_IDENTITY", "local")
+    monkeypatch.setattr(server.mcp, "_selected_groups", frozenset(TOOL_GROUPS))
+    connect()
+
+    # Register an owned 2D edited-HSQC plane (2D-only mode without 1D peaks must preserve Psi!)
+    plane = nmr_sessions.register_2d_nmr_plane(
+        "local",
+        nmr_sessions.NMRRegister2DPlaneRequest(
+            title="Ibuprofen HSQC",
+            specimen_id="spec-ibu-01",
+            experiment="HSQC",
+            solvent="CDCl3",
+            sign_convention="edited_ch_pos_ch2_neg",
+            cross_peaks=[
+                {"f2_ppm": 7.22, "f1_ppm": 127.3, "sign": 1},
+                {"f2_ppm": 7.10, "f1_ppm": 129.4, "sign": 1},
+                {"f2_ppm": 3.71, "f1_ppm": 45.1, "sign": 1},
+                {"f2_ppm": 2.45, "f1_ppm": 45.0, "sign": -1},
+                {"f2_ppm": 1.85, "f1_ppm": 30.2, "sign": 1},
+                {"f2_ppm": 1.49, "f1_ppm": 18.2, "sign": 1},
+                {"f2_ppm": 0.90, "f1_ppm": 22.4, "sign": 1},
+            ],
+        ),
+    )
+
+    async def _run() -> dict:
+        async with create_connected_server_and_client_session(server.mcp._mcp_server) as client:
+            res = await client.call_tool(
+                "measurement_nmr_consensus_rank",
+                {
+                    "request": {
+                        "specimen_id": "spec-ibu-01",
+                        "plane_2d_ids": [plane["plane_id"]],
+                        "formula": "C13H18O2",
+                        "solvent": "CDCl3",
+                        "engine": "physics_fallback",
+                        "n_agents": 5,
+                        "candidates": [
+                            {
+                                "label": "ibuprofen",
+                                "structure": "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+                                "proposers": ["a1", "a2", "a3", "a4"],
+                            },
+                            {
+                                "label": "n_butyl_isomer",
+                                "structure": "CCCCc1ccc(C(C)C(=O)O)cc1",
+                                "proposers": ["a5"],
+                            },
+                        ],
+                    }
+                },
+            )
+            assert not res.isError, res.content
+            return res.structuredContent
+
+    payload = asyncio.run(_run())
+    assert payload["evidence_kind"] == "nmr_consensus_ranking"
+    assert payload["observed_measurement"] is False
+    assert payload["provenance"]["blind_isolation"] is True
+    assert payload["provenance"]["linked_evidence"]["specimen_id"] == "spec-ibu-01"
+    lb = payload["result"]["leaderboard"]
+    assert lb[0]["label"] == "ibuprofen"
+    # 2D-only mode preserves positive Psi instead of collapsing to 0
+    assert lb[0]["consensus"]["psi"] > 50.0
+    assert lb[0]["consensus_rank_score"] > 50.0

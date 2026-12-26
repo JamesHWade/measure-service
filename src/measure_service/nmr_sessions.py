@@ -1813,9 +1813,72 @@ class NMRRefineCandidatesRequest(BaseModel):
         return self
 
 
+class NMRConsensusCandidateInput(NMRCandidateInput):
+    votes: int = Field(default=0, ge=0, le=100)
+    proposers: list[str] = Field(default_factory=list, max_length=32)
+    n_pipelines: int = Field(default=1, ge=1, le=3)
+
+
+class NMRConsensusRankRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidates: list[NMRConsensusCandidateInput] = Field(min_length=1, max_length=MAX_CANDIDATES)
+    n_agents: int | None = Field(default=None, ge=1, le=100)
+    formula: str | None = Field(default=None, min_length=1, max_length=128)
+    solvent: str = Field(min_length=1, max_length=64)
+    specimen_id: str | None = Field(default=None, min_length=1, max_length=128)
+    experimental_1h_peaks: list[NMR1HPeak] = Field(default_factory=list, max_length=MAX_1H_PEAKS)
+    experimental_13c_peaks: list[float] = Field(default_factory=list, max_length=MAX_13C_PEAKS)
+    spectrum_1h_id: str | None = Field(default=None, max_length=64)
+    peak_revision_1h_id: str | None = Field(default=None, max_length=64)
+    spectrum_13c_id: str | None = Field(default=None, max_length=64)
+    peak_revision_13c_id: str | None = Field(default=None, max_length=64)
+    plane_2d_ids: list[str] = Field(default_factory=list, max_length=8)
+    ms_evidence_id: str | None = Field(default=None, max_length=64)
+    ir_evidence_id: str | None = Field(default=None, max_length=64)
+    engine: Literal["physics_fallback", "sota_5fold"] = "physics_fallback"
+    require_complete_stereo: bool = False
+
+    @field_validator("experimental_13c_peaks", mode="before")
+    @classmethod
+    def _check_cons_13c(cls, v: Any) -> list[float]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("experimental_13c_peaks must be a list of finite numbers")
+        return [_finite_number(x, "experimental_13c_peaks") for x in v]
+
+    @model_validator(mode="after")
+    def _validate_cons(self) -> NMRConsensusRankRequest:
+        if len(set(self.plane_2d_ids)) != len(self.plane_2d_ids):
+            raise ValueError("plane_2d_ids must not contain duplicate plane IDs")
+        if self.peak_revision_1h_id and not self.spectrum_1h_id:
+            raise ValueError("peak_revision_1h_id requires spectrum_1h_id")
+        if self.peak_revision_13c_id and not self.spectrum_13c_id:
+            raise ValueError("peak_revision_13c_id requires spectrum_13c_id")
+        if self.spectrum_1h_id and self.experimental_1h_peaks:
+            raise ValueError("Supply either experimental_1h_peaks or spectrum_1h_id (not both)")
+        if self.spectrum_13c_id and self.experimental_13c_peaks:
+            raise ValueError("Supply either experimental_13c_peaks or spectrum_13c_id (not both)")
+        if (
+            self.plane_2d_ids or self.ms_evidence_id or self.ir_evidence_id
+        ) and not self.specimen_id:
+            raise ValueError("specimen_id is required when linking 2D, MS, or IR artifacts")
+        has_nmr = bool(
+            self.experimental_1h_peaks
+            or self.experimental_13c_peaks
+            or self.spectrum_1h_id
+            or self.spectrum_13c_id
+            or self.plane_2d_ids
+        )
+        if not has_nmr:
+            raise ValueError("Consensus ranking requires at least one 1D or 2D NMR dataset")
+        return self
+
+
 def _load_optional_linked_evidence(
     owner: str,
-    request: NMRDiagnoseResidualsRequest | NMRRefineCandidatesRequest,
+    request: (NMRDiagnoseResidualsRequest | NMRRefineCandidatesRequest | NMRConsensusRankRequest),
     payload: dict[str, Any],
 ) -> tuple[
     list[dict[str, Any]],
@@ -2090,6 +2153,41 @@ def refine_nmr_candidates(owner: str, request: NMRRefineCandidatesRequest) -> di
         provenance["linked_evidence"] = linked_prov
     return {
         "evidence_kind": "nmr_closed_loop_refinement",
+        "observed_measurement": False,
+        "result": sidecar["result"],
+        "provenance": provenance,
+    }
+
+
+def consensus_rank_nmr_candidates(owner: str, request: NMRConsensusRankRequest) -> dict[str, Any]:
+    """Rank a multi-agent elucidation pool using Layer-2 + six-axis E_pat + Psi + SP1 consensus."""
+    payload = request.model_dump(mode="json")
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+        owner, request, payload
+    )
+    sidecar = run_nmr_sidecar(
+        "consensus_rank",
+        {
+            "candidates": payload["candidates"],
+            "n_agents": request.n_agents,
+            "formula": request.formula,
+            "solvent": request.solvent,
+            "experimental_1h_peaks": payload["experimental_1h_peaks"],
+            "experimental_13c_peaks": payload["experimental_13c_peaks"],
+            "measured_2d_planes": planes_2d,
+            "ms_evidence": ms_ev,
+            "ir_evidence": ir_ev,
+            "engine": request.engine,
+            "require_complete_stereo": bool(request.require_complete_stereo),
+            "excluded_1h_intervals": excl_1h,
+            "excluded_13c_intervals": excl_13c,
+        },
+    )
+    provenance = dict(sidecar["provenance"])
+    if linked_prov:
+        provenance["linked_evidence"] = linked_prov
+    return {
+        "evidence_kind": "nmr_consensus_ranking",
         "observed_measurement": False,
         "result": sidecar["result"],
         "provenance": provenance,
