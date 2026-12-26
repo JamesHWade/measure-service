@@ -120,6 +120,18 @@ def test_export_dft_giao_inputs_and_targeted_ood_recalibration():
     assert gauss_decks["observed_measurement"] is False
     assert "scrf=(smd,solvent=dmso)" in gauss_decks["conformer_inputs"][0]["input_text"]
 
+    # Acetone-d6 and Pyridine-d5 aliases resolve to canonical keys in both ORCA and Gaussian tables
+    for alias, orca_kw, gauss_kw in (
+        ("acetone-d6", "CPCM(Acetone)", "scrf=(smd,solvent=acetone)"),
+        ("C5D5N", "CPCM(Pyridine)", "scrf=(smd,solvent=pyridine)"),
+    ):
+        d_orca = export_dft_giao_inputs(smi, solvent_name=alias, program="orca", n_conformers=1)
+        d_gauss = export_dft_giao_inputs(
+            smi, solvent_name=alias, program="gaussian", n_conformers=1
+        )
+        assert orca_kw in d_orca["conformer_inputs"][0]["input_text"]
+        assert gauss_kw in d_gauss["conformer_inputs"][0]["input_text"]
+
     # 2. Targeted OOD recalibration updates ONLY high-epistemic-std groups and locks 2D coords
     cdcl3, _ = resolve_solvent("CDCl3")
     base_sim = simulate_nmr_1d_2d("CCO", solvent=cdcl3, engine="physics_fallback", include_2d=True)
@@ -165,3 +177,19 @@ def test_export_dft_giao_inputs_and_targeted_ood_recalibration():
     assert any(
         "parameterized for" in w for w in recal_full["dft_calibration_provenance"]["warnings"]
     )
+
+    # 3. Recalibration preserves existing 4J W-coupling HMBC topology when include_4j_w=True
+    sim_4j = simulate_nmr_1d_2d(
+        "Cc1ccccc1", solvent=cdcl3, engine="physics_fallback", include_2d=True, include_4j_w=True
+    )
+    orig_4j_hmbc = [pk for pk in sim_4j["correlations_2d"]["hmbc"] if pk.get("n_bonds") == 4]
+    assert len(orig_4j_hmbc) > 0
+    recal_4j = recalibrate_simulation_with_dft_shieldings(
+        "Cc1ccccc1",
+        sim_4j,
+        [{"energy": 0.0, "shieldings": {0: 164.0}}],
+        solvent_name="CDCl3",
+        mode="full",
+    )
+    new_4j_hmbc = [pk for pk in recal_4j["correlations_2d"]["hmbc"] if pk.get("n_bonds") == 4]
+    assert len(new_4j_hmbc) == len(orig_4j_hmbc)

@@ -21,7 +21,7 @@ import math
 import re
 from typing import Any
 
-from .forward import generate_boltzmann_conformers, synthesize_2d_from_predicted_1d
+from .forward import generate_boltzmann_conformers
 from .gates import _require_rdkit, parse_structure_input, perceive_topicity
 from .solvents import resolve_solvent
 
@@ -49,12 +49,17 @@ _SOLVENT_TO_GAUSSIAN_SMD: dict[str, str] = {
     "DMSO-d6": "dmso",
     "CD3OD": "methanol",
     "D2O": "water",
-    "C6D6": "benzene",
-    "C5D5N": "pyridine",
+    "Acetone-d6": "acetone",
     "CD3CN": "acetonitrile",
-    "acetone-d6": "acetone",
-    "CD2Cl2": "dichloromethane",
+    "C6D6": "benzene",
+    "Toluene-d8": "toluene",
+    "Pyridine-d5": "pyridine",
     "THF-d8": "tetrahydrofuran",
+    "CD2Cl2": "dichloromethane",
+    "1,4-Dioxane-d8": "1,4-dioxane",
+    "CCl4": "carbontetrachloride",
+    "CD3NO2": "nitromethane",
+    "DMF-d7": "n,n-dimethylformamide",
 }
 
 _SOLVENT_TO_ORCA_CPCM: dict[str, str] = {
@@ -62,12 +67,15 @@ _SOLVENT_TO_ORCA_CPCM: dict[str, str] = {
     "DMSO-d6": "DMSO",
     "CD3OD": "Methanol",
     "D2O": "Water",
-    "C6D6": "Benzene",
-    "C5D5N": "Pyridine",
+    "Acetone-d6": "Acetone",
     "CD3CN": "Acetonitrile",
-    "acetone-d6": "Acetone",
-    "CD2Cl2": "CH2Cl2",
+    "C6D6": "Benzene",
+    "Toluene-d8": "Toluene",
+    "Pyridine-d5": "Pyridine",
     "THF-d8": "THF",
+    "CD2Cl2": "CH2Cl2",
+    "CCl4": "CCl4",
+    "DMF-d7": "DMF",
 }
 
 
@@ -247,6 +255,16 @@ def export_dft_giao_inputs(
     multiplicity = 1 if n_electrons % 2 == 0 else 2
 
     decks: list[dict[str, Any]] = []
+    warnings_out = list(solvent_warnings)
+    if prog == "orca" and canon_solv not in _SOLVENT_TO_ORCA_CPCM:
+        warnings_out.append(
+            f"No built-in ORCA CPCM solvent keyword for {canon_solv!r}; exported gas-phase deck"
+        )
+    elif prog == "gaussian" and canon_solv not in _SOLVENT_TO_GAUSSIAN_SMD:
+        warnings_out.append(
+            f"No built-in Gaussian SMD solvent keyword for {canon_solv!r}; exported gas-phase deck"
+        )
+
     for k_idx, (cid, weight) in enumerate(weighted_confs):
         conf = mol_h.GetConformer(cid)
         xyz_lines = []
@@ -297,8 +315,61 @@ def export_dft_giao_inputs(
         "embed_path": embed_path,
         "n_atoms": mol_h.GetNumAtoms(),
         "conformer_inputs": decks,
-        "warnings": list(solvent_warnings),
+        "warnings": warnings_out,
     }
+
+
+def _relock_2d_correlations_to_1d(
+    correlations_2d: dict[str, list[dict[str, Any]]],
+    predicted_1h: list[dict[str, Any]],
+    predicted_13c: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Update existing 2D cross-peak shift coordinates from recalibrated 1D group shifts.
+
+    Preserves the exact original 2D correlation topology (including 4J W-couplings,
+    custom NOESY distance cutoffs, and conformer ensemble weights) with 0.0 ppm drift.
+    """
+    h_shift = {str(g["group_id"]): float(g["shift_ppm"]) for g in predicted_1h if "group_id" in g}
+    c_shift = {str(g["group_id"]): float(g["shift_ppm"]) for g in predicted_13c if "group_id" in g}
+
+    updated: dict[str, list[dict[str, Any]]] = {}
+    for exp_key, peaks in correlations_2d.items():
+        new_peaks: list[dict[str, Any]] = []
+        if exp_key in {"hsqc", "hmbc"}:
+            for pk in peaks:
+                row = dict(pk)
+                hg = str(row.get("h_group", ""))
+                cg = str(row.get("c_group", ""))
+                if hg in h_shift:
+                    row["f2_1h_ppm"] = h_shift[hg]
+                if cg in c_shift:
+                    row["f1_13c_ppm"] = c_shift[cg]
+                new_peaks.append(row)
+            new_peaks.sort(key=lambda r: (float(r["f2_1h_ppm"]), float(r["f1_13c_ppm"])))
+        elif exp_key in {"cosy", "noesy"}:
+            for pk in peaks:
+                row = dict(pk)
+                g1 = str(row.get("h1_group", ""))
+                g2 = str(row.get("h2_group", ""))
+                s1 = h_shift.get(g1, float(row["f2_1h_ppm"]))
+                s2 = h_shift.get(g2, float(row["f1_1h_ppm"]))
+                if (s1, g1) >= (s2, g2):
+                    row["h1_group"], row["h2_group"] = g1, g2
+                    row["f2_1h_ppm"], row["f1_1h_ppm"] = s1, s2
+                else:
+                    row["h1_group"], row["h2_group"] = g2, g1
+                    row["f2_1h_ppm"], row["f1_1h_ppm"] = s2, s1
+                new_peaks.append(row)
+            if exp_key == "noesy":
+                new_peaks.sort(
+                    key=lambda r: (float(r.get("distance_angstrom", 0.0)), float(r["f2_1h_ppm"]))
+                )
+            else:
+                new_peaks.sort(key=lambda r: (float(r["f2_1h_ppm"]), float(r["f1_1h_ppm"])))
+        else:
+            new_peaks = [dict(pk) for pk in peaks]
+        updated[exp_key] = new_peaks
+    return updated
 
 
 def recalibrate_simulation_with_dft_shieldings(
@@ -430,14 +501,10 @@ def recalibrate_simulation_with_dft_shieldings(
     out["predicted_13c"] = new_13c
     out["predicted_1h"] = new_1h
     if base_simulation.get("correlations_2d") is not None:
-        out["correlations_2d"] = synthesize_2d_from_predicted_1d(
-            structure,
+        out["correlations_2d"] = _relock_2d_correlations_to_1d(
+            base_simulation["correlations_2d"],
             predicted_1h=new_1h,
             predicted_13c=new_13c,
-            solvent=solvent,
-            engine=str(base_simulation.get("engine") or "physics_fallback"),
-            input_format=input_format,
-            n_conformers=base_simulation.get("n_conformers"),
         )
     out["dft_calibration_provenance"] = {
         "observed_measurement": False,
