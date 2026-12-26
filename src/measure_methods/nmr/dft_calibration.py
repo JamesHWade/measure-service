@@ -526,6 +526,9 @@ def recalibrate_simulation_with_dft_shieldings(
         if should_recal and idxs and all(i in atom_dft_13c for i in idxs):
             dft_shift = round(sum(atom_dft_13c[i] for i in idxs) / len(idxs), 3)
             entry["pre_dft_shift_ppm"] = entry["shift_ppm"]
+            prev_std = entry.pop("epistemic_std_ppm", None)
+            if prev_std is not None:
+                entry["pre_dft_epistemic_std_ppm"] = prev_std
             entry["shift_ppm"] = dft_shift
             entry["shift_source"] = "dft_giao"
             n_recal_c += 1
@@ -543,6 +546,9 @@ def recalibrate_simulation_with_dft_shieldings(
         if should_recal and idxs and all(i in atom_dft_1h for i in idxs):
             dft_shift = round(sum(atom_dft_1h[i] for i in idxs) / len(idxs), 4)
             entry["pre_dft_shift_ppm"] = entry["shift_ppm"]
+            prev_std = entry.pop("epistemic_std_ppm", None)
+            if prev_std is not None:
+                entry["pre_dft_epistemic_std_ppm"] = prev_std
             entry["shift_ppm"] = dft_shift
             entry["shift_source"] = "dft_giao"
             n_recal_h += 1

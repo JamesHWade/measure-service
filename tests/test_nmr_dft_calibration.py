@@ -169,8 +169,11 @@ def test_export_dft_giao_inputs_and_targeted_ood_recalibration():
     by_atom_13c = {g["atom_indices"][0]: g for g in recal_ood["predicted_13c"]}
     assert by_atom_13c[1]["shift_source"] == "dft_giao"
     assert by_atom_13c[1]["shift_ppm"] == pytest.approx((186.5242 - 125.12) / 1.0533, abs=1e-2)
-    # Crisp methyl carbon was NOT overwritten in ood_only mode
+    assert "epistemic_std_ppm" not in by_atom_13c[1]
+    assert by_atom_13c[1]["pre_dft_epistemic_std_ppm"] == pytest.approx(2.8)
+    # Crisp methyl carbon was NOT overwritten in ood_only mode and retains its neural std
     assert "shift_source" not in by_atom_13c[0]
+    assert by_atom_13c[0]["epistemic_std_ppm"] == pytest.approx(0.4)
 
     # Coordinate-locked 2D HSQC cross-peak updated identically to the recalibrated 13C shift
     hsqc_c_shifts = {round(pk["f1_13c_ppm"], 3) for pk in recal_ood["correlations_2d"]["hsqc"]}
@@ -220,3 +223,7 @@ def test_export_dft_giao_inputs_and_targeted_ood_recalibration():
     assert m_prov["calibration"]["13c"]["preset"] == "mpw1pw91_6311gdp_smd_cdcl3"
     assert m_prov["calibration"]["1h"]["method"] == "tms_reference"
     assert m_prov["calibration"]["1h"]["tms_shielding_ppm"] == pytest.approx(31.9)
+    recal_h_groups = [g for g in recal_mixed["predicted_1h"] if g.get("shift_source") == "dft_giao"]
+    assert len(recal_h_groups) == 1
+    assert "epistemic_std_ppm" not in recal_h_groups[0]
+    assert recal_h_groups[0]["pre_dft_epistemic_std_ppm"] == pytest.approx(0.05)
