@@ -1226,6 +1226,7 @@ def summarize_2d_followup_discriminators(
     tol_1h_ppm: float = 0.20,
     tol_13c_ppm: float = 2.5,
     max_sample_peaks: int = 5,
+    precomputed_2d: dict[str, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any] | None:
     """Summarize qualitative prospective 2D discriminators for the top two distinct contenders.
 
@@ -1295,20 +1296,28 @@ def summarize_2d_followup_discriminators(
         "diastereomer_or_ez" if (ik14_a and ik14_a == ik14_b) else "constitutional_regioisomer"
     )
 
-    c_a = synthesize_2d_from_predicted_1d(
-        str(top_a.get("input_structure") or smi_a),
-        predicted_1h=top_a.get("predicted_1h") or [],
-        predicted_13c=top_a.get("predicted_13c") or [],
-        solvent=solvent,
-        input_format=str(top_a.get("_input_format") or "auto"),
-    )
-    c_b = synthesize_2d_from_predicted_1d(
-        str(top_b.get("input_structure") or smi_b),
-        predicted_1h=top_b.get("predicted_1h") or [],
-        predicted_13c=top_b.get("predicted_13c") or [],
-        solvent=solvent,
-        input_format=str(top_b.get("_input_format") or "auto"),
-    )
+    c_a = (precomputed_2d or {}).get(smi_a)
+    if c_a is None:
+        c_a = synthesize_2d_from_predicted_1d(
+            str(top_a.get("input_structure") or smi_a),
+            predicted_1h=top_a.get("predicted_1h") or [],
+            predicted_13c=top_a.get("predicted_13c") or [],
+            solvent=solvent,
+            engine=engine,
+            input_format=str(top_a.get("_input_format") or "auto"),
+            n_conformers=top_a.get("n_conformers"),
+        )
+    c_b = (precomputed_2d or {}).get(smi_b)
+    if c_b is None:
+        c_b = synthesize_2d_from_predicted_1d(
+            str(top_b.get("input_structure") or smi_b),
+            predicted_1h=top_b.get("predicted_1h") or [],
+            predicted_13c=top_b.get("predicted_13c") or [],
+            solvent=solvent,
+            engine=engine,
+            input_format=str(top_b.get("_input_format") or "auto"),
+            n_conformers=top_b.get("n_conformers"),
+        )
 
     specs = (
         ("hmbc", "HMBC", "f2_1h_ppm", "f1_13c_ppm", tol_1h_ppm, tol_13c_ppm, False),

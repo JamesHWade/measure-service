@@ -807,6 +807,7 @@ def verify_multimodal_candidate_pool(
 
     dedup_by_key: dict[str, dict[str, Any]] = {}
     evaluated: list[dict[str, Any]] = []
+    precomputed_2d: dict[str, dict[str, list[dict[str, Any]]]] = {}
     neural_provenance: dict[str, Any] | None = None
 
     for idx, item in enumerate(candidates):
@@ -1031,6 +1032,8 @@ def verify_multimodal_candidate_pool(
             "evidence_ms": res_ms,
             "evidence_ir": res_ir,
         }
+        if sim is not None and sim.get("correlations_2d") and std.get("level2_smiles"):
+            precomputed_2d[str(std["level2_smiles"])] = sim["correlations_2d"]
         dedup_by_key[dedup_key] = row
         evaluated.append(row)
 
@@ -1162,6 +1165,7 @@ def verify_multimodal_candidate_pool(
             solvent_name=solvent_name,
             engine=engine,
             exclude_experiments=acquired_2d_exps,
+            precomputed_2d=precomputed_2d,
         )
         if (
             include_2d_followup

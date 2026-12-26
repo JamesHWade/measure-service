@@ -526,8 +526,30 @@ def test_conformer_smiles_order_enantiomer_parity_and_prochiral_alignment():
         predicted_13c=sim_b["predicted_13c"],
         solvent=cdcl3,
     )
-    assert len(reused_2d["hsqc"]) == len(sim_b["correlations_2d"]["hsqc"])
-    assert len(reused_2d["hmbc"]) == len(sim_b["correlations_2d"]["hmbc"])
+    assert reused_2d == sim_b["correlations_2d"]
+
+    # Flexible (>8 rotatable bonds) sota_5fold 2D synthesis preserves the 5-conformer ensemble
+    from measure_methods.nmr.forward import _resolve_n_conformers
+
+    flex_smi = "CCCCCCCCCC(=O)OCC"
+    flex_mol = parse_structure_input(flex_smi)
+    assert _resolve_n_conformers(flex_mol, engine="sota_5fold") == 5
+    assert _resolve_n_conformers(flex_mol, engine="physics_fallback") == 3
+    flex_sim5 = simulate_nmr_1d_2d(
+        flex_smi,
+        solvent=cdcl3,
+        engine="physics_fallback",
+        n_conformers=5,
+        include_2d=True,
+    )
+    flex_reused = synthesize_2d_from_predicted_1d(
+        flex_smi,
+        predicted_1h=flex_sim5["predicted_1h"],
+        predicted_13c=flex_sim5["predicted_13c"],
+        solvent=cdcl3,
+        engine="sota_5fold",
+    )
+    assert flex_reused == flex_sim5["correlations_2d"]
 
 
 def test_prospective_2d_followup_and_diagnose_ood_diagnostics():

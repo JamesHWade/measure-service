@@ -1172,6 +1172,22 @@ def _check_sota_5fold_available() -> tuple[bool, str]:
     return status.available, status.reason
 
 
+def _resolve_n_conformers(
+    mol_no_h: Any,
+    *,
+    engine: str = "physics_fallback",
+    n_conformers: int | None = None,
+) -> int:
+    """Resolve effective Boltzmann conformer count consistently across 1D and 2D synthesis."""
+    if n_conformers is not None:
+        return max(1, int(n_conformers))
+    if engine == "sota_5fold":
+        _, _, (_, rdMolDescriptors, _) = _require_rdkit()
+        n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
+        return 3 if n_rot <= 8 else 5
+    return 3
+
+
 def simulate_nmr_1d_2d(
     structure: str,
     *,
@@ -1197,17 +1213,10 @@ def simulate_nmr_1d_2d(
                 "refusing silent fallback to physics_fallback"
             )
 
-    Chem, AllChem, (_, rdMolDescriptors, _) = _require_rdkit()
+    Chem, AllChem, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
     mol_no_h = Chem.RemoveHs(mol)
-    if n_conformers is None:
-        if engine == "sota_5fold":
-            n_rot = int(rdMolDescriptors.CalcNumRotatableBonds(mol_no_h))
-            eff_n_conf = 3 if n_rot <= 8 else 5
-        else:
-            eff_n_conf = 3
-    else:
-        eff_n_conf = max(1, int(n_conformers))
+    eff_n_conf = _resolve_n_conformers(mol_no_h, engine=engine, n_conformers=n_conformers)
     mol_h, weighted_confs, embed_path = generate_boltzmann_conformers(
         mol_no_h, n_conformers=eff_n_conf, seed=seed
     )
@@ -1389,15 +1398,22 @@ def synthesize_2d_from_predicted_1d(
     predicted_1h: list[dict[str, Any]],
     predicted_13c: list[dict[str, Any]],
     solvent: SolventSpec | None,
+    engine: str = "physics_fallback",
     input_format: str = "auto",
-    n_conformers: int = 3,
+    n_conformers: int | None = None,
+    seed: int = 42,
     include_4j_w: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Synthesize coordinate-locked 2D correlations from already-predicted 1D shifts (zero neural rerun)."""
+    Chem, _, _ = _require_rdkit()
     mol = parse_structure_input(structure, input_format=input_format)
-    mol_h, weighted_confs, _ = generate_boltzmann_conformers(mol, n_conformers=n_conformers)
+    mol_no_h = Chem.RemoveHs(mol)
+    eff_n_conf = _resolve_n_conformers(mol_no_h, engine=engine, n_conformers=n_conformers)
+    mol_h, weighted_confs, _ = generate_boltzmann_conformers(
+        mol_no_h, n_conformers=eff_n_conf, seed=seed
+    )
     topicity = perceive_topicity(
-        mol,
+        mol_no_h,
         solvent=solvent,
         mol_h_3d=mol_h,
         conf_id=weighted_confs[0][0],
