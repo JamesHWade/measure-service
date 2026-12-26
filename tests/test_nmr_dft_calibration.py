@@ -73,6 +73,17 @@ def test_boltzmann_average_dft_conformers_and_log_parsers():
     # Lower-energy conformer dominates (~73% vs ~27% at ΔE = RT)
     assert w_k[0] > 0.70 and w_k[1] < 0.30
 
+    # Partial or empty conformer shielding maps fail closed instead of silently renormalizing
+    with pytest.raises(ValueError, match="Inconsistent DFT atom coverage"):
+        boltzmann_average_dft_conformers(
+            [
+                {"energy": 0.0, "shieldings": {0: 120.0, 1: 165.0}},
+                {"energy": 0.5, "shieldings": {0: 130.0}},
+            ]
+        )
+    with pytest.raises(ValueError, match="empty shielding map"):
+        boltzmann_average_dft_conformers([{"energy": 0.0, "shieldings": {}}])
+
     gaussian_log = """
  SCF GIAO Magnetic shielding tensor (ppm):
      1  C    Isotropic =   125.4321   Anisotropy =    42.1000
@@ -193,3 +204,19 @@ def test_export_dft_giao_inputs_and_targeted_ood_recalibration():
     )
     new_4j_hmbc = [pk for pk in recal_4j["correlations_2d"]["hmbc"] if pk.get("n_bonds") == 4]
     assert len(new_4j_hmbc) == len(orig_4j_hmbc)
+
+    # 4. Per-nucleus provenance records mixed preset + custom/TMS calibration accurately
+    recal_mixed = recalibrate_simulation_with_dft_shieldings(
+        "CCO",
+        base_sim,
+        [{"energy": 0.0, "shieldings": {0: 167.14, 1: 125.12, 3: 30.6, 4: 30.6, 5: 30.6}}],
+        solvent_name="CDCl3",
+        mode="full",
+        tms_shielding_1h_ppm=31.9,
+    )
+    m_prov = recal_mixed["dft_calibration_provenance"]
+    assert m_prov["preset"] is None
+    assert m_prov["calibration"]["13c"]["method"] == "cheshire_preset"
+    assert m_prov["calibration"]["13c"]["preset"] == "mpw1pw91_6311gdp_smd_cdcl3"
+    assert m_prov["calibration"]["1h"]["method"] == "tms_reference"
+    assert m_prov["calibration"]["1h"]["tms_shielding_ppm"] == pytest.approx(31.9)

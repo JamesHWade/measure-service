@@ -157,10 +157,14 @@ def boltzmann_average_dft_conformers(
     w_sum = sum(raw_w) or 1.0
     weights = [w / w_sum for w in raw_w]
 
-    all_atoms: set[int] = set()
     parsed_maps: list[dict[int, float]] = []
-    for item in conformer_shieldings:
+    for c_idx, item in enumerate(conformer_shieldings):
         raw_map = item.get("shieldings") or {}
+        if not raw_map:
+            raise ValueError(
+                f"Conformer {c_idx} has an empty shielding map; all conformers must provide "
+                "complete atom coverage for Boltzmann averaging"
+            )
         cur: dict[int, float] = {}
         for k, v in raw_map.items():
             idx = int(k)
@@ -168,19 +172,23 @@ def boltzmann_average_dft_conformers(
             if not math.isfinite(val):
                 raise ValueError(f"Non-finite DFT shielding for atom {idx}: {v!r}")
             cur[idx] = val
-            all_atoms.add(idx)
         parsed_maps.append(cur)
 
-    avg_shieldings: dict[int, float] = {}
-    for idx in sorted(all_atoms):
-        num = 0.0
-        den = 0.0
-        for w, cur in zip(weights, parsed_maps):
-            if idx in cur:
-                num += w * cur[idx]
-                den += w
-        if den > 0.0:
-            avg_shieldings[idx] = float(num / den)
+    ref_atoms = set(parsed_maps[0])
+    for c_idx, cur in enumerate(parsed_maps[1:], start=1):
+        cur_atoms = set(cur)
+        if cur_atoms != ref_atoms:
+            missing = sorted(ref_atoms - cur_atoms)
+            extra = sorted(cur_atoms - ref_atoms)
+            raise ValueError(
+                f"Inconsistent DFT atom coverage in conformer {c_idx} relative to conformer 0 "
+                f"(missing={missing}, extra={extra}); all conformers must report the same atoms"
+            )
+
+    avg_shieldings: dict[int, float] = {
+        idx: float(sum(w * cur[idx] for w, cur in zip(weights, parsed_maps)))
+        for idx in sorted(ref_atoms)
+    }
 
     return avg_shieldings, weights
 
@@ -403,17 +411,64 @@ def recalibrate_simulation_with_dft_shieldings(
     if eff_mode not in {"ood_only", "full"}:
         raise ValueError(f"Unsupported recalibration mode {mode!r}; choose 'ood_only' or 'full'")
 
+    def _resolve_nuc_calibration(
+        nuc: str,
+        slope_val: float | None,
+        intercept_val: float | None,
+        tms_val: float | None,
+    ) -> dict[str, Any]:
+        if tms_val is not None:
+            return {
+                "method": "tms_reference",
+                "preset": None,
+                "slope": None,
+                "intercept": None,
+                "tms_shielding_ppm": float(tms_val),
+            }
+        if slope_val is not None or intercept_val is not None:
+            if slope_val is None or intercept_val is None:
+                raise ValueError(
+                    f"Custom linear scaling for {nuc} requires both 'slope' and 'intercept'"
+                )
+            return {
+                "method": "custom_linear",
+                "preset": None,
+                "slope": float(slope_val),
+                "intercept": float(intercept_val),
+                "tms_shielding_ppm": None,
+            }
+        if preset in CHESHIRE_SCALING_PRESETS:
+            p = CHESHIRE_SCALING_PRESETS[preset]
+            is_c = nuc == "13C"
+            return {
+                "method": "cheshire_preset",
+                "preset": preset,
+                "slope": float(p["slope_13c"] if is_c else p["slope_1h"]),
+                "intercept": float(p["intercept_13c"] if is_c else p["intercept_1h"]),
+                "tms_shielding_ppm": None,
+            }
+        return {
+            "method": "unconfigured",
+            "preset": preset,
+            "slope": None,
+            "intercept": None,
+            "tms_shielding_ppm": None,
+        }
+
+    cal_13c = _resolve_nuc_calibration("13C", slope_13c, intercept_13c, tms_shielding_13c_ppm)
+    cal_1h = _resolve_nuc_calibration("1H", slope_1h, intercept_1h, tms_shielding_1h_ppm)
+
     Chem, _, _ = _require_rdkit()
     solv_raw = solvent_name or str(base_simulation.get("solvent") or "CDCl3")
     solvent, solvent_warnings = resolve_solvent(solv_raw)
     warnings_out = list(solvent_warnings)
+    uses_preset = cal_13c["method"] == "cheshire_preset" or cal_1h["method"] == "cheshire_preset"
     if (
-        preset is not None
+        uses_preset
+        and preset is not None
         and preset in CHESHIRE_SCALING_PRESETS
         and solvent is not None
         and solvent.canonical_name != CHESHIRE_SCALING_PRESETS[preset]["solvent"]
-        and slope_13c is None
-        and tms_shielding_13c_ppm is None
     ):
         warnings_out.append(
             f"CHESHIRE preset {preset!r} was parameterized for "
@@ -506,10 +561,19 @@ def recalibrate_simulation_with_dft_shieldings(
             predicted_1h=new_1h,
             predicted_13c=new_13c,
         )
+    shared_preset = (
+        cal_13c["preset"]
+        if (cal_13c["method"] == "cheshire_preset" and cal_1h["method"] == "cheshire_preset")
+        else None
+    )
     out["dft_calibration_provenance"] = {
         "observed_measurement": False,
         "mode": eff_mode,
-        "preset": preset if (slope_13c is None and tms_shielding_13c_ppm is None) else None,
+        "preset": shared_preset,
+        "calibration": {
+            "13c": cal_13c,
+            "1h": cal_1h,
+        },
         "energy_unit": energy_unit,
         "temperature_k": float(temperature_k),
         "n_dft_conformers": len(conformer_shieldings),
