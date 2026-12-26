@@ -14,6 +14,9 @@ over stdio MCP without R:
 python examples/observations.py
 ```
 
+For a three-analyte case, [replay the original decision after a correction](measurement-replay.md)
+and inspect the two immutable snapshots of one simulated attempt.
+
 ## Declare the cohort and rules before attempting a method
 
 `measurement_register_observation_contract` accepts a title, specification and

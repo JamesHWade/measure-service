@@ -1,0 +1,77 @@
+{
+  "decision": {
+    "version": "measurement-decision/1",
+    "scope": {
+      "planner": "fixture",
+      "campaign_id": "resolution-review",
+      "campaign_revision": 3,
+      "intent_revision": 1,
+      "action_id": "scout-1",
+      "decision_id": "review-1"
+    },
+    "policy": "require-all-analytes/1",
+    "origin": "simulator_latent",
+    "evidence": {
+      "snapshot_id": "6dd4d164-774c-4961-83b1-581172fda455",
+      "snapshot_sha256": "5d8dafdf28f998347ae699c662bf0cb432b0b5ed710efb9bc117159bc8e76fe9",
+      "contract_id": "b763ed93-3639-4726-93f1-a9124d0d8075",
+      "members": [
+        {
+          "observation_id": "d832d7ad-ec47-4e4e-948f-7410f9e34a04",
+          "attempt_id": "c60d5d07-91ea-4273-a1a9-73bfe66beb97",
+          "attempt_revision": 1,
+          "input_sha256": "88997fea3951e4667f6d4e1934b95e924e1c6290d7af9ae9c53b69c67390b2c4",
+          "evidence_sha256": "b0987d6719b1808219e2c0ffc0fc0738b1936141c2c51ae5993c1d75d458f734",
+          "assessment_sha256": "85e09351d43105a062abad62150bccc7dd2d7e8758d9e3c9392489c5801c62fb"
+        }
+      ]
+    },
+    "alternatives": [
+      "accept_method",
+      "review_evidence",
+      "revise_method"
+    ],
+    "choice": "review_evidence",
+    "reason": "C has no assignment. Analytical acceptance is unknown.",
+    "remaining_min": 12
+  },
+  "contract_id": "b763ed93-3639-4726-93f1-a9124d0d8075",
+  "experiment_id": "ed8ffd3b-6d4f-4e21-a3b0-7c6ac663b165",
+  "attempt_id": "c60d5d07-91ea-4273-a1a9-73bfe66beb97",
+  "attempt_revision": 1,
+  "origin": "simulator_latent",
+  "original": {
+    "snapshot_id": "6dd4d164-774c-4961-83b1-581172fda455",
+    "snapshot_sha256": "5d8dafdf28f998347ae699c662bf0cb432b0b5ed710efb9bc117159bc8e76fe9",
+    "observation_id": "d832d7ad-ec47-4e4e-948f-7410f9e34a04",
+    "evidence_sha256": "b0987d6719b1808219e2c0ffc0fc0738b1936141c2c51ae5993c1d75d458f734",
+    "assessment_sha256": "85e09351d43105a062abad62150bccc7dd2d7e8758d9e3c9392489c5801c62fb",
+    "result_id": "d717f578-521a-457d-ac14-601eed7656c6",
+    "supersedes_result_id": null,
+    "resolution_b": 1.6,
+    "missing_analytes": [
+      "C"
+    ],
+    "analytical_acceptance": "unknown",
+    "feasible": true,
+    "runtime_preference_satisfied": false
+  },
+  "corrected": {
+    "snapshot_id": "652c9bd4-28ad-4786-ab3e-788e19c404fa",
+    "snapshot_sha256": "087d9cc3a8435e21a2f4e7e57d820f345cb750e7229b9882f2ca17e0adee130d",
+    "observation_id": "3446f146-4a81-4824-8ded-29e51877d95c",
+    "evidence_sha256": "35545c2284e090162b5195c9bad70c574f4aed2e34605089aa240e35d8835c59",
+    "assessment_sha256": "7fe7fb109fe06a8008381cad29f6cf17f1f530708cdd8b2328a7f959578967f5",
+    "result_id": "a3b952a7-f5d2-48e4-b2b1-cdf04cc8a5dc",
+    "supersedes_result_id": "d717f578-521a-457d-ac14-601eed7656c6",
+    "resolution_b": 0.0,
+    "missing_analytes": [
+      "C"
+    ],
+    "analytical_acceptance": "not_accepted",
+    "feasible": true,
+    "runtime_preference_satisfied": false
+  },
+  "intended_min": 8,
+  "actual_min": 9
+}
