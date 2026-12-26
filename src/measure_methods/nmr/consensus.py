@@ -17,7 +17,7 @@ from .gates import (
     has_rotamer_prone_motif,
     parse_structure_input,
 )
-from .multimodal import verify_multimodal_candidate_pool
+from .multimodal import _extract_acquired_2d_experiments, verify_multimodal_candidate_pool
 from .scoring import summarize_2d_followup_discriminators, verify_candidate_pool
 from .spectra_1d import filter_1h_peaks_by_exclusions, filter_13c_peaks_by_exclusions
 
@@ -724,11 +724,7 @@ def rank_consensus_elucidation_pool(
         leaderboard=enriched,
         confidence_tier=str(base_verdict.get("confidence_tier", "underdetermined")),
     )
-    acquired_2d_exps = {
-        str(pl.get("experiment", "")).strip().lower()
-        for pl in (measured_2d_planes or [])
-        if str(pl.get("status", "acquired")).strip().lower() == "acquired" and pl.get("cross_peaks")
-    }
+    acquired_2d_exps = _extract_acquired_2d_experiments(measured_2d_planes)
     prospective_2d_followup = (
         summarize_2d_followup_discriminators(
             enriched,

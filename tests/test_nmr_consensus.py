@@ -626,6 +626,35 @@ def test_prospective_2d_followup_and_diagnose_ood_diagnostics():
     assert "HSQC" in fup_mm["excluded_already_acquired"]
     assert all(r["experiment"] != "HSQC" for r in fup_mm["recommended_experiments"])
 
+    # 2b. Omitting "experiment" on an acquired plane still defaults to HSQC exclusion,
+    # while a t1-noise-only plane is not treated as an acquired experiment.
+    mm_default_exp = verify_multimodal_candidate_pool(
+        solvent_name="CDCl3",
+        formula="C10H20O",
+        experimental_1h_peaks=menthol_1h,
+        experimental_13c_peaks=[71.5, 50.1, 45.1, 34.6, 31.6, 25.8, 23.2, 22.2, 21.0, 16.1],
+        measured_2d_planes=[
+            {
+                "plane_id": "hsqc-default",
+                "sign_convention": "edited_ch_pos_ch2_neg",
+                "cross_peaks": [{"f2_ppm": 3.41, "f1_ppm": 71.5, "sign": 1}],
+            },
+            {
+                "plane_id": "noesy-noise-only",
+                "experiment": "NOESY",
+                "cross_peaks": [{"f2_ppm": 3.41, "f1_ppm": 1.42, "flag_t1_noise": True}],
+            },
+        ],
+        candidates=[
+            {"label": "menthol_L", "structure": "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O"},
+            {"label": "neomenthol", "structure": "CC(C)[C@@H]1CC[C@@H](C)C[C@@H]1O"},
+        ],
+        engine="physics_fallback",
+    )
+    fup_def = mm_default_exp["prospective_2d_followup"]
+    assert fup_def is not None
+    assert fup_def["excluded_already_acquired"] == ["HSQC"]
+
     # 3. Pure enantiomeric pair explicitly discloses achiral 2D cannot distinguish them
     en_ver = verify_candidate_pool(
         formula="C10H20O",

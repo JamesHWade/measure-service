@@ -449,6 +449,22 @@ def _normalize_edited_hsqc_sign(raw_sign: int | None, sign_convention: str) -> i
     return None
 
 
+def _extract_acquired_2d_experiments(
+    measured_2d_planes: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+) -> set[str]:
+    """Return lowercase experiment names for usable acquired 2D planes, matching score_measured_2d_planes()."""
+    exps: set[str] = set()
+    for pl in measured_2d_planes or ():
+        if str(pl.get("status", "acquired")).strip().lower() != "acquired":
+            continue
+        if not any(not pk.get("flag_t1_noise", False) for pk in pl.get("cross_peaks") or ()):
+            continue
+        exp = str(pl.get("experiment") or "HSQC").strip().lower()
+        if exp:
+            exps.add(exp)
+    return exps
+
+
 def score_measured_2d_planes(
     predicted_2d: dict[str, list[dict[str, Any]]],
     measured_planes: list[dict[str, Any]],
@@ -1154,11 +1170,7 @@ def verify_multimodal_candidate_pool(
             "Linked MS spectrum contains significant co-eluting impurity ion(s) >= 15% base peak"
         )
 
-    acquired_2d_exps = {
-        str(pl.get("experiment", "")).strip().lower()
-        for pl in (measured_2d_planes or [])
-        if str(pl.get("status", "acquired")).strip().lower() == "acquired" and pl.get("cross_peaks")
-    }
+    acquired_2d_exps = _extract_acquired_2d_experiments(measured_2d_planes)
     prospective_2d_followup = (
         summarize_2d_followup_discriminators(
             evaluated,
