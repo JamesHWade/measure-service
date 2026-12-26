@@ -27,8 +27,9 @@ own measurements. The generated fragments do not register a marketplace plugin.
 See the official [Claude Code](https://code.claude.com/docs/en/mcp) and
 [Codex](https://developers.openai.com/codex/mcp/) configuration guides.
 
-The default catalog selects `discovery`, `traces` and `evidence`. Add
-`--include-sec` to include the relative SEC tools. The default schema profile
+The configuration selects the `core` tool set: `discovery`, `traces`, `sec` and
+`evidence`. Edit `MEASURE_MCP_TOOL_GROUPS` for
+[other groups](tool-catalog.md#tool-groups). The default schema profile
 is the bounded `function-host/1` projection; pass
 `--schema-profile canonical` to retain the canonical schemas. The Codex
 fragment sets `tool_timeout_sec = 120`; the R worker has its own 90-second
@@ -62,14 +63,13 @@ private directory and file permissions and is removed when the command exits.
 The JSON report contains check outcomes and selected groups, not temporary
 paths, record identifiers or retained source text.
 
-Add `--include-sec --numerical` to run the installed synthetic numerical
+Add `--numerical` to run the installed synthetic numerical
 qualification. It reuses `pilot_numerics.qualify_numerics` and therefore
 requires the corrected `measure` and `measure.sec` R backends. Numerical
 checks require matching absolute `--r` and `--r-library` paths:
 
 ```sh
 measure-service-client check \
-  --include-sec \
   --numerical \
   --r /absolute/path/to/R \
   --r-library /absolute/path/to/R/library

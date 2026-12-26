@@ -236,3 +236,21 @@ def test_json_catalog_export_uses_wire_metadata_alias_and_selection(tmp_path):
     assert len(tools) == 11
     assert all(tool["_meta"][tool_catalog.TOOL_GROUP_META_KEY] == "traces" for tool in tools)
     assert all("meta" not in tool for tool in tools)
+
+
+def test_server_without_a_setting_offers_the_core_tools(tmp_path):
+    environment = dict(os.environ, MEASURE_MCP_DATA_DIR=str(tmp_path / "store"))
+    environment.pop("MEASURE_MCP_TOOL_GROUPS")
+    code = (
+        "import asyncio, json; from measure_service.server import mcp;"
+        "tools = [t.name for t in asyncio.run(mcp.list_tools())];"
+        "print(json.dumps({'tools': tools, 'off': mcp.catalog_configuration()['disabled_groups']}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=environment, capture_output=True, text=True, check=True
+    )
+    offered = json.loads(result.stdout)
+    assert len(offered["tools"]) == 26
+    assert "measurement_analyze_sec" in offered["tools"]
+    assert "measurement_create_experiment" not in offered["tools"]
+    assert "experiments" in offered["off"]

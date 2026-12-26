@@ -154,6 +154,7 @@ async def _server_session(data_dir: Path) -> AsyncIterator[ClientSession]:
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
     environment.update(
+        MEASURE_MCP_TOOL_GROUPS="all",
         MEASURE_MCP_DATA_DIR=str(data_dir),
         MEASURE_MCP_IDENTITY="local",
         MEASURE_MCP_R="/not-used-by-design-lineage-example/R",

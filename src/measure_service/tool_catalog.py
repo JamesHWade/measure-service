@@ -794,11 +794,11 @@ def validate_tool_registry(tool_names: Iterable[str]) -> None:
 def parse_selection(raw: str | None) -> frozenset[str]:
     """Parse ``MEASURE_MCP_TOOL_GROUPS`` as a set name or an array of group names.
 
-    Unset means all currently registered groups. An explicit empty array means
-    no groups. Error messages never echo configuration values.
+    Unset means ``core``. An explicit empty array means no groups. Error
+    messages never echo configuration values.
     """
     if raw is None:
-        return frozenset(TOOL_GROUPS)
+        return frozenset(TOOL_SETS["core"])
     if not isinstance(raw, str):
         raise ValueError(
             "MEASURE_MCP_TOOL_GROUPS must be core, all or a bounded JSON array of known group names"

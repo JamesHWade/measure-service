@@ -11,6 +11,7 @@ verified by this repository's tests.
 | `MEASURE_MCP_DATA_DIR` | `~/.local/share/measure-mcp` | Directory containing `measure.sqlite3` |
 | `MEASURE_MCP_R` | `R` | R executable for numerical calls; not `Rscript` |
 | `MEASURE_MCP_IDENTITY` | `local` | `local` for stdio or `connect` for the proxy header adapter |
+| `MEASURE_MCP_TOOL_GROUPS` | `core` | `core`, `all` or a JSON array of [tool groups](tool-catalog.md#tool-groups) |
 | `MEASURE_MCP_TRUST_CONNECT_HEADERS` | unset | Must be `1` to enable the Connect header adapter |
 | `MEASURE_MCP_HTTP_ALLOWED_HOSTS` | unset | JSON array of explicit public authorities preserved by the trusted proxy |
 | `MEASURE_MCP_HTTP_ALLOWED_ORIGINS` | unset | JSON array of explicit HTTPS origins sent by approved clients |

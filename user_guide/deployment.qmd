@@ -12,7 +12,7 @@ Local **stdio** is the primary development path. For shared deployments, `measur
 | --- | --- | --- |
 | `MEASURE_MCP_DATA_DIR` | `~/.local/share/measure-mcp` | Private directory containing `measure.sqlite3`. |
 | `MEASURE_MCP_R` | `R` | Path to the `R` executable (not `Rscript`). |
-| `MEASURE_MCP_TOOL_GROUPS` | `all` | `core`, `all`, or a JSON array of tool groups (e.g., `["discovery","traces","evidence"]`). |
+| `MEASURE_MCP_TOOL_GROUPS` | `core` | `core`, `all`, or a JSON array of tool groups (e.g., `["discovery","traces","evidence"]`). |
 | `MEASURE_MCP_IDENTITY` | `local` | `local` for stdio, or `connect` for trusted proxy identity mode. |
 | `MEASURE_MCP_TRUST_CONNECT_HEADERS` | unset | Must be `1` to accept Connect proxy identity headers. |
 | `MEASURE_MCP_MEASURE_REVISION` / `MEASURE_MCP_SEC_REVISION` | unset | Optional operator-declared source revisions recorded in analysis provenance. |

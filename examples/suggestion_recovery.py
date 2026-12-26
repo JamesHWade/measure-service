@@ -56,6 +56,7 @@ async def _mcp_client_without_bo(data_dir: str) -> AsyncIterator[ClientSession]:
     environment = dict(os.environ)
     environment.pop("MEASURE_BO_PYTHON", None)
     environment.update(
+        MEASURE_MCP_TOOL_GROUPS="all",
         MEASURE_MCP_DATA_DIR=data_dir,
         MEASURE_MCP_IDENTITY="local",
         MEASURE_MCP_R="/not-required/R",

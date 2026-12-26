@@ -93,6 +93,7 @@ async def _server_session(data_dir: str, *, r_command: str) -> AsyncIterator[Cli
     environment.update(
         {
             "MEASURE_MCP_DATA_DIR": data_dir,
+            "MEASURE_MCP_TOOL_GROUPS": "all",
             "MEASURE_MCP_IDENTITY": "local",
             # The setting is scoped to this child process.  In particular,
             # the deliberate failure below never mutates the caller's R env.

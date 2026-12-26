@@ -47,6 +47,7 @@ def test_claude_config_uses_absolute_symlinked_interpreter_and_writes_nothing(tm
     assert json.loads(server["env"]["MEASURE_MCP_TOOL_GROUPS"]) == [
         "discovery",
         "traces",
+        "sec",
         "evidence",
     ]
     assert server["env"]["MEASURE_MCP_TOOL_SCHEMA_PROFILE"] == "function-host/1"
@@ -127,7 +128,7 @@ def test_installed_stdio_check_reports_catalog_error_and_exact_restart_continuit
     assert report["status"] == "passed"
     assert report["scope"] == "local_sdk_stdio"
     assert report["sdk_stdio_tested"] is True
-    assert report["selected_groups"] == ["discovery", "traces", "evidence"]
+    assert report["selected_groups"] == ["discovery", "traces", "sec", "evidence"]
     assert report["schema_profile"] == "function-host/1"
     assert report["checks"] == {
         "initialize": "passed",
@@ -146,12 +147,9 @@ def test_installed_stdio_check_reports_catalog_error_and_exact_restart_continuit
     assert not list(tmp_path.iterdir())
 
 
-def test_numerical_check_requires_sec_and_absolute_r_pair(tmp_path):
-    no_sec = _run_cli(tmp_path, "check", "--numerical")
-    no_r = _run_cli(tmp_path, "check", "--numerical", "--include-sec")
+def test_numerical_check_requires_absolute_r_pair(tmp_path):
+    no_r = _run_cli(tmp_path, "check", "--numerical")
 
-    assert no_sec.returncode == 2
-    assert "--numerical requires --include-sec" in no_sec.stderr
     assert no_r.returncode == 2
     assert "--numerical requires both --r and --r-library" in no_r.stderr
     assert not list(tmp_path.iterdir())
