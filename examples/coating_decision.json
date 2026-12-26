@@ -1,0 +1,46 @@
+{
+  "version": "coating-decision/v1",
+  "origin": "Synthetic Suppose regression example, seed 1, retained temperature and duration model",
+  "reference": "https://github.com/JamesHWade/measure-service/issues/8",
+  "outcome_unit": "MPa",
+  "question": "Compare 160 °C with 140 °C at 60 minutes. The penalty applies to choosing 160 °C.",
+  "posterior": {
+    "model": "variance ~ inverse-gamma(shape, rate), coefficients | variance ~ normal(mean, variance * V)",
+    "columns": ["intercept", "(temperature_C - 150)/10", "(duration_min - 60)/10"],
+    "mean": [54, 3.99550505681109, 17.9873526426731],
+    "V": [[0.0249438762783737, 0, 0], [0, 0.0499438132101386, 0], [0, 0, 0.0312280427824186]],
+    "shape": 23,
+    "rate": 61.8222366376978,
+    "contrast": [0, 2, 0]
+  },
+  "preparations_available": 6,
+  "cost_basis": "Total for one alternative in the same units as gross benefit. Tied alternatives are mutually exclusive.",
+  "options": {
+    "low-1":  {"temperature_C": 140, "duration_min": 60, "repeats": 1},
+    "high-1": {"temperature_C": 160, "duration_min": 60, "repeats": 1},
+    "low-6":  {"temperature_C": 140, "duration_min": 60, "repeats": 6},
+    "high-6": {"temperature_C": 160, "duration_min": 60, "repeats": 6}
+  },
+  "cases": [
+    {
+      "id": "estimate-free", "purpose": "estimate", "unit": "MPa^2", "total_cost": 0,
+      "gross": {"low-1": 0.02608448880422, "high-1": 0.02608448880422, "low-6": 0.116072822484083, "high-6": 0.116072822484083},
+      "recommended": ["low-6", "high-6"]
+    },
+    {
+      "id": "estimate-costly", "purpose": "estimate", "unit": "MPa^2", "total_cost": 0.12,
+      "gross": {"low-1": 0.02608448880422, "high-1": 0.02608448880422, "low-6": 0.116072822484083, "high-6": 0.116072822484083},
+      "recommended": []
+    },
+    {
+      "id": "decide-7", "purpose": "decide", "penalty_MPa": 7, "unit": "MPa equivalent", "total_cost": 0.01,
+      "gross": {"low-1": 2.56542270028487e-9, "high-1": 2.56542270028487e-9, "low-6": 0.000270967916080677, "high-6": 0.000270967916080677},
+      "recommended": []
+    },
+    {
+      "id": "decide-8", "purpose": "decide", "penalty_MPa": 8, "unit": "MPa equivalent", "total_cost": 0.01,
+      "gross": {"low-1": 0.0596734565740849, "high-1": 0.0596734565740849, "low-6": 0.130700657784549, "high-6": 0.130700657784549},
+      "recommended": ["low-6", "high-6"]
+    }
+  ]
+}

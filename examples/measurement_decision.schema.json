@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simulated chromatography review, read-only example",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "scope", "policy", "origin", "evidence", "alternatives", "choice", "reason", "remaining_min"],
+  "properties": {
+    "version": {"const": "measurement-decision/1"},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["planner", "campaign_id", "campaign_revision", "intent_revision", "action_id", "decision_id"],
+      "properties": {
+        "planner": {"$ref": "#/$defs/id"},
+        "campaign_id": {"$ref": "#/$defs/id"},
+        "campaign_revision": {"$ref": "#/$defs/revision"},
+        "intent_revision": {"$ref": "#/$defs/revision"},
+        "action_id": {"$ref": "#/$defs/id"},
+        "decision_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "policy": {"const": "require-all-analytes/1"},
+    "origin": {"const": "simulator_latent"},
+    "alternatives": {"const": ["accept_method", "review_evidence", "revise_method"]},
+    "choice": {"const": "review_evidence"},
+    "reason": {"type": "string", "minLength": 1},
+    "remaining_min": {"type": "number", "minimum": 0},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot_id", "snapshot_sha256", "contract_id", "members"],
+      "properties": {
+        "snapshot_id": {"$ref": "#/$defs/id"},
+        "snapshot_sha256": {"$ref": "#/$defs/digest"},
+        "contract_id": {"$ref": "#/$defs/id"},
+        "members": {
+          "type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["observation_id", "attempt_id", "attempt_revision", "input_sha256", "evidence_sha256", "assessment_sha256"],
+            "properties": {
+              "observation_id": {"$ref": "#/$defs/id"},
+              "attempt_id": {"$ref": "#/$defs/id"},
+              "attempt_revision": {"$ref": "#/$defs/revision"},
+              "input_sha256": {"$ref": "#/$defs/digest"},
+              "evidence_sha256": {"$ref": "#/$defs/digest"},
+              "assessment_sha256": {"$ref": "#/$defs/digest"}
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "revision": {"type": "integer", "minimum": 1},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}
