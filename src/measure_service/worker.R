@@ -791,7 +791,28 @@ project_peak_rows <- function(value) {
     "right_base",
     "area"
   )
-  optional <- c("area_basis", "prominence")
+  optional <- c(
+    "area_basis",
+    "prominence",
+    "fwhm",
+    "width_05",
+    "width_10",
+    "width_base",
+    "tailing_factor",
+    "asymmetry",
+    "plates",
+    "plates_tangent",
+    "plates_foley_dorsey",
+    "resolution",
+    "peak_valley_ratio",
+    "retention_factor",
+    "selectivity",
+    "snr",
+    "snr_mad",
+    "saturated",
+    "cluster_id",
+    "fit_model_name"
+  )
   peaks <- as.data.frame(value)
   if (nrow(peaks) == 0L) {
     return(list())
@@ -852,6 +873,24 @@ batch_quantitation <- function(input) {
       })
     )
   )
+  istd_window <- if (is.null(method$internal_standard_window)) {
+    NULL
+  } else {
+    as_num(method$internal_standard_window)
+  }
+  istd_conc <- if (is.null(method$internal_standard_conc)) {
+    NULL
+  } else {
+    as.numeric(method$internal_standard_conc)
+  }
+  istd_name <- if (is.null(istd_window)) {
+    NULL
+  } else if (is.null(method$internal_standard_name)) {
+    "ISTD"
+  } else {
+    method$internal_standard_name
+  }
+
   batch <- measure::measure_quantify_batch(
     record,
     manifest = tibble::tibble(
@@ -883,7 +922,10 @@ batch_quantitation <- function(input) {
     lloq = method$lower_limit,
     uloq = method$upper_limit,
     qc_acceptance_pct = method$acceptance_percent,
-    blank_max_pct_lloq = method$blank_percent_of_lower_limit
+    blank_max_pct_lloq = method$blank_percent_of_lower_limit,
+    istd_window = istd_window,
+    istd_name = istd_name,
+    istd_conc = istd_conc
   )
 
   fit <- batch$calibration$model
@@ -899,16 +941,99 @@ batch_quantitation <- function(input) {
   }
   rows <- batch$results
   fitted <- stats::model.frame(fit)$nominal_conc
+
+  # Optional flat-top saturation check per injection when measure_peak_sst exists
+  has_sst <- "measure_peak_sst" %in% getNamespaceExports("measure")
+  saturated_flags <- rep(NA, nrow(rows))
+  if (has_sst) {
+    for (idx in seq_len(nrow(rows))) {
+      if (is.finite(rows$left_base[idx]) && is.finite(rows$right_base[idx])) {
+        tr <- input$traces[[idx]]
+        pk_one <- data.frame(
+          location = rows$peak_location[idx],
+          left_base = rows$left_base[idx],
+          right_base = rows$right_base[idx]
+        )
+        saturated_flags[idx] <- measure::measure_peak_sst(
+          as_num(tr$axis),
+          as_num(tr$signal),
+          pk_one,
+          properties = "saturated"
+        )$saturated[[1L]]
+      }
+    }
+  }
+
+  # Inverse-regression standard error for calibrated concentrations (delta method)
+  sigma_fit <- batch$calibration$diagnostics$sigma
+  vc <- tryCatch(stats::vcov(fit), error = function(e) NULL)
+  conc_se <- rep(NA_real_, nrow(rows))
+  if (
+    !is.null(vc) &&
+      is.finite(sigma_fit) &&
+      fit$df.residual > 0L &&
+      all(c("(Intercept)", "nominal_conc") %in% rownames(vc))
+  ) {
+    for (idx in seq_len(nrow(rows))) {
+      x_hat <- rows$estimated_conc[idx]
+      if (!is.finite(x_hat)) {
+        next
+      }
+      w_hat <- switch(
+        method$weighting,
+        none = 1,
+        "1/x" = if (x_hat > 0) 1 / x_hat else NA_real_,
+        "1/x2" = if (x_hat > 0) 1 / x_hat^2 else NA_real_
+      )
+      if (!is.finite(w_hat) || w_hat <= 0) {
+        next
+      }
+      var_mean <- vc["(Intercept)", "(Intercept)"] +
+        2 * x_hat * vc["(Intercept)", "nominal_conc"] +
+        x_hat^2 * vc["nominal_conc", "nominal_conc"]
+      var_resp <- sigma_fit^2 / w_hat + max(var_mean, 0)
+      se_inj <- sqrt(var_resp) / slope
+      dil <- number(injections[[idx]]$dilution_factor)
+      conc_se[idx] <- se_inj * if (is.finite(dil)) dil else 1
+    }
+  }
+
+  inj_df <- data.frame(
+    ordinal = ordinal,
+    outcome = rows$outcome,
+    acceptance = ifelse(
+      rows$qc_status %in% c("pass", "fail"),
+      rows$qc_status,
+      NA
+    ),
+    peaks_in_window = rows$peak_count,
+    peak_location = rows$peak_location,
+    peak_height = rows$peak_height,
+    left_base = rows$left_base,
+    right_base = rows$right_base,
+    peak_area = rows$area,
+    injected_concentration = rows$estimated_conc,
+    reported_concentration = rows$reported_conc,
+    concentration_se = conc_se,
+    deviation_percent = rows$deviation_pct,
+    saturated = saturated_flags
+  )
+  if (!is.null(istd_window) && "istd_area" %in% names(rows)) {
+    inj_df$istd_area <- rows$istd_area
+    inj_df$response_ratio <- rows$response
+  }
+
   list(
     kind = "batch_quantitation",
     calibration = list(
-      response = "peak_area",
+      response = if (is.null(istd_window)) "peak_area" else "area_ratio",
       model = "linear",
       weighting = method$weighting,
+      internal_standard = if (is.null(istd_window)) NULL else istd_name,
       slope = slope,
       intercept = unname(coefficients["(Intercept)"]),
       r_squared = batch$calibration$diagnostics$r_squared,
-      residual_standard_error = batch$calibration$diagnostics$sigma,
+      residual_standard_error = sigma_fit,
       residual_degrees_of_freedom = fit$df.residual,
       standards_fitted = stats::nobs(fit),
       standards_declared = sum(rows$injection_type == "standard"),
@@ -918,29 +1043,16 @@ batch_quantitation <- function(input) {
       upper_limit = batch$method$uloq,
       blank_area_limit = batch$method$blank_max_area
     ),
-    injections = data.frame(
-      ordinal = ordinal,
-      outcome = rows$outcome,
-      acceptance = ifelse(
-        rows$qc_status %in% c("pass", "fail"),
-        rows$qc_status,
-        NA
-      ),
-      peaks_in_window = rows$peak_count,
-      peak_location = rows$peak_location,
-      peak_height = rows$peak_height,
-      left_base = rows$left_base,
-      right_base = rows$right_base,
-      peak_area = rows$area,
-      injected_concentration = rows$estimated_conc,
-      reported_concentration = rows$reported_conc,
-      deviation_percent = rows$deviation_pct
-    ),
+    injections = inj_df,
     notes = c(
       "Peaks are assigned by retention window only. This does not verify compound identity or purity.",
       "The reporting limits come from the standards or the caller. They are not validated quantitation limits.",
-      "Detector saturation is not checked. It flattens peaks and makes their areas too small.",
-      "No internal-standard correction or uncertainty interval is applied.",
+      "Flat-top detector clipping is flagged in `saturated` when supported by the installed measure backend.",
+      if (is.null(istd_window)) {
+        "No internal-standard correction is applied; `concentration_se` reflects calibration inverse-regression uncertainty."
+      } else {
+        "Internal-standard area-ratio normalization is applied; `concentration_se` reflects calibration inverse-regression uncertainty."
+      },
       "The service does not store this result. The batch inputs are frozen, so the same call can be repeated."
     ),
     packages = package_versions(),
@@ -1074,6 +1186,19 @@ recipe_step_call <- function(step) {
         "step_measure_baseline_arpls",
         lambda = value("stiffness", 1e5)
       ),
+      iarpls = call(
+        "step_measure_baseline_iarpls",
+        lambda = value("stiffness", 1e5)
+      ),
+      aspls = call(
+        "step_measure_baseline_aspls",
+        lambda = value("stiffness", 1e6),
+        alpha = value("alpha", 0.5)
+      ),
+      fastchrom = call(
+        "step_measure_baseline_fastchrom",
+        window = as.integer(value("window", 51))
+      ),
       snip = call(
         "step_measure_baseline_snip",
         iterations = as.integer(value("iterations", 40))
@@ -1082,6 +1207,21 @@ recipe_step_call <- function(step) {
         "step_measure_baseline_poly",
         degree = as.integer(value("degree", 2)),
         max_iter = 20L
+      )
+    ),
+    align = switch(
+      step$method,
+      shift = call(
+        "step_measure_align_shift",
+        max_shift = as.integer(value("max_shift", 10)),
+        reference = value("reference", "median")
+      ),
+      icoshift = call(
+        "step_measure_align_icoshift",
+        intervals = as.integer(value("intervals", 10)),
+        max_shift = as.integer(value("max_shift", 10)),
+        co_shift = isTRUE(value("co_shift", TRUE)),
+        reference = value("reference", "median")
       )
     ),
     smooth = switch(
@@ -1379,21 +1519,58 @@ analyze <- function(input) {
       min_prominence = method$min_prominence,
       min_distance = method$min_distance
     )
-    # Stored methods from before this option have no `overlap` field.
-    fitted_overlap <- method$overlap %in% c("gaussian", "emg")
+    # Stored methods from before newer options omit default fields.
+    overlap_mode <- if (is.null(method$overlap)) "valley" else method$overlap
+    fitted_overlap <- overlap_mode %in%
+      c("gaussian", "emg", "bemg", "fraser_suzuki", "bigaussian", "auto")
     if (isTRUE(fitted_overlap)) {
-      rec <- measure::step_measure_peaks_deconvolve(
+      deconv_args <- list(
         rec,
-        model = method$overlap,
+        model = overlap_mode,
         measures_col = "signal"
       )
+      if (
+        isTRUE(method$cluster_deconvolution) &&
+          "cluster" %in% names(formals(measure::step_measure_peaks_deconvolve))
+      ) {
+        deconv_args$cluster <- TRUE
+      }
+      rec <- do.call(measure::step_measure_peaks_deconvolve, deconv_args)
     }
-    rec <- measure::step_measure_peaks_integrate(
+    int_args <- list(
       rec,
       measures = "signal",
       method = "trapezoid",
       baseline = method$integration_baseline
     )
+    skim_mode <- if (is.null(method$skim)) "none" else method$skim
+    if (
+      !identical(skim_mode, "none") &&
+        "skim" %in% names(formals(measure::step_measure_peaks_integrate))
+    ) {
+      int_args$skim <- skim_mode
+      int_args$skim_ratio <- if (is.null(method$skim_ratio)) {
+        10
+      } else {
+        as.numeric(method$skim_ratio)
+      }
+    }
+    rec <- do.call(measure::step_measure_peaks_integrate, int_args)
+    if (
+      isTRUE(method$include_sst) &&
+        "dead_time" %in% names(formals(measure::step_measure_peaks_properties))
+    ) {
+      rec <- measure::step_measure_peaks_properties(
+        rec,
+        properties = "sst",
+        measures = "signal",
+        dead_time = if (is.null(method$dead_time)) {
+          NULL
+        } else {
+          as.numeric(method$dead_time)
+        }
+      )
+    }
     # Multistart fits draw random starting points.
     set.seed(1L)
     out <- recipes::bake(recipes::prep(rec), new_data = NULL)

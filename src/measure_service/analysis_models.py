@@ -185,20 +185,68 @@ class ChromatogramMethod(StrictModel):
             "peak range. Negative corrected integrand values are clipped to zero."
         ),
     )
-    overlap: Literal["valley", "gaussian", "emg"] = Field(
-        default="valley",
+    overlap: Literal["valley", "gaussian", "emg", "bemg", "fraser_suzuki", "bigaussian", "auto"] = (
+        Field(
+            default="valley",
+            description=(
+                "How to divide signal between touching peaks. `valley` cuts at the lowest point; "
+                "`gaussian`, `emg`, `bemg`, `fraser_suzuki`, `bigaussian` or `auto` (AICc model "
+                "selection) fits peaks jointly and reports whole-component areas. Fitting needs a "
+                "corrected baseline and cannot find a peak that detection missed."
+            ),
+        )
+    )
+    cluster_deconvolution: bool = Field(
+        default=False,
         description=(
-            "How to divide signal between touching peaks. valley cuts at the lowest point and "
-            "shifts area between unequal neighbours; gaussian or emg (tailing) fits all detected "
-            "peaks together and reports fitted areas. Fitting needs a corrected baseline and "
-            "cannot find a peak that detection missed."
+            "When fitting overlapping peaks, partition peaks into independent local clusters "
+            "before nonlinear optimization. Recommended for multi-peak chromatograms."
+        ),
+    )
+    skim: Literal["none", "tangent", "exponential"] = Field(
+        default="none",
+        description=(
+            "Rider-peak skimming for minor peaks on a major peak's tail when `overlap='valley'`. "
+            "`tangent` draws a chord and `exponential` fits an exponential decay from the valley "
+            "to the trailing touchpoint, crediting skimmed tail area back to the parent peak."
+        ),
+    )
+    skim_ratio: float = Field(
+        default=10.0,
+        gt=1.0,
+        le=1000.0,
+        description="Minimum parent-to-rider height ratio triggering rider skimming.",
+    )
+    include_sst: bool = Field(
+        default=False,
+        description=(
+            "Compute compendial USP <621> / EP 2.2.46 system suitability metrics per peak "
+            "(FWHM, tailing factor, asymmetry, theoretical plates, Foley-Dorsey plates, "
+            "resolution, peak-to-valley ratio, S/N, and flat-top saturation flag)."
+        ),
+    )
+    dead_time: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Optional positive column dead time (t0) in axis_unit for retention factor (k') "
+            "and selectivity (alpha) when `include_sst` is true."
         ),
     )
 
     @model_serializer(mode="wrap")
-    def omit_default_overlap(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Keep the stored form, digest and retry identity of methods written before `overlap`."""
+    def omit_default_extensions(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep the stored form, digest and retry identity of methods written before newer options."""
         data = handler(self)
         if data.get("overlap") == "valley":
             del data["overlap"]
+        if data.get("cluster_deconvolution") is False:
+            del data["cluster_deconvolution"]
+        if data.get("skim") == "none":
+            del data["skim"]
+            data.pop("skim_ratio", None)
+        if data.get("include_sst") is False:
+            del data["include_sst"]
+        if data.get("dead_time") is None:
+            data.pop("dead_time", None)
         return data
