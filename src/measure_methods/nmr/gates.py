@@ -172,6 +172,26 @@ def perceive_topicity(
         b.GetStereo() != Chem.BondStereo.STEREONONE for b in mol_h.GetBonds()
     )
 
+    # Unconditionally-chiral Level-1 stereocenters: when a candidate carries an
+    # unassigned chiral center whose topological canonical rank is unique among
+    # all chiral centers, no internal mirror plane can invert it (zero meso forms
+    # exist). Every stereoisomer of that graph is strictly chiral in solution, so
+    # prochiral geminal groups (e.g. -CH(Ph)2, -CH(CH3)2) and ring pathways are
+    # physically diastereotopic even when absolute R/S tags are omitted.
+    probe_mol_h = Chem.Mol(mol_h)
+    if chiral_centers:
+        topo_rank_counts: dict[int, int] = {}
+        for c_i, _tag in chiral_centers:
+            r_t = ranks_topo[c_i]
+            topo_rank_counts[r_t] = topo_rank_counts.get(r_t, 0) + 1
+        assigned_any_uncond = False
+        for c_i, tag in chiral_centers:
+            if tag == "?" and topo_rank_counts.get(ranks_topo[c_i], 0) == 1:
+                probe_mol_h.GetAtomWithIdx(c_i).SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+                assigned_any_uncond = True
+        if assigned_any_uncond:
+            Chem.AssignStereochemistry(probe_mol_h, cleanIt=True, force=True)
+
     def _isotope_ik(atom_idx: int, isotope: int, invert_all: bool = False) -> str:
         probe = Chem.RWMol(mol_h)
         probe.GetAtomWithIdx(atom_idx).SetIsotope(isotope)
@@ -264,7 +284,7 @@ def perceive_topicity(
 
     def _is_mislow_raban_diastereotopic(center_idx: int, probe_idx: int, isotope: int) -> bool:
         def _probe_ik(chiral_tag: Any, invert_all: bool = False) -> str:
-            probe = Chem.RWMol(mol_h)
+            probe = Chem.RWMol(probe_mol_h)
             probe.GetAtomWithIdx(probe_idx).SetIsotope(isotope)
             probe.GetAtomWithIdx(center_idx).SetChiralTag(chiral_tag)
             if invert_all:
@@ -329,29 +349,98 @@ def perceive_topicity(
                 diastereotopic_split[attached_h[0]] = "0"
                 diastereotopic_split[attached_h[1]] = "1"
 
-        # Geminal exocyclic carbon pairs on a prochiral (CHI_UNSPECIFIED) sp3 tetrahedral
-        # center (e.g., isopropyl -CH(CH3)2 in menthol/valine, bridged gem-dimethyl
-        # -C(CH3)2- in camphor/borneol). Never overwrite existing chiral/pseudoasymmetric
-        # tags or split symmetry-equivalent ring-path carbons (e.g., C2/C6 and C3/C5 of
-        # 1,4-disubstituted cyclohexanes).
+        # Geminal exocyclic and ring-path carbon pairs on a prochiral (CHI_UNSPECIFIED)
+        # sp3 tetrahedral center (e.g., isopropyl -CH(CH3)2 in menthol/valine, bridged
+        # gem-dimethyl -C(CH3)2- in camphor/borneol, benzhydryl -CH(Ph)2 in chiral
+        # scaffolds, and monosubstituted cyclopentyl/cyclohexyl rings attached to chiral
+        # cores). Achiral symmetric rings (e.g., 1,4-disubstituted cyclohexanes,
+        # adamantane, norbornane) have mirror planes and evaluate False under the
+        # Mislow-Raban probe, keeping their equivalent ring carbons merged.
         if (
             (has_stereogenic_elements or atom.IsInRing())
             and atom.GetDegree() == 4
             and atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
         ):
-            c_nbs_by_rank: dict[int, list[int]] = {}
+            exo_by_rank: dict[int, list[int]] = {}
+            ring_by_rank: dict[int, list[int]] = {}
             for nb in atom.GetNeighbors():
                 if nb.GetAtomicNum() == 6:
                     bond = mol_h.GetBondBetweenAtoms(c_idx, nb.GetIdx())
-                    if bond is not None and not bond.IsInRing():
-                        c_nbs_by_rank.setdefault(ranks_stereo[nb.GetIdx()], []).append(nb.GetIdx())
-            for pair in c_nbs_by_rank.values():
+                    if bond is None:
+                        continue
+                    if not bond.IsInRing():
+                        exo_by_rank.setdefault(ranks_stereo[nb.GetIdx()], []).append(nb.GetIdx())
+                    else:
+                        ring_by_rank.setdefault(ranks_stereo[nb.GetIdx()], []).append(nb.GetIdx())
+            for pair in exo_by_rank.values():
                 if len(pair) == 2 and _is_mislow_raban_diastereotopic(c_idx, pair[0], 13):
                     for branch_id, root_c in enumerate(sorted(pair)):
                         tag = f"{c_idx}:{branch_id}"
                         # Tag entire exocyclic substituent branch rooted at root_c
                         queue = [root_c]
                         visited = {c_idx, root_c}
+                        while queue:
+                            cur = queue.pop()
+                            cur_a = mol_h.GetAtomWithIdx(cur)
+                            if cur_a.GetAtomicNum() == 6:
+                                prev_tag = c_diastereotopic_split.get(cur, "")
+                                c_diastereotopic_split[cur] = (
+                                    f"{prev_tag}|{tag}" if prev_tag else tag
+                                )
+                            for nxt in cur_a.GetNeighbors():
+                                ni = nxt.GetIdx()
+                                if ni not in visited and nxt.GetAtomicNum() != 1:
+                                    visited.add(ni)
+                                    queue.append(ni)
+            # Chiral-ring-path diastereotopic carbon splitting (partition ring component
+            # excluding c_idx by shortest-path distance to pair[0] vs pair[1])
+            if has_stereogenic_elements:
+                ring_info_h = mol_h.GetRingInfo()
+                atom_rings_h = [set(r) for r in ring_info_h.AtomRings()]
+                for pair in ring_by_rank.values():
+                    if len(pair) != 2:
+                        continue
+                    r0, r1 = sorted(pair)
+                    shared_rings = [r for r in atom_rings_h if c_idx in r and r0 in r and r1 in r]
+                    if not shared_rings:
+                        continue
+                    if not _is_mislow_raban_diastereotopic(c_idx, r0, 13):
+                        continue
+                    # Shortest-path BFS on heavy atoms excluding c_idx within the connected ring subtree
+                    ring_union: set[int] = set()
+                    for r in shared_rings:
+                        ring_union.update(r)
+
+                    def _bfs_dist(start: int) -> dict[int, int]:
+                        dist = {start: 0}
+                        q = [start]
+                        head = 0
+                        while head < len(q):
+                            u = q[head]
+                            head += 1
+                            du = dist[u]
+                            for nb_a in mol_h.GetAtomWithIdx(u).GetNeighbors():
+                                vi = nb_a.GetIdx()
+                                if vi == c_idx or nb_a.GetAtomicNum() == 1 or vi in dist:
+                                    continue
+                                if vi not in ring_union:
+                                    continue
+                                dist[vi] = du + 1
+                                q.append(vi)
+                        return dist
+
+                    d0 = _bfs_dist(r0)
+                    d1 = _bfs_dist(r1)
+                    for u in sorted(ring_union - {c_idx}):
+                        du0 = d0.get(u, 10**6)
+                        du1 = d1.get(u, 10**6)
+                        if du0 == du1:
+                            continue
+                        branch_id = 0 if du0 < du1 else 1
+                        tag = f"{c_idx}r:{branch_id}"
+                        # Tag u and any exocyclic heavy-atom substituent rooted at u
+                        queue = [u]
+                        visited = set(ring_union)
                         while queue:
                             cur = queue.pop()
                             cur_a = mol_h.GetAtomWithIdx(cur)

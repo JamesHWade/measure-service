@@ -15,6 +15,7 @@ from .forward import simulate_nmr_1d_2d
 from .gates import _require_rdkit, evaluate_25_gates, parse_structure_input
 from .scoring import (
     SPLIT_LINES_PER_HETERONUCLEUS,
+    _apply_pairwise_mcs_refinement,
     _candidate_score,
     _merge_neural_metadata,
     _require_scipy,
@@ -518,14 +519,25 @@ def score_measured_2d_planes(
         sign_conv = str(plane.get("sign_convention", "unsigned"))
 
         # Global capacity-bounded bipartite assignment (Hungarian / linear_sum_assignment):
-        # maximizes matched cardinality first and then minimizes total normalized distance,
-        # while strictly bounding heteronuclear predictions to 1 slot and canonical
-        # homonuclear pairs to 2 directional slots (direct and diagonal-mirror).
+        # uses a smooth C^1 Wendland kernel up to d_norm <= 1.85 so peaks sitting right
+        # near the tolerance boundary never suffer a discontinuous binary drop-off, while
+        # exact coordinate matches (d_norm -> 0) receive full weight and poor matches
+        # decay smoothly to zero. Strictly bounds heteronuclear predictions to 1 slot
+        # and canonical homonuclear pairs to 2 directional slots.
         slots: list[tuple[int, int]] = []
         for p_idx, pred in enumerate(preds):
             slots.append((p_idx, 0))
             if is_homonuclear and abs(float(pred["f2_1h_ppm"]) - float(pred[f1_key])) > 1e-6:
                 slots.append((p_idx, 1))
+
+        d_hard_max = 1.45
+        d_soft_max = 2.00
+
+        def _soft_kernel(d_val: float) -> float:
+            if d_val >= d_soft_max:
+                return 0.0
+            u = d_val / d_soft_max
+            return max(0.0, 1.0 - u * u)
 
         assigned_obs: dict[int, tuple[int, int, float, bool | None]] = {}
         if slots:
@@ -553,7 +565,7 @@ def score_measured_2d_planes(
                         d_norm = math.hypot((of2 - pf2) / tol_1h_ppm, (of1 - pf1) / t_f1)
                     else:
                         d_norm = math.hypot((of2 - pf1) / tol_1h_ppm, (of1 - pf2) / t_f1)
-                    if d_norm <= 1.45:
+                    if d_norm <= d_soft_max:
                         p_sign = pred.get("phase") if exp_key == "hsqc" else None
                         sign_ok = (
                             (obs_norm_sign == p_sign)
@@ -579,10 +591,14 @@ def score_measured_2d_planes(
                         sign_ok_mat[o_idx][s_idx],
                     )
 
-        matched_obs = len(assigned_obs)
+        matched_obs = 0
         sign_matches = 0
         sign_mismatches = 0
+        soft_sign_matches = 0.0
+        soft_sign_mismatches = 0.0
+        soft_obs_sum = 0.0
         matched_pred_indices: set[int] = set()
+        pred_best_weight: dict[int, float] = {}
         peak_details: list[dict[str, Any]] = []
 
         for o_idx, pk in enumerate(obs_peaks):
@@ -591,11 +607,23 @@ def score_measured_2d_planes(
             hit = assigned_obs.get(o_idx)
             if hit is not None:
                 best_idx, best_dir, best_dist, best_sign_ok = hit
-                matched_pred_indices.add(best_idx)
+                w_soft = _soft_kernel(best_dist)
+                is_hard_match = best_dist <= d_hard_max
+                soft_obs_sum += w_soft
+                prev_w = pred_best_weight.get(best_idx, 0.0)
+                if w_soft > prev_w:
+                    pred_best_weight[best_idx] = w_soft
+                if is_hard_match:
+                    matched_obs += 1
+                    matched_pred_indices.add(best_idx)
                 if best_sign_ok is True:
-                    sign_matches += 1
+                    if is_hard_match:
+                        sign_matches += 1
+                    soft_sign_matches += w_soft
                 elif best_sign_ok is False:
-                    sign_mismatches += 1
+                    if is_hard_match:
+                        sign_mismatches += 1
+                    soft_sign_mismatches += max(w_soft, 0.5 if is_hard_match else 0.0)
                 pred_hit = preds[best_idx]
                 rep_f2 = pred_hit[f1_key] if best_dir == 1 else pred_hit["f2_1h_ppm"]
                 rep_f1 = pred_hit["f2_1h_ppm"] if best_dir == 1 else pred_hit[f1_key]
@@ -604,7 +632,8 @@ def score_measured_2d_planes(
                         "obs_f2_ppm": round(of2, 4),
                         "obs_f1_ppm": round(of1, 3),
                         "obs_sign": pk.get("sign"),
-                        "matched": True,
+                        "matched": is_hard_match,
+                        "soft_match_weight": round(w_soft, 4),
                         "pred_f2_ppm": rep_f2,
                         "pred_f1_ppm": rep_f1,
                         "pred_phase": pred_hit.get("phase"),
@@ -619,6 +648,7 @@ def score_measured_2d_planes(
                         "obs_f1_ppm": round(of1, 3),
                         "obs_sign": pk.get("sign"),
                         "matched": False,
+                        "soft_match_weight": 0.0,
                         "pred_f2_ppm": None,
                         "pred_f1_ppm": None,
                         "pred_phase": None,
@@ -629,13 +659,14 @@ def score_measured_2d_planes(
 
         obs_recall = matched_obs / len(obs_peaks)
         pred_coverage = len(matched_pred_indices) / max(1, len(preds))
+        soft_recall = soft_obs_sum / len(obs_peaks)
+        soft_coverage = sum(pred_best_weight.values()) / max(1, len(preds))
 
         # Edited-HSQC CH2 versus CH/CH3 count reconciliation: penalize candidates
         # whose multiplicity-edited CH2 / CH+CH3 group counts conflict with the
         # measured edited-HSQC plane (e.g., n-butyl 3 CH2s vs isobutyl 1 CH2).
-        # Skip absent-count penalties when optional peak signs are omitted: only
-        # apply full two-sided counts when every observed peak is phase-annotated,
-        # and otherwise penalize only provable excess over predicted counts.
+        # Diastereotopic CH2 carbons can produce either 1 merged peak or 2 resolved
+        # diastereotopic cross-peaks, so allow obs_ch2 within [n_ch2_carbons, n_ch2_pairs].
         mult_count_penalty = 0.0
         if exp_key == "hsqc" and sign_conv in {"edited_ch_pos_ch2_neg", "edited_ch_neg_ch2_pos"}:
             norm_signs = [
@@ -645,34 +676,32 @@ def score_measured_2d_planes(
             if n_signed > 0:
                 obs_ch2 = sum(1 for s in norm_signs if s == -1)
                 obs_ch_ch3 = sum(1 for s in norm_signs if s == 1)
-                pred_ch2 = sum(1 for pr in preds if pr.get("phase") == -1)
+                pred_ch2_pairs = sum(1 for pr in preds if pr.get("phase") == -1)
+                ch2_cgroups = {
+                    pr["c_group"] for pr in preds if pr.get("phase") == -1 and pr.get("c_group")
+                }
+                pred_ch2_min = len(ch2_cgroups) if ch2_cgroups else pred_ch2_pairs
                 pred_ch_ch3 = sum(1 for pr in preds if pr.get("phase") == 1)
                 if n_signed == len(obs_peaks):
-                    mult_count_penalty = 5.0 * abs(obs_ch2 - pred_ch2) + 2.5 * abs(
-                        obs_ch_ch3 - pred_ch_ch3
-                    )
+                    if pred_ch2_min <= obs_ch2 <= pred_ch2_pairs:
+                        ch2_diff = 0
+                    else:
+                        ch2_diff = min(abs(obs_ch2 - pred_ch2_min), abs(obs_ch2 - pred_ch2_pairs))
+                    mult_count_penalty = 5.0 * ch2_diff + 2.5 * abs(obs_ch_ch3 - pred_ch_ch3)
                 else:
-                    mult_count_penalty = 5.0 * max(0, obs_ch2 - pred_ch2) + 2.5 * max(
+                    mult_count_penalty = 5.0 * max(0, obs_ch2 - pred_ch2_pairs) + 2.5 * max(
                         0, obs_ch_ch3 - pred_ch_ch3
                     )
 
-        matched_dists = [
-            float(pk["normalized_distance"])
-            for pk in peak_details
-            if pk["matched"] and pk["normalized_distance"] is not None
-        ]
-        mean_matched_dist = sum(matched_dists) / len(matched_dists) if matched_dists else 0.0
-
-        # Reward matched cross-peaks & consistent edited-HSQC phase; penalize unmatched peaks,
-        # unsubstantiated extra predicted lines, cross-peak coordinate error, and phase/CH2 conflicts.
+        # Smooth continuous 2D score: exact alignment (d=0 -> w=1.0) gives +18.0 + 2*sign_matches,
+        # while borderline peaks decay smoothly without a discontinuous cliff.
         plane_delta = (
-            12.0 * obs_recall
-            + 6.0 * pred_coverage
-            - 10.0 * (1.0 - obs_recall)
-            - 6.0 * (1.0 - pred_coverage)
-            - 6.0 * mean_matched_dist
-            + 2.0 * sign_matches
-            - 9.0 * sign_mismatches
+            12.0 * soft_recall
+            + 6.0 * soft_coverage
+            - 10.0 * (1.0 - soft_recall)
+            - 6.0 * (1.0 - soft_coverage)
+            + 2.0 * soft_sign_matches
+            - 9.0 * soft_sign_mismatches
             - mult_count_penalty
         )
         plane_delta = max(-28.0, min(28.0, plane_delta))
@@ -858,7 +887,6 @@ def verify_multimodal_candidate_pool(
                 # Never award a synthetic NMR baseline when only failed/missing/artifact
                 # NMR records were provided or when required stereochemistry is incomplete.
                 base_1d_score = 0.0
-                combined = 0.0
             else:
                 # Compute uncapped 1D score before fusing 2D/MS/IR evidence so candidates
                 # whose 1H-only score hits the 85-pt cap retain strictly monotone
@@ -880,17 +908,6 @@ def verify_multimodal_candidate_pool(
                     + float(res_ms["score_delta"])
                     + float(res_ir["score_delta"])
                 )
-                raw_combined = base_1d_uncapped + total_delta
-                knee = 0.80 * confidence_cap
-                if raw_combined <= knee:
-                    combined = max(0.0, raw_combined)
-                else:
-                    # Smooth C^1 headroom compression inside [knee, confidence_cap):
-                    # strictly monotone in (base_1d_uncapped + total_delta) with zero
-                    # flat ceiling ties at 85 (1H-only) or 100 (1H+13C).
-                    combined = knee + (confidence_cap - knee) * (
-                        1.0 - math.exp(-(raw_combined - knee) / 25.0)
-                    )
         else:
             sim = None
             a1h = {"mae_ppm": None, "n_observed": len(eff_1h_peaks), "matches": []}
@@ -925,7 +942,9 @@ def verify_multimodal_candidate_pool(
                 candidate_total_carbons=cand_total_c,
                 allowed_extra_13c_lines=het_13c_allowance,
             )
+            base_1d_uncapped = 0.0
             base_1d_score = 0.0
+            total_delta = 0.0
             res_2d = {
                 "applied": False,
                 "n_planes": len(measured_2d_planes or []),
@@ -945,19 +964,47 @@ def verify_multimodal_candidate_pool(
                 "consistent": None,
                 "checks": [],
             }
-            combined = 0.0
 
         row = {
             "label": label,
             "aliases": [label],
             "input_structure": raw_struct,
+            "_input_format": fmt,
+            "_base_1d_uncapped": base_1d_uncapped
+            if (
+                gate_eval["passed_constitutional"]
+                and has_usable_nmr
+                and ((not require_complete_stereo) or bool(gate_eval["passed_stereochemical"]))
+            )
+            else 0.0,
+            "_total_delta": total_delta
+            if (
+                gate_eval["passed_constitutional"]
+                and has_usable_nmr
+                and ((not require_complete_stereo) or bool(gate_eval["passed_stereochemical"]))
+            )
+            else 0.0,
+            "_eligible_for_fusion": bool(
+                gate_eval["passed_constitutional"]
+                and has_usable_nmr
+                and ((not require_complete_stereo) or bool(gate_eval["passed_stereochemical"]))
+            ),
             "level1_smiles": std.get("level1_smiles"),
             "level2_smiles": std.get("level2_smiles"),
             "inchikey_14": std.get("inchikey_14"),
             "inchikey_27": std.get("inchikey_27"),
             "formula": std.get("formula"),
             "score_1d": round(base_1d_score, 4),
-            "score": round(combined, 4),
+            "score": round(
+                base_1d_uncapped
+                if (
+                    gate_eval["passed_constitutional"]
+                    and has_usable_nmr
+                    and ((not require_complete_stereo) or bool(gate_eval["passed_stereochemical"]))
+                )
+                else 0.0,
+                4,
+            ),
             "passed_constitutional": gate_eval["passed_constitutional"],
             "passed_stereochemical": gate_eval["passed_stereochemical"],
             "passed_all_gates": gate_eval["passed_all"],
@@ -982,6 +1029,38 @@ def verify_multimodal_candidate_pool(
     for row in evaluated:
         row["aliases"] = sorted(row["aliases"])
         row["label"] = row["aliases"][0]
+
+    # Guardrail #2: apply permutation-invariant pairwise 1D rdFMCS divergence refinement
+    # before fusing 2D/MS/IR deltas so closely related stereoisomers/regioisomers keep
+    # localized 13C/1H resolution consistent with 1D verification.
+    if has_1h or has_13c:
+        _apply_pairwise_mcs_refinement(
+            evaluated,
+            confidence_cap=100.0,
+            require_complete_stereo=require_complete_stereo,
+        )
+
+    knee = 0.80 * confidence_cap
+    for row in evaluated:
+        eligible = bool(row.pop("_eligible_for_fusion", False))
+        row.pop("_input_format", None)
+        row.pop("_base_1d_uncapped", None)
+        total_delta = float(row.pop("_total_delta", 0.0))
+        if not eligible:
+            row["score_1d"] = 0.0
+            row["score"] = 0.0
+            continue
+        refined_1d = float(row["score"])
+        row["score_1d"] = round(min(confidence_cap, refined_1d), 4)
+        raw_combined = refined_1d + total_delta
+        if raw_combined <= knee:
+            comb = max(0.0, raw_combined)
+        else:
+            # Smooth C^1 headroom compression inside [knee, confidence_cap):
+            # strictly monotone in (refined_1d + total_delta) with zero
+            # flat ceiling ties at 85 (1H-only) or 100 (1H+13C).
+            comb = knee + (confidence_cap - knee) * (1.0 - math.exp(-(raw_combined - knee) / 25.0))
+        row["score"] = round(comb, 4)
 
     evaluated.sort(
         key=lambda r: (

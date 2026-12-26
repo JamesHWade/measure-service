@@ -769,3 +769,261 @@ def test_exchanged_only_protons_stay_excluded_and_unbound_hydrogens_fail_gate_cl
     assert summarize_stoichiometry("[BH4]-").normalized_formula == "[BH4]-"
     assert summarize_stoichiometry("[NH4]+").normalized_formula == "[H4N]+"
     assert summarize_stoichiometry("H2O").normalized_formula == "H2O"
+
+
+def test_non_cascading_hungarian_alignment_and_j_coupling_concordance():
+    # 13C: extra downfield impurity peak + missing predicted quaternary carbon must NOT
+    # trigger a 30-60 ppm domino cascade across all correctly matched carbons.
+    preds_13c = [
+        {
+            "group_id": "C1",
+            "shift_ppm": 170.0,
+            "n_carbons": 1,
+            "dept_type": "C",
+            "atom_indices": [0],
+        },
+        {
+            "group_id": "C2",
+            "shift_ppm": 130.0,
+            "n_carbons": 1,
+            "dept_type": "CH",
+            "atom_indices": [1],
+        },
+        {
+            "group_id": "C3",
+            "shift_ppm": 60.0,
+            "n_carbons": 1,
+            "dept_type": "CH2",
+            "atom_indices": [2],
+        },
+        {
+            "group_id": "C4",
+            "shift_ppm": 20.0,
+            "n_carbons": 1,
+            "dept_type": "CH3",
+            "atom_indices": [3],
+        },
+    ]
+    # Observed misses 170.0 ppm quaternary carbon and includes an unrelated 100.0 ppm peak
+    aligned_c = align_13c_hungarian([130.3, 100.0, 60.2, 19.8], preds_13c)
+    assert aligned_c["n_matched"] == 3
+    assert aligned_c["n_unmatched_obs"] == 1
+    assert aligned_c["matched_mae_ppm"] < 0.4
+    assert aligned_c["matched_max_abs_error_ppm"] < 0.5
+
+    # 1H: extra far-away impurity peak + missing labile peak must NOT cascade onto matched peaks
+    preds_1h = [
+        {
+            "group_id": "H1",
+            "shift_ppm": 7.50,
+            "n_protons": 1,
+            "multiplicity": "d",
+            "j_hz": [8.0],
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [0],
+        },
+        {
+            "group_id": "H2",
+            "shift_ppm": 2.30,
+            "n_protons": 3,
+            "multiplicity": "s",
+            "j_hz": [],
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [1],
+        },
+    ]
+    aligned_h = align_1h_hungarian(
+        [
+            {"shift_ppm": 11.20, "multiplicity": "br s", "integral_h": 1.0},
+            {"shift_ppm": 7.52, "multiplicity": "d", "j_hz": [7.9], "integral_h": 1.0},
+            {"shift_ppm": 2.28, "multiplicity": "s", "integral_h": 3.0},
+        ],
+        preds_1h,
+    )
+    assert aligned_h["n_matched"] == 2
+    assert aligned_h["n_unmatched_obs"] == 1
+    assert aligned_h["matched_mae_ppm"] < 0.05
+    assert aligned_h["mean_j_score"] == pytest.approx(1.0, abs=0.05)
+
+    # Multiplicity compatibility: broad singlet matches singlet cleanly
+    from measure_methods.nmr.scoring import _multiplicity_score
+
+    assert _multiplicity_score("br s", "s") == pytest.approx(1.0)
+    assert _multiplicity_score("s", "br s") == pytest.approx(1.0)
+    assert _multiplicity_score("quint", "m") >= 0.85
+
+
+def test_chiral_ring_path_and_level1_chiral_topicity_and_heteroaromatic_j():
+    cdcl3, _ = resolve_solvent("CDCl3")
+
+    # 1. Verbenone oxime cyclopentyl ester: cyclopentyl C2/C5 and C3/C4 are diastereotopic
+    #    relative to the chiral pinene core -> 16 distinct 13C groups (not 14).
+    t1_top = perceive_topicity(
+        parse_structure_input("CC1=C/C(=N/OC(=O)C2CCCC2)[C@H]2C[C@@H]1C2(C)C"),
+        solvent=cdcl3,
+    )
+    assert len(t1_top["c_groups"]) == 16
+
+    # Achiral 1,4-dimethylcyclohexane remains symmetric (does not over-split)
+    achiral_top = perceive_topicity(parse_structure_input("CC1CCC(C)CC1"), solvent=cdcl3)
+    assert len(achiral_top["c_groups"]) == 3
+
+    # 2. Flat Level-1 chiral scaffold bearing a prochiral -CH(Ph)2 group still perceives
+    #    diastereotopic phenyl rings without requiring explicit @/@@ tags
+    flat_chiral = perceive_topicity(
+        parse_structure_input("CC1(O)CCC(C(c2ccccc2)c2ccccc2)C1"), solvent=cdcl3
+    )
+    # 2 distinct phenyl rings (each 4 distinct C groups: ipso, o, m, p = 8 aromatic C groups)
+    ar_c = [
+        g for g in flat_chiral["c_groups"] if g["n_carbons"] <= 2 and g["dept_type"] in {"C", "CH"}
+    ]
+    assert len(ar_c) >= 8
+
+    # 3. 2-methylfuran: 5-membered furan ring aromatic 3J is ~3.5 Hz (not benzenoid 7.8 Hz)
+    sim_furan = simulate_nmr_1d_2d("Cc1ccco1", solvent=cdcl3, include_2d=False)
+    ar_js = [
+        j for g in sim_furan["predicted_1h"] if g["shift_ppm"] > 5.5 for j in (g.get("j_hz") or [])
+    ]
+    assert ar_js
+    assert all(j < 5.0 for j in ar_js)
+
+
+def test_align_1h_rotamer_split_coupled_nh_and_guardrail2_iia_ceiling():
+    from measure_methods.nmr.scoring import _apply_pairwise_mcs_refinement
+
+    # 1. Rotamer-split 2H CH2 (two 1H singlets at 3.95 and 3.85) + overlapping aromatic
+    #    triplet (n_obs == len(non_labile_active)): the 2H CH2 group must split cleanly
+    #    instead of leaving one peak unmatched or stealing the far-downfield 9.35 ppm NH.
+    preds_1h = [
+        {
+            "group_id": "H_nh",
+            "shift_ppm": 9.35,
+            "n_protons": 1,
+            "multiplicity": "br s",
+            "is_labile": True,
+            "exchanged_in_solvent": False,
+            "epistemic_std_ppm": 0.90,
+            "parent_atom_indices": [0],
+        },
+        {
+            "group_id": "H_ar1",
+            "shift_ppm": 7.50,
+            "n_protons": 2,
+            "multiplicity": "t",
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [1, 2],
+        },
+        {
+            "group_id": "H_ar2",
+            "shift_ppm": 7.45,
+            "n_protons": 1,
+            "multiplicity": "t",
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [3],
+        },
+        {
+            "group_id": "H_pip",
+            "shift_ppm": 3.88,
+            "n_protons": 2,
+            "multiplicity": "t",
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [4, 5],
+        },
+    ]
+    obs_rot = [
+        {"shift_ppm": 7.50, "multiplicity": "m", "integral_h": 3.0},
+        {"shift_ppm": 3.95, "multiplicity": "s", "integral_h": 1.0},
+        {"shift_ppm": 3.85, "multiplicity": "s", "integral_h": 1.0},
+    ]
+    al_rot = align_1h_hungarian(obs_rot, preds_1h)
+    assert al_rot["n_unmatched_obs"] == 0
+    assert all(m["group_id"] != "H_nh" for m in al_rot["matches"])
+    assert al_rot["matched_mae_ppm"] < 0.10
+
+    # 2. Coupled amide NH triplet (8.57 t, 2H) near predicted labile NH (8.61 br s, 2H)
+    #    must match the labile NH slot rather than double-splitting a 2H aromatic singlet
+    #    into 2H + 2H = 4H.
+    preds_amide = [
+        {
+            "group_id": "H_amide_nh",
+            "shift_ppm": 8.61,
+            "n_protons": 2,
+            "multiplicity": "br s",
+            "is_labile": True,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [0, 1],
+        },
+        {
+            "group_id": "H_ar",
+            "shift_ppm": 8.07,
+            "n_protons": 2,
+            "multiplicity": "s",
+            "is_labile": False,
+            "exchanged_in_solvent": False,
+            "parent_atom_indices": [2, 3],
+        },
+    ]
+    al_am = align_1h_hungarian(
+        [
+            {"shift_ppm": 8.57, "multiplicity": "t", "integral_h": 2.0},
+            {"shift_ppm": 7.67, "multiplicity": "s", "integral_h": 2.0},
+        ],
+        preds_amide,
+    )
+    by_obs = {m["obs_ppm"]: m["group_id"] for m in al_am["matches"]}
+    assert by_obs[8.57] == "H_amide_nh"
+    assert by_obs[7.67] == "H_ar"
+
+    # 3. Guardrail #2 IIA peer-ceiling: winning a localized MCS comparison against a lower-
+    #    scoring sibling must NEVER inflate a scaffold above an uncompared higher-scoring leader.
+    c_leader = {
+        "label": "unrelated_leader",
+        "input_structure": "CCCCCCCC",
+        "level2_smiles": "CCCCCCCC",
+        "inchikey_27": "TVMXDCGIABBOFY-UHFFFAOYSA-N",
+        "passed_constitutional": True,
+        "passed_stereochemical": True,
+        "score": 88.66,
+        "alignment_13c": {"matches": []},
+        "alignment_1h": {"matches": []},
+    }
+    c_sib_hi = {
+        "label": "sib_hi",
+        "input_structure": "Cc1ccccc1C(=O)O",
+        "level2_smiles": "Cc1ccccc1C(=O)O",
+        "inchikey_27": "ZWLPBLYKEWSWPD-UHFFFAOYSA-N",
+        "passed_constitutional": True,
+        "passed_stereochemical": True,
+        "score": 88.49,
+        "alignment_13c": {
+            "matches": [
+                {"unmatched": False, "abs_error_ppm": 0.2, "atom_indices": [i]} for i in range(10)
+            ]
+        },
+        "alignment_1h": {"matches": []},
+    }
+    c_sib_lo = {
+        "label": "sib_lo",
+        "input_structure": "Cc1cccc(C(=O)O)c1",
+        "level2_smiles": "Cc1cccc(C(=O)O)c1",
+        "inchikey_27": "GPSAOGFTYSQLBT-UHFFFAOYSA-N",
+        "passed_constitutional": True,
+        "passed_stereochemical": True,
+        "score": 85.84,
+        "alignment_13c": {
+            "matches": [
+                {"unmatched": False, "abs_error_ppm": 4.5, "atom_indices": [i]} for i in range(10)
+            ]
+        },
+        "alignment_1h": {"matches": []},
+    }
+    rows = [c_leader, c_sib_hi, c_sib_lo]
+    _apply_pairwise_mcs_refinement(rows)
+    assert c_sib_hi["score"] <= 88.49
+    assert c_sib_lo["score"] < 85.84
+    assert c_leader["score"] > c_sib_hi["score"]
