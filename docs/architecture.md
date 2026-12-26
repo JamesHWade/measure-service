@@ -116,6 +116,7 @@ An external proposal label alone does not implement that state.
 - `src/measure_service/observations.py`: analytical contracts, owned evidence and immutable snapshot membership.
 - `src/measure_service/retention.py`: explicit ideal-model inputs, canonical-method adaptation and retained predictions.
 - `src/measure_service/gaussian_producer.py`: predeclared synthetic widths, immutable producer runs and exact generated-result evidence.
+- `src/measure_methods/coating_reference.py` scores a single setting under the fixed [coating model](measurement-replay.md). It returns gross benefits before costs or campaign decisions.
 - `src/measure_methods/design.py`: explicit seeded Latin-hypercube and uniform designs, independent of service schemas and identity.
 - `src/measure_service/campaign_protocol.py`: protocol normalization, identity-derived numerical seeds and candidate feasibility.
 - `src/measure_service/campaign_protocol_registry.py`: owned immutable task/model/producer/contract bindings.

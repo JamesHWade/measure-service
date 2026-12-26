@@ -57,8 +57,9 @@ or prove delivery to an external campaign.
 
 ## When would another measurement be worth its cost?
 
-Run the [coating example](../examples/coating_decision.py) with Python 3.10+
-and its standard library. This example is independent of the chromatography run.
+Run the [coating example](../examples/coating_decision.py) with the installed
+`measure_methods.coating_reference` module. It uses only the Python standard
+library for the calculation and runs independently of the chromatography example.
 
 ```sh
 python examples/coating_decision.py

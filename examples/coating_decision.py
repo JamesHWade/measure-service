@@ -1,4 +1,4 @@
-"""Reproduce the four synthetic coating decisions offline with Python's standard library.
+"""Reproduce the four synthetic coating decisions offline with the installed numerical package.
 
 Run python examples/coating_decision.py. The script scores a fixed posterior
 and prints alternatives. It never authorizes or submits an experiment.
@@ -8,47 +8,10 @@ import json
 import math
 from pathlib import Path
 
+from measure_methods.coating_reference import coating_benefit
+
 FIXTURE = Path(__file__).with_suffix(".json")
 TOLERANCE = 1e-9
-
-
-def _decision_gain(gap, scale, df):
-    """Integrate the improvement over acting now for this Student-t example."""
-    if scale == 0:
-        return 0.0
-    # Integrate max(scale * t - gap, 0) against the t density. Substituting
-    # t = sqrt(df) * tan(angle) gives a finite interval for Simpson's rule.
-    width = scale * math.sqrt(df)
-    start = math.atan2(gap, width)
-    intervals = 4096
-    step = (math.pi / 2 - start) / intervals
-    norm = math.gamma((df + 1) / 2) / (math.sqrt(math.pi) * math.gamma(df / 2))
-
-    def integrand(angle):
-        cosine = math.cos(angle)
-        return (width * math.sin(angle) - gap * cosine) * cosine ** (df - 2)
-
-    # Both endpoints are zero for the fixture's 46 degrees of freedom.
-    area = math.fsum((4 if i % 2 else 2) * integrand(start + i * step) for i in range(1, intervals))
-    return norm * step * area / 3
-
-
-def _dot(a, b):
-    return math.fsum(u * v for u, v in zip(a, b, strict=True))
-
-
-def _benefit(model, option, case):
-    """Score one setting with independent preparations at that setting."""
-    x = [1, (option["temperature_C"] - 150) / 10, (option["duration_min"] - 60) / 10]
-    vx = [_dot(row, x) for row in model["V"]]
-    contrast = model["contrast"]
-    # Rank-one update for the drop in contrast variance per unit of noise variance.
-    drop = _dot(contrast, vx) ** 2 / (1 / option["repeats"] + _dot(x, vx))
-    rate, shape = model["rate"], model["shape"]
-    if case["purpose"] == "estimate":
-        return drop * rate / (shape - 1)
-    gap = abs(_dot(contrast, model["mean"]) - case["penalty_MPa"])
-    return _decision_gain(gap, math.sqrt(drop * rate / shape), 2 * shape)
 
 
 def score(fixture, case):
@@ -65,8 +28,22 @@ def score(fixture, case):
     cost = case["total_cost"]
     if not math.isfinite(cost) or cost < 0:
         raise ValueError("Expected a finite nonnegative total cost")
+    model = fixture["posterior"]
+    penalty = case["penalty_MPa"] if case["purpose"] == "decide" else None
+    if case["purpose"] == "decide" and penalty is None:
+        raise ValueError("A decision requires a penalty in MPa")
     gross = {
-        key: _benefit(fixture["posterior"], opt, case)
+        key: coating_benefit(
+            mean=model["mean"],
+            v=model["V"],
+            shape=model["shape"],
+            rate=model["rate"],
+            contrast=model["contrast"],
+            temperature_c=opt["temperature_C"],
+            duration_min=opt["duration_min"],
+            repeats=opt["repeats"],
+            penalty_mpa=penalty,
+        )
         for key, opt in fixture["options"].items()
         if opt["repeats"] <= fixture["preparations_available"]
     }
