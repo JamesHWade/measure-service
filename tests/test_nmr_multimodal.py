@@ -1033,6 +1033,7 @@ def test_selenium_isotope_ratio_and_skipped_charge_coeluting_impurity_warning():
 
 @pytest.mark.nmr_backend
 def test_smooth_2d_hsqc_kernel_has_no_step_cliff_and_reconciles_diastereotopic_ch2():
+    pytest.importorskip("scipy")
     # 1. Continuity across the former d_norm = 1.45 binary cliff:
     #    A 0.03 shift in normalized distance (1.43 vs 1.46) must produce a smooth small delta
     #    (< 2.0 pts on a 1-peak plane, vs the former 50+ pt binary discontinuity), while d=0
