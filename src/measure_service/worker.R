@@ -1450,6 +1450,12 @@ analyze <- function(input) {
             installed_r_code_md5 = package_code_fingerprints(),
             r_version = as.character(getRversion())
           )
+          if (length(res$warnings) > 0L) {
+            warning_state$seen <- c(
+              warning_state$seen,
+              as.character(res$warnings)
+            )
+          }
           if (!is.null(bundle$parser)) {
             out$parser <- bundle$parser
           }
