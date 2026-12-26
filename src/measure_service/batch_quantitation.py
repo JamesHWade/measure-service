@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from measure_methods.calibration import inverse_regression_concentration_se
+
 from . import analysis_runtime, batches
 from .analysis_models import StrictModel
 from .analysis_pages import bound_backend_warnings
@@ -110,8 +112,30 @@ class BatchQuantitationMethod(StrictModel):
             "injection volume."
         )
     )
+    internal_standard_window: Annotated[list[float], Field(min_length=2, max_length=2)] | None = (
+        Field(
+            default=None,
+            description=(
+                "Optional inclusive [lower, upper] retention window for an internal standard "
+                "(ISTD) peak. When supplied, calibration fits response ratio (analyte/ISTD area)."
+            ),
+        )
+    )
+    internal_standard_name: str = Field(
+        default="ISTD",
+        min_length=1,
+        max_length=100,
+        description="Optional label for the internal standard when `internal_standard_window` is set.",
+    )
+    internal_standard_conc: float | None = Field(
+        default=None,
+        gt=0,
+        description="Optional known internal standard concentration in concentration_unit.",
+    )
 
-    @field_validator("analyte", "concentration_unit", "calibration_revision")
+    @field_validator(
+        "analyte", "concentration_unit", "calibration_revision", "internal_standard_name"
+    )
     @classmethod
     def text_nonblank(cls, value: str) -> str:
         if not value.strip():
@@ -122,6 +146,16 @@ class BatchQuantitationMethod(StrictModel):
     def validate_method(self) -> BatchQuantitationMethod:
         if self.retention_window[0] >= self.retention_window[1]:
             raise ValueError("retention_window must contain increasing limits")
+        if self.internal_standard_window is not None:
+            if self.internal_standard_window[0] >= self.internal_standard_window[1]:
+                raise ValueError("internal_standard_window must contain increasing limits")
+            if (
+                self.internal_standard_window[0] <= self.retention_window[1]
+                and self.retention_window[0] <= self.internal_standard_window[1]
+            ):
+                raise ValueError("internal_standard_window must not overlap retention_window")
+        elif self.internal_standard_conc is not None:
+            raise ValueError("internal_standard_conc requires internal_standard_window")
         ordinals = [entry.ordinal for entry in self.injections]
         if len(set(ordinals)) != len(ordinals):
             raise ValueError("Each batch item can be declared only once in injections")
@@ -152,9 +186,18 @@ def _check_frozen_method(method: dict[str, Any]) -> None:
             "Batch quantitation integrates the stored signal, but this batch's method fits "
             "overlapping peaks. Create a batch with overlap='valley'"
         )
+    if method.get("skim", "none") != "none":
+        raise ValueError(
+            "Batch quantitation integrates the stored signal, but this batch's method applies "
+            "rider-peak skimming. Create a batch with skim='none'"
+        )
 
 
-def _check_traces(items: list[dict[str, Any]], window: list[float]) -> None:
+def _check_traces(
+    items: list[dict[str, Any]],
+    window: list[float],
+    istd_window: list[float] | None = None,
+) -> None:
     first = items[0]["trace"]
     for field in _SHARED_FIELDS:
         if any(item["trace"][field] != first[field] for item in items):
@@ -172,6 +215,18 @@ def _check_traces(items: list[dict[str, Any]], window: list[float]) -> None:
             "retention_window extends beyond the recorded signal for batch items: "
             + _items(uncovered)
         )
+    if istd_window is not None:
+        uncovered_istd = [
+            item["ordinal"]
+            for item in items
+            if item["trace"]["axis"][0] > istd_window[0]
+            or item["trace"]["axis"][-1] < istd_window[1]
+        ]
+        if uncovered_istd:
+            raise ValueError(
+                "internal_standard_window extends beyond the recorded signal for batch items: "
+                + _items(uncovered_istd)
+            )
 
 
 def _declared_injections(
@@ -244,7 +299,7 @@ def quantify_batch(
     items, integration = batch["items"], batch["method"]
     _check_frozen_method(integration)
     injections = _declared_injections(items, method)
-    _check_traces(items, method.retention_window)
+    _check_traces(items, method.retention_window, method.internal_standard_window)
 
     spec = method.model_dump(mode="json") | {"injections": injections}
     execute = analysis_runtime.run_worker if worker is None else worker
@@ -262,9 +317,26 @@ def quantify_batch(
     if len(measured) != len(output["injections"]) or set(measured) != {x["ordinal"] for x in items}:
         raise ValueError("The R analysis worker returned an unexpected set of injections")
 
+    calibration = output["calibration"]
+    cov = calibration.get("covariance") or {}
     rows = []
     for item, declared in zip(items, injections, strict=True):
         trace = item["trace"]
+        measured_row = {
+            key: value for key, value in measured[item["ordinal"]].items() if key != "ordinal"
+        }
+        if "concentration_se" not in measured_row and cov:
+            measured_row["concentration_se"] = inverse_regression_concentration_se(
+                measured_row.get("injected_concentration"),
+                slope=calibration["slope"],
+                residual_se=calibration.get("residual_standard_error"),
+                residual_df=calibration.get("residual_degrees_of_freedom"),
+                vcov_intercept=cov.get("intercept"),
+                vcov_slope=cov.get("slope"),
+                vcov_intercept_slope=cov.get("intercept_slope"),
+                weighting=calibration.get("weighting", method.weighting),
+                dilution_factor=declared.get("dilution_factor") or 1.0,
+            )
         rows.append(
             declared
             | {
@@ -276,7 +348,7 @@ def quantify_batch(
                 "source_sha256": item["source_sha256"],
                 "analysis_id": item["analysis_id"],
             }
-            | {key: value for key, value in measured[item["ordinal"]].items() if key != "ordinal"}
+            | measured_row
         )
 
     first = items[0]["trace"]
@@ -287,7 +359,6 @@ def quantify_batch(
             "Standard, qc or blank items failed their acceptance check: "
             f"{_items(failed)}. Concentrations for unknown items are still calculated."
         )
-    calibration = output["calibration"]
     # A declared standard can drop out of the fit when its peak is missing or interfered.
     if (
         calibration["lower_limit"] < calibration["lowest_standard"]

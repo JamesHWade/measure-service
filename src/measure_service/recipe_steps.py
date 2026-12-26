@@ -75,13 +75,19 @@ class Baseline(StrictModel):
     """Subtract a baseline.
 
     `ends` joins the averaged first and last parts of the trace and suits SEC.
-    `als`, `airpls` and `arpls` fit a smooth curve whose stiffness is `stiffness`. `snip` clips peaks over `iterations`. `polynomial` uses `degree`.
+    `als`, `airpls`, `arpls`, `iarpls` and `aspls` fit a smooth curve whose
+    stiffness is `stiffness` (`aspls` also takes `alpha`). `fastchrom` uses
+    `window`. `snip` clips peaks over `iterations`. `polynomial` uses `degree`.
     """
 
     kind: Literal["baseline"]
-    method: Literal["ends", "als", "airpls", "arpls", "snip", "polynomial"]
+    method: Literal[
+        "ends", "als", "airpls", "arpls", "iarpls", "aspls", "fastchrom", "snip", "polynomial"
+    ]
     stiffness: float | None = Field(default=None, gt=0, le=1e12)
     asymmetry: float | None = Field(default=None, gt=0, lt=1)
+    alpha: float | None = Field(default=None, ge=0, le=1)
+    window: int | None = Field(default=None, ge=3, le=5001)
     iterations: int | None = Field(default=None, ge=1, le=1000)
     degree: int | None = Field(default=None, ge=0, le=10)
     end_fraction: float | None = Field(default=None, gt=0, lt=0.5)
@@ -93,17 +99,44 @@ class Baseline(StrictModel):
             "als": {"stiffness", "asymmetry"},
             "airpls": {"stiffness"},
             "arpls": {"stiffness"},
+            "iarpls": {"stiffness"},
+            "aspls": {"stiffness", "alpha"},
+            "fastchrom": {"window"},
             "snip": {"iterations"},
             "polynomial": {"degree"},
         }[self.method]
         given = {
             name
-            for name in ("stiffness", "asymmetry", "iterations", "degree", "end_fraction")
+            for name in (
+                "stiffness",
+                "asymmetry",
+                "alpha",
+                "window",
+                "iterations",
+                "degree",
+                "end_fraction",
+            )
             if getattr(self, name) is not None
         }
         if extra := sorted(given - allowed):
             raise ValueError(f"baseline method {self.method} does not use {', '.join(extra)}")
         return self
+
+
+class Align(StrictModel):
+    """Align retention-time or spectral shifts across traces sharing one grid.
+
+    `shift` applies a single global cross-correlation shift. `icoshift` runs
+    FFT interval-correlated shifting across `intervals` segments while
+    preserving peak areas.
+    """
+
+    kind: Literal["align"]
+    method: Literal["shift", "icoshift"] = "icoshift"
+    intervals: int = Field(default=10, ge=1, le=200)
+    max_shift: int = Field(default=10, ge=1, le=1000)
+    reference: Literal["median", "mean", "first"] = "median"
+    co_shift: bool = True
 
 
 class Smooth(StrictModel):
@@ -146,7 +179,7 @@ class Normalize(StrictModel):
 
 
 Step = Annotated[
-    Trim | Resample | Despike | Baseline | Smooth | Derivative | Normalize,
+    Trim | Resample | Despike | Baseline | Align | Smooth | Derivative | Normalize,
     Field(discriminator="kind"),
 ]
 
@@ -210,11 +243,14 @@ def apply(
         if absent := sorted(wanted - {trace["trace_id"] for trace in traces}):
             raise ValueError(f"The dataset has no trace {absent[0]!r}")
         traces = [trace for trace in traces if trace["trace_id"] in wanted]
-    across = any(isinstance(s, Resample) for s in recipe.steps) or any(
+    across = any(isinstance(s, (Resample, Align)) for s in recipe.steps) or any(
         isinstance(s, Normalize) and s.method == "msc" for s in recipe.steps
     )
     if across and len({trace["axis_unit"] for trace in traces}) != 1:
-        raise ValueError("Resampling and msc need traces with one axis unit")
+        raise ValueError("Resampling, alignment and msc need traces with one axis unit")
+    if any(isinstance(s, Align) for s in recipe.steps):
+        if len(traces) < 2:
+            raise ValueError("align needs at least two traces; select them")
     if any(isinstance(s, Normalize) and s.method == "msc" for s in recipe.steps):
         if len(traces) < 2 or len({(t["channel"], t["signal_unit"]) for t in traces}) != 1:
             raise ValueError("msc needs at least two traces of one channel; select them")

@@ -651,3 +651,51 @@ def test_artifact_size_limit_is_checked_before_output_creation(tmp_path: Path, m
     with pytest.raises(ValueError, match="artifact limit"):
         evidence_report.write_report(bundle, destination)
     assert not destination.exists()
+
+
+def test_report_preserves_sst_saturation_and_deconvolution_peak_fields() -> None:
+    peak = {
+        "peak_id": 1,
+        "location": 2.0,
+        "height": 1.5,
+        "left_base": 1.0,
+        "right_base": 3.0,
+        "area": 1.25,
+        "fwhm": 0.42,
+        "tailing_factor": 1.15,
+        "plates": 4200.0,
+        "resolution": 2.35,
+        "snr": 85.0,
+        "saturated": True,
+        "cluster_id": 2,
+        "fit_model_name": "bemg",
+        "area_basis": "deconvolved_model",
+    }
+    bundle = _bundle(peak=peak)
+    artifacts = evidence_report.render_report(bundle)
+
+    peak_fields, peak_rows = _csv_rows(artifacts["peaks.csv"])
+    for field in (
+        "fwhm",
+        "tailing_factor",
+        "plates",
+        "resolution",
+        "snr",
+        "saturated",
+        "cluster_id",
+        "fit_model_name",
+        "area_basis",
+    ):
+        assert field in peak_fields
+    assert peak_rows[0]["saturated"] == "true"
+    assert peak_rows[0]["cluster_id"] == "2"
+    assert peak_rows[0]["fit_model_name"] == "bemg"
+    assert peak_rows[0]["tailing_factor"] == "1.15"
+
+    report = artifacts["report.html"].decode("utf-8")
+    assert "FWHM (min)" in report
+    assert "Tailing factor (USP)" in report
+    assert "Saturated" in report
+    assert "Fit model" in report
+    assert "bemg" in report
+    assert "true" in report

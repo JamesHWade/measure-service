@@ -55,7 +55,33 @@ _PROVENANCE_HASH_FIELDS = (
 _PEAK_REQUIRED_FIELDS = frozenset(
     {"peak_id", "location", "height", "left_base", "right_base", "area"}
 )
-_PEAK_OPTIONAL_FIELDS = frozenset({"prominence", "area_basis"})
+_PEAK_OPTIONAL_NUMERIC_FIELDS = (
+    "prominence",
+    "fwhm",
+    "width_05",
+    "width_10",
+    "width_base",
+    "tailing_factor",
+    "asymmetry",
+    "plates",
+    "plates_tangent",
+    "plates_foley_dorsey",
+    "resolution",
+    "peak_valley_ratio",
+    "retention_factor",
+    "selectivity",
+    "snr",
+    "snr_mad",
+)
+_PEAK_OPTIONAL_FIELDS = frozenset(
+    {
+        *_PEAK_OPTIONAL_NUMERIC_FIELDS,
+        "area_basis",
+        "saturated",
+        "cluster_id",
+        "fit_model_name",
+    }
+)
 _POINT_FIELDS = frozenset(
     {"sample_index", "axis", "processed_axis", "raw_signal", "processed_signal"}
 )
@@ -499,7 +525,14 @@ def _validate_peaks(peaks: Any) -> list[dict]:
             raise ValueError("peak_id values must be unique")
         seen.add(peak_id)
         normalized_peak = {"peak_id": peak_id}
-        for key in ("location", "height", "left_base", "right_base", "prominence", "area"):
+        for key in (
+            "location",
+            "height",
+            "left_base",
+            "right_base",
+            "area",
+            *_PEAK_OPTIONAL_NUMERIC_FIELDS,
+        ):
             if key not in peak:
                 continue
             value = peak[key]
@@ -509,6 +542,25 @@ def _validate_peaks(peaks: Any) -> list[dict]:
             if not isinstance(area_basis, str) or not area_basis.strip():
                 raise ValueError("peak area_basis must be a nonempty string")
             normalized_peak["area_basis"] = area_basis
+        if "saturated" in peak:
+            saturated = peak["saturated"]
+            if saturated is not None and not isinstance(saturated, bool):
+                raise ValueError("peak saturated must be a boolean or null")
+            normalized_peak["saturated"] = saturated
+        if "cluster_id" in peak:
+            cluster_id = peak["cluster_id"]
+            normalized_peak["cluster_id"] = (
+                None
+                if cluster_id is None
+                else _strict_integer(cluster_id, "peak cluster_id", minimum=1)
+            )
+        if "fit_model_name" in peak:
+            model_name = peak["fit_model_name"]
+            if model_name is not None and (
+                not isinstance(model_name, str) or not model_name.strip()
+            ):
+                raise ValueError("peak fit_model_name must be a nonempty string or null")
+            normalized_peak["fit_model_name"] = model_name
         normalized.append(normalized_peak)
     return normalized
 
