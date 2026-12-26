@@ -90,7 +90,7 @@ def test_production_mcp_filters_tools_and_enforces_runtime_trace_limit(tmp_path,
             )
             assert rejected.isError
             assert "50000" in rejected.content[0].text or "50,000" in rejected.content[0].text
-            assert len(await server.mcp.registered_tools()) == 109
+            assert len(await server.mcp.registered_tools()) == 110
 
     asyncio.run(run())
     assert not (tmp_path / "absent").exists()
@@ -250,7 +250,8 @@ def test_server_without_a_setting_offers_the_core_tools(tmp_path):
         [sys.executable, "-c", code], env=environment, capture_output=True, text=True, check=True
     )
     offered = json.loads(result.stdout)
-    assert len(offered["tools"]) == 26
+    assert len(offered["tools"]) == 27
     assert "measurement_analyze_sec" in offered["tools"]
+    assert "measurement_analyze_sec_mals" in offered["tools"]
     assert "measurement_create_experiment" not in offered["tools"]
     assert "experiments" in offered["off"]

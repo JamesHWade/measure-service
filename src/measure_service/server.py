@@ -49,6 +49,7 @@ from . import (
     recipe_steps,
     result_tables,
     retention,
+    sec_mals,
     tool_catalog,
     vocabularies,
 )
@@ -110,6 +111,7 @@ from .operational_readiness import storage_ready
 from .result_table_models import ResultTableSpec
 from .result_table_parser import preview_result_table
 from .retention import RetentionModelSpec
+from .sec_mals import SECMALSMethod
 from .storage import canonical, connect, db_path, now, registry_connection, sha256
 from .tool_server import ServiceMCP
 
@@ -1800,6 +1802,18 @@ async def measurement_analyze_sec(
         run_worker, {"operation": "sec", "trace": trace, "method": spec}
     )
     return save_analysis(owner, dataset_id, trace_id, "sec", spec, result, digest)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_analyze_sec_mals(
+    dataset_id: str, method: SECMALSMethod, ctx: Context
+) -> dict[str, Any]:
+    """Calculate absolute SEC-MALS molecular-weight averages, multi-angle Rg (Zimm/Debye/Berry), conformation scaling, and ISO GUM uncertainty on aligned concentration and scattering traces."""
+    owner = identity(ctx)
+    dataset, digest = dataset_for(owner, dataset_id)
+    return await asyncio.to_thread(
+        sec_mals.analyze_sec_mals, dataset_id, dataset, digest, method, worker=run_worker
+    )
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
