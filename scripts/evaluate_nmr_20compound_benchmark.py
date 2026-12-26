@@ -1312,7 +1312,7 @@ def main() -> None:
     parser.add_argument(
         "--engines",
         nargs="+",
-        choices=["physics_fallback", "sota_5fold"],
+        choices=["physics_fallback", "sota_5fold", "sota_10fold"],
         default=None,
         help="Engines to evaluate (default: physics_fallback plus sota_5fold if checkpoints ready)",
     )

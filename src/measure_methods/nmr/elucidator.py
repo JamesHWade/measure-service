@@ -252,11 +252,29 @@ def diagnose_candidate_residuals(
     hypotheses: list[dict[str, Any]] = []
     has_aromatic_ring = any(atom.GetIsAromatic() for atom in mol_no_h.GetAtoms())
     has_aza_heteroarene = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[n;r6]"))
+    has_azole_ring = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[n,o,s;r5;a]"))
     has_hydrazone = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[CX3]=[NX2][NX3]"))
     has_imine = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[#6X3]=[NX2][#6]"))
     ring_info = mol_no_h.GetRingInfo()
+    atom_rings = ring_info.AtomRings()
     has_fused_bicycle = any(
         ring_info.NumAtomRings(atom.GetIdx()) >= 2 for atom in mol_no_h.GetAtoms()
+    )
+    has_disjoint_multi_rings = any(
+        not (set(atom_rings[i]) & set(atom_rings[j]))
+        for i in range(len(atom_rings))
+        for j in range(i + 1, len(atom_rings))
+    )
+    has_annulated_tricycle = len(atom_rings) >= 3 and has_fused_bicycle
+    has_multi_ring_linker = any(
+        mol_no_h.HasSubstructMatch(Chem.MolFromSmarts(pat))
+        for pat in (
+            "[#6]-[SX4;!R](=[OX1])(=[OX1])-[NX3H1,OX2;!R]-[#6]",
+            "[#6]-[NX3H1;!R]-[CX3;!R](=[OX1])-[OX2;!R]-[#6]",
+            "[c]-[CH2;!R]-[OX2,SX2,NX3H1;!R]-[c]",
+            "[c]-[CH2;!R]-[CX3;!R](=[OX1])-[c]",
+            "[c]-[CX3;!R](=[OX1])-[CX3H1;!R]=[CX3H1;!R]-[c]",
+        )
     )
     has_multi_subst_ring = any(
         sum(
@@ -270,7 +288,7 @@ def diagnose_candidate_residuals(
             == Chem.BondType.SINGLE
         )
         >= 2
-        for ring in ring_info.AtomRings()
+        for ring in atom_rings
     )
     has_ester = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[CX3](=O)[OX2][#6]"))
     has_amide = mol_no_h.HasSubstructMatch(Chem.MolFromSmarts("[CX3](=O)[NX3][#6]"))
@@ -279,6 +297,8 @@ def diagnose_candidate_residuals(
     aryl_h_errs = [o for o in h1_outliers if 6.3 <= float(o["obs_ppm"]) <= 9.2]
     aryl_c_errs = [o for o in c13_outliers if 105.0 <= float(o["obs_ppm"]) <= 165.0]
     chelated_h_errs = [o for o in h1_outliers if float(o["obs_ppm"]) >= 11.0]
+    aliph_o_h_errs = [o for o in h1_outliers if 3.2 <= float(o["obs_ppm"]) <= 5.2]
+    aliph_c_errs = [o for o in c13_outliers if 5.0 <= float(o["obs_ppm"]) <= 85.0]
     unmatched_hsqc_hmbc = [
         p for p in unmatched_2d_peaks if str(p.get("experiment", "")).upper() in {"HSQC", "HMBC"}
     ]
@@ -294,18 +314,53 @@ def diagnose_candidate_residuals(
                 ),
             }
         )
-    if has_multi_subst_ring and (aryl_h_errs or aryl_c_errs or mult_mismatches):
+    if has_multi_subst_ring and (
+        aryl_h_errs or aryl_c_errs or mult_mismatches or unmatched_hsqc_hmbc
+    ):
         hypotheses.append(
             {
                 "operator": "ring_substituent_exchange",
                 "priority": 1,
                 "rationale": (
                     "Multi-substituted ring residuals suggest pairwise exchange of two "
-                    "exocyclic substituents on the same ring"
+                    "exocyclic substituents across rings"
                 ),
             }
         )
-    if has_aza_heteroarene and (aryl_h_errs or aryl_c_errs or chelated_h_errs):
+    if has_disjoint_multi_rings and (
+        aryl_h_errs or aryl_c_errs or aliph_c_errs or mult_mismatches or unmatched_hsqc_hmbc
+    ):
+        hypotheses.append(
+            {
+                "operator": "cross_ring_substituent_migration",
+                "priority": 1,
+                "rationale": (
+                    "Multi-ring spectral or 2D HSQC/HMBC residuals suggest migrating a pendant "
+                    "substituent from one ring onto an unsubstituted position of another ring"
+                ),
+            }
+        )
+    if has_multi_ring_linker and (
+        aryl_h_errs
+        or aryl_c_errs
+        or aliph_o_h_errs
+        or aliph_c_errs
+        or unmatched_hsqc_hmbc
+        or ir_conflicts
+    ):
+        hypotheses.append(
+            {
+                "operator": "multi_ring_linker_flip",
+                "priority": 1,
+                "rationale": (
+                    "Residuals across a multi-ring sulfonamide, sulfonate, carbamate, "
+                    "methylene-heteroatom, or chalcone linker suggest inverting linker orientation"
+                ),
+            }
+        )
+    if has_aza_heteroarene and (
+        aryl_h_errs or aryl_c_errs or chelated_h_errs or unmatched_hsqc_hmbc
+    ):
         hypotheses.append(
             {
                 "operator": "heteroaryl_nitrogen_walk",
@@ -316,18 +371,40 @@ def diagnose_candidate_residuals(
                 ),
             }
         )
-    if has_fused_bicycle and (aryl_h_errs or aryl_c_errs):
+    if has_azole_ring and (aryl_h_errs or aryl_c_errs or chelated_h_errs or unmatched_hsqc_hmbc):
+        hypotheses.append(
+            {
+                "operator": "azole_heteroatom_walk",
+                "priority": 1,
+                "rationale": (
+                    "5-membered heteroaromatic residuals suggest an azole/benzazole heteroatom "
+                    "positional isomer (e.g., oxazole/isoxazole, imidazole/pyrazole, benzimidazole/indazole)"
+                ),
+            }
+        )
+    if has_fused_bicycle and (aryl_h_errs or aryl_c_errs or aliph_c_errs or unmatched_hsqc_hmbc):
         hypotheses.append(
             {
                 "operator": "fused_bicycle_attachment_walk",
                 "priority": 1,
                 "rationale": (
-                    "Fused bicyclic aromatic residuals suggest relocating an exocyclic "
-                    "substituent across non-fusion bicyclic ring positions"
+                    "Fused bicyclic residuals suggest relocating an exocyclic substituent "
+                    "across non-fusion bicyclic ring positions"
                 ),
             }
         )
-    if has_hydrazone and (aryl_h_errs or aryl_c_errs or chelated_h_errs):
+    if has_annulated_tricycle and (aryl_h_errs or aryl_c_errs or unmatched_hsqc_hmbc):
+        hypotheses.append(
+            {
+                "operator": "fused_ring_annulation_shift",
+                "priority": 2,
+                "rationale": (
+                    "Polycyclic aromatic shift or HMBC residuals suggest linear versus angular "
+                    "ring-fusion annulation isomerism"
+                ),
+            }
+        )
+    if has_hydrazone and (aryl_h_errs or aryl_c_errs or chelated_h_errs or unmatched_hsqc_hmbc):
         hypotheses.append(
             {
                 "operator": "hydrazone_orientation_flip",
@@ -338,7 +415,7 @@ def diagnose_candidate_residuals(
                 ),
             }
         )
-    if has_imine and not has_hydrazone and (aryl_h_errs or aryl_c_errs):
+    if has_imine and not has_hydrazone and (aryl_h_errs or aryl_c_errs or unmatched_hsqc_hmbc):
         hypotheses.append(
             {
                 "operator": "imine_orientation_flip",
@@ -350,9 +427,7 @@ def diagnose_candidate_residuals(
             }
         )
 
-    aliph_o_h_errs = [o for o in h1_outliers if 3.2 <= float(o["obs_ppm"]) <= 5.2]
-    aliph_c_errs = [o for o in c13_outliers if 5.0 <= float(o["obs_ppm"]) <= 85.0]
-    if has_ester and (aliph_o_h_errs or aliph_c_errs or ir_conflicts):
+    if has_ester and (aliph_o_h_errs or aliph_c_errs or ir_conflicts or unmatched_hsqc_hmbc):
         hypotheses.append(
             {
                 "operator": "ester_orientation_flip",
@@ -479,6 +554,7 @@ def _mol_canonical_key(Chem: Any, mol: Any) -> tuple[str, str, str] | None:
     try:
         m_copy = Chem.Mol(mol)
         Chem.SanitizeMol(m_copy)
+        Chem.AssignStereochemistry(m_copy, cleanIt=True, force=True)
         smi = Chem.MolToSmiles(m_copy, isomericSmiles=True, canonical=True)
         ik = Chem.MolToInchiKey(m_copy)
         m_h = Chem.AddHs(m_copy)
@@ -932,64 +1008,340 @@ def _propose_ring_substituent_exchanges(Chem: Any, mol: Any) -> list[tuple[str, 
     return out
 
 
-def _propose_fused_bicycle_attachment_walks(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
-    """Walk an exocyclic substituent across non-fusion cH sites of a fused bicyclic aromatic core."""
+def _propose_azole_heteroatom_walks(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
+    """Enumerate 5-membered aromatic azole/benzazole heteroatom positional isomers.
+
+    Swaps pyridine-like ``=n-`` with unsubstituted ``cH`` inside 5-membered aromatic rings
+    (e.g., oxazole <-> isoxazole, thiazole <-> isothiazole, imidazole <-> pyrazole,
+    benzimidazole <-> indazole, benzoxazole <-> benzisoxazole, 1,2,3- <-> 1,2,4-triazole).
+    """
     out: list[tuple[str, Any]] = []
     ring_info = mol.GetRingInfo()
     atom_rings = ring_info.AtomRings()
-    ar_rings = [
-        set(r)
-        for r in atom_rings
-        if len(r) in {5, 6} and all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in r)
-    ]
-    if len(ar_rings) < 2:
+    ring_count: dict[int, int] = {}
+    for ring in atom_rings:
+        for idx in ring:
+            ring_count[idx] = ring_count.get(idx, 0) + 1
+
+    for ring in atom_rings:
+        if len(ring) != 5:
+            continue
+        if not all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
+            continue
+        aza_n = [
+            i
+            for i in ring
+            if mol.GetAtomWithIdx(i).GetAtomicNum() == 7
+            and mol.GetAtomWithIdx(i).GetDegree() == 2
+            and mol.GetAtomWithIdx(i).GetTotalNumHs() == 0
+            and ring_count.get(i, 0) == 1
+        ]
+        ch_sites = [
+            i
+            for i in ring
+            if mol.GetAtomWithIdx(i).GetAtomicNum() == 6
+            and mol.GetAtomWithIdx(i).GetDegree() == 2
+            and mol.GetAtomWithIdx(i).GetTotalNumHs() == 1
+            and ring_count.get(i, 0) == 1
+        ]
+        if not aza_n or not ch_sites:
+            continue
+        for n_idx in aza_n:
+            for c_idx in ch_sites:
+                rw = Chem.RWMol(mol)
+                rw.GetAtomWithIdx(n_idx).SetAtomicNum(6)
+                rw.GetAtomWithIdx(n_idx).SetNumExplicitHs(0)
+                rw.GetAtomWithIdx(c_idx).SetAtomicNum(7)
+                rw.GetAtomWithIdx(c_idx).SetNumExplicitHs(0)
+                out.append(("azole_heteroatom_walk", rw.GetMol()))
+    return out
+
+
+def _propose_cross_ring_substituent_migrations(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
+    """Migrate a pendant substituent from one ring onto a symmetry-unique open CH of another ring."""
+    out: list[tuple[str, Any]] = []
+    ring_info = mol.GetRingInfo()
+    atom_rings = ring_info.AtomRings()
+    if len(atom_rings) < 2:
         return out
 
-    # Group fused aromatic ring components (two aromatic rings sharing >= 2 atoms)
-    n_ar = len(ar_rings)
-    visited = [False] * n_ar
+    ring_count: dict[int, int] = {}
+    for ring in atom_rings:
+        for idx in ring:
+            ring_count[idx] = ring_count.get(idx, 0) + 1
+
+    all_ring_atoms = set(ring_count)
+    ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
+    rings_meta: list[tuple[set[int], bool, list[tuple[int, int]], list[int]]] = []
+
+    for ring in atom_rings:
+        if len(ring) not in {5, 6}:
+            continue
+        r_set = set(ring)
+        is_ar = all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in r_set)
+        pendants: list[tuple[int, int]] = []
+        free_sites: list[int] = []
+        seen_free_ranks: set[int] = set()
+        for idx in sorted(r_set):
+            if ring_count.get(idx, 0) > 1:
+                continue
+            a = mol.GetAtomWithIdx(idx)
+            if a.GetAtomicNum() != 6:
+                continue
+            if a.GetTotalNumHs() >= 1 and ranks[idx] not in seen_free_ranks:
+                free_sites.append(idx)
+                seen_free_ranks.add(ranks[idx])
+            for nb in a.GetNeighbors():
+                n_idx = nb.GetIdx()
+                if n_idx in r_set:
+                    continue
+                b = mol.GetBondBetweenAtoms(idx, n_idx)
+                if b is None or b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
+                    continue
+                rw_chk = Chem.RWMol(mol)
+                rw_chk.RemoveBond(idx, n_idx)
+                frags = Chem.GetMolFrags(rw_chk)
+                if len(frags) != 2:
+                    continue
+                sub_frag = next((set(f) for f in frags if n_idx in f), set())
+                if sub_frag & all_ring_atoms:
+                    continue
+                pendants.append((idx, n_idx))
+        rings_meta.append((r_set, is_ar, pendants, free_sites))
+
+    for i_src, (r_src, ar_src, pendants, _) in enumerate(rings_meta):
+        if not pendants:
+            continue
+        for i_dst, (r_dst, ar_dst, _, free_sites) in enumerate(rings_meta):
+            if i_src == i_dst or (r_src & r_dst) or ar_src != ar_dst or not free_sites:
+                continue
+            for src_r, exo_idx in pendants:
+                b_old = mol.GetBondBetweenAtoms(src_r, exo_idx)
+                for dst_r in free_sites:
+                    rw = Chem.RWMol(mol)
+                    rw.RemoveBond(src_r, exo_idx)
+                    rw.AddBond(dst_r, exo_idx, Chem.BondType.SINGLE)
+                    for idx_touch in (src_r, dst_r):
+                        a_t = rw.GetAtomWithIdx(idx_touch)
+                        if a_t.GetAtomicNum() == 6:
+                            a_t.SetNoImplicit(False)
+                            a_t.SetNumExplicitHs(0)
+                            a_t.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                    _preserve_bond_dir(
+                        Chem, b_old, src_r, rw.GetBondBetweenAtoms(dst_r, exo_idx), dst_r
+                    )
+                    out.append(("cross_ring_substituent_migration", rw.GetMol()))
+                    if len(out) >= 24:
+                        return out
+    return out
+
+
+def _propose_multi_ring_linker_flips(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
+    """Invert unsymmetrical linkers bridging multi-ring/heavy scaffolds.
+
+    Covers sulfonamides (R1-SO2-NH-R2), sulfonates (R1-SO2-O-R2), carbamates
+    (R1-NH-C(=O)-O-R2), diaryl methylene-heteroatom/carbonyl spacers
+    (Ar1-CH2-X-Ar2), and chalcones (Ar1-C(=O)-CH=CH-Ar2).
+    """
+    out: list[tuple[str, Any]] = []
+    # (smarts, end_a_idx_in_match, anchor_a_idx, anchor_b_idx, end_b_idx)
+    linker_specs = (
+        ("[#6:0]-[SX4;!R:1](=[OX1])(=[OX1])-[NX3H1;!R:2]-[#6:3]", 0, 1, 4, 5),
+        ("[#6:0]-[SX4;!R:1](=[OX1])(=[OX1])-[OX2;!R:2]-[#6:3]", 0, 1, 4, 5),
+        ("[#6:0]-[NX3H1;!R:1]-[CX3;!R:2](=[OX1])-[OX2;!R:3]-[#6:4]", 0, 1, 4, 5),
+        ("[c:0]-[CH2;!R:1]-[OX2,SX2,NX3H1;!R:2]-[c:3]", 0, 1, 2, 3),
+        ("[c:0]-[CH2;!R:1]-[CX3;!R:2](=[OX1])-[c:3]", 0, 1, 2, 4),
+        ("[c:0]-[CX3;!R:1](=[OX1])-[CX3H1;!R:2]=[CX3H1;!R:3]-[c:4]", 0, 1, 4, 5),
+    )
+    for smarts, ia, anc_a, anc_b, ib in linker_specs:
+        q = Chem.MolFromSmarts(smarts)
+        if q is None:
+            continue
+        for match in mol.GetSubstructMatches(q):
+            r1 = match[ia]
+            a_end = match[anc_a]
+            b_end = match[anc_b]
+            r2 = match[ib]
+            if r1 == r2:
+                continue
+            b1 = mol.GetBondBetweenAtoms(r1, a_end)
+            b2 = mol.GetBondBetweenAtoms(b_end, r2)
+            if b1 is None or b2 is None or b1.IsInRing() or b2.IsInRing():
+                continue
+            rw = Chem.RWMol(mol)
+            rw.RemoveBond(r1, a_end)
+            rw.RemoveBond(b_end, r2)
+            rw.AddBond(r2, a_end, Chem.BondType.SINGLE)
+            rw.AddBond(b_end, r1, Chem.BondType.SINGLE)
+            _preserve_bond_dir(Chem, b2, b_end, rw.GetBondBetweenAtoms(b_end, r1), b_end)
+            _preserve_bond_dir(Chem, b1, a_end, rw.GetBondBetweenAtoms(r2, a_end), a_end)
+            out.append(("multi_ring_linker_flip", rw.GetMol()))
+    return out
+
+
+def _propose_fused_ring_annulation_shifts(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
+    """Enumerate linear <-> angular annulation isomers on fused polycyclic aromatic scaffolds."""
+    out: list[tuple[str, Any]] = []
+    ring_info = mol.GetRingInfo()
+    atom_rings = [
+        list(r)
+        for r in ring_info.AtomRings()
+        if len(r) in {5, 6} and all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in r)
+    ]
+    if len(atom_rings) < 3:
+        return out
+
+    ring_sets = [set(r) for r in atom_rings]
+    ring_count: dict[int, int] = {}
+    for rs in ring_sets:
+        for idx in rs:
+            ring_count[idx] = ring_count.get(idx, 0) + 1
+
+    try:
+        kek = Chem.Mol(mol)
+        Chem.Kekulize(kek, clearAromaticFlags=True)
+    except Exception:
+        return out
+
+    for t_idx, term_set in enumerate(ring_sets):
+        # Identify terminal ring fused along exactly one 2-atom edge to exactly one central ring
+        shared_neighbors = [
+            (m_idx, term_set & ring_sets[m_idx])
+            for m_idx in range(len(ring_sets))
+            if m_idx != t_idx and len(term_set & ring_sets[m_idx]) >= 2
+        ]
+        if len(shared_neighbors) != 1:
+            continue
+        m_idx, shared = shared_neighbors[0]
+        if len(shared) != 2:
+            continue
+        u, v = sorted(shared)
+        mid_set = ring_sets[m_idx]
+        if mol.GetBondBetweenAtoms(u, v) is None:
+            continue
+        # Only shift across an adjacent non-fusion cH on the middle ring
+        term_outer = term_set - shared
+        for pivot, detach in ((u, v), (v, u)):
+            # Find term_outer neighbor attached to detach
+            detach_nbs = [
+                nb.GetIdx()
+                for nb in mol.GetAtomWithIdx(detach).GetNeighbors()
+                if nb.GetIdx() in term_outer
+            ]
+            if len(detach_nbs) != 1:
+                continue
+            outer_end = detach_nbs[0]
+            # Find adjacent unsubstituted non-fusion cH on middle ring bonded to pivot
+            for nb in mol.GetAtomWithIdx(pivot).GetNeighbors():
+                w = nb.GetIdx()
+                if w == detach or w not in mid_set or ring_count.get(w, 0) != 1:
+                    continue
+                wa = mol.GetAtomWithIdx(w)
+                if wa.GetAtomicNum() != 6 or wa.GetTotalNumHs() != 1:
+                    continue
+                rw = Chem.RWMol(kek)
+                old_b = rw.GetBondBetweenAtoms(detach, outer_end)
+                if old_b is None:
+                    continue
+                old_bt = old_b.GetBondType()
+                rw.RemoveBond(detach, outer_end)
+                rw.AddBond(w, outer_end, old_bt)
+                # Ensure clean valence on moved junction carbons before sanitization/aromatization
+                for idx_touch in (detach, w, pivot, outer_end):
+                    a_t = rw.GetAtomWithIdx(idx_touch)
+                    a_t.SetIsAromatic(False)
+                    if a_t.GetAtomicNum() == 6:
+                        a_t.SetNoImplicit(False)
+                        a_t.SetNumExplicitHs(0)
+                # Try both kekule placements on the middle ring if direct sanitization fails
+                cand = rw.GetMol()
+                try:
+                    Chem.SanitizeMol(cand)
+                    out.append(("fused_ring_annulation_shift", cand))
+                except Exception:
+                    try:
+                        # Re-perceive aromaticity from conjugated sp2 carbon connectivity
+                        rw2 = Chem.RWMol(mol)
+                        rw2.RemoveBond(detach, outer_end)
+                        rw2.AddBond(w, outer_end, Chem.BondType.AROMATIC)
+                        for idx_touch in (detach, w):
+                            a_t = rw2.GetAtomWithIdx(idx_touch)
+                            if a_t.GetAtomicNum() == 6:
+                                a_t.SetNoImplicit(False)
+                                a_t.SetNumExplicitHs(0)
+                        c2 = rw2.GetMol()
+                        Chem.SanitizeMol(c2)
+                        out.append(("fused_ring_annulation_shift", c2))
+                    except Exception:
+                        continue
+    return out
+
+
+def _propose_fused_bicycle_attachment_walks(Chem: Any, mol: Any) -> list[tuple[str, Any]]:
+    """Walk an exocyclic substituent across non-fusion carbons of any fused ring system."""
+    out: list[tuple[str, Any]] = []
+    ring_info = mol.GetRingInfo()
+    atom_rings = [set(r) for r in ring_info.AtomRings() if len(r) in {5, 6}]
+    if len(atom_rings) < 2:
+        return out
+
+    # Group fused ring components (rings sharing >= 2 atoms), covering aromatic,
+    # partially saturated (tetralin/chromane/indane), and alicyclic bicycles.
+    n_r = len(atom_rings)
+    visited = [False] * n_r
     components: list[set[int]] = []
     fusion_atoms: set[int] = set()
-    for i in range(n_ar):
-        for j in range(i + 1, n_ar):
-            shared = ar_rings[i] & ar_rings[j]
+    for i in range(n_r):
+        for j in range(i + 1, n_r):
+            shared = atom_rings[i] & atom_rings[j]
             if len(shared) >= 2:
                 fusion_atoms.update(shared)
-    for i in range(n_ar):
+    for i in range(n_r):
         if visited[i]:
             continue
-        comp = set(ar_rings[i])
+        comp = set(atom_rings[i])
         stack = [i]
         visited[i] = True
         ring_cnt = 1
         while stack:
             cur = stack.pop()
-            for nxt in range(n_ar):
-                if not visited[nxt] and len(ar_rings[cur] & ar_rings[nxt]) >= 2:
+            for nxt in range(n_r):
+                if not visited[nxt] and len(atom_rings[cur] & atom_rings[nxt]) >= 2:
                     visited[nxt] = True
-                    comp.update(ar_rings[nxt])
+                    comp.update(atom_rings[nxt])
                     stack.append(nxt)
                     ring_cnt += 1
         if ring_cnt >= 2:
             components.append(comp)
 
     for comp in components:
-        ch_sites = [
+        ar_ch_sites = [
             idx
             for idx in comp
             if idx not in fusion_atoms
             and mol.GetAtomWithIdx(idx).GetAtomicNum() == 6
+            and mol.GetAtomWithIdx(idx).GetIsAromatic()
             and mol.GetAtomWithIdx(idx).GetDegree() == 2
             and mol.GetAtomWithIdx(idx).GetTotalNumHs() == 1
         ]
-        if not ch_sites:
-            continue
-        attachments: list[tuple[int, int]] = []
+        sp3_ch_sites = [
+            idx
+            for idx in comp
+            if idx not in fusion_atoms
+            and mol.GetAtomWithIdx(idx).GetAtomicNum() == 6
+            and (not mol.GetAtomWithIdx(idx).GetIsAromatic())
+            and mol.GetAtomWithIdx(idx).GetHybridization() == Chem.HybridizationType.SP3
+            and mol.GetAtomWithIdx(idx).GetTotalNumHs() >= 1
+        ]
+        attachments: list[tuple[int, int, bool]] = []
         for idx in comp:
             if idx in fusion_atoms:
                 continue
             a = mol.GetAtomWithIdx(idx)
             if a.GetAtomicNum() != 6:
+                continue
+            is_ar = bool(a.GetIsAromatic())
+            if not is_ar and a.GetHybridization() != Chem.HybridizationType.SP3:
                 continue
             exo = [
                 nb.GetIdx()
@@ -999,14 +1351,25 @@ def _propose_fused_bicycle_attachment_walks(Chem: Any, mol: Any) -> list[tuple[s
                 and mol.GetBondBetweenAtoms(idx, nb.GetIdx()).GetBondType() == Chem.BondType.SINGLE
             ]
             if len(exo) == 1:
-                attachments.append((idx, exo[0]))
-        for src_c, exo_idx in attachments:
-            for dst_c in ch_sites:
+                attachments.append((idx, exo[0], is_ar))
+        for src_c, exo_idx, is_ar in attachments:
+            dst_sites = ar_ch_sites if is_ar else sp3_ch_sites
+            b_old = mol.GetBondBetweenAtoms(src_c, exo_idx)
+            for dst_c in dst_sites:
                 if dst_c == src_c:
                     continue
                 rw = Chem.RWMol(mol)
                 rw.RemoveBond(src_c, exo_idx)
                 rw.AddBond(dst_c, exo_idx, Chem.BondType.SINGLE)
+                for idx_touch in (src_c, dst_c):
+                    a_t = rw.GetAtomWithIdx(idx_touch)
+                    if a_t.GetAtomicNum() == 6:
+                        a_t.SetNoImplicit(False)
+                        a_t.SetNumExplicitHs(0)
+                        a_t.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                _preserve_bond_dir(
+                    Chem, b_old, src_c, rw.GetBondBetweenAtoms(dst_c, exo_idx), dst_c
+                )
                 out.append(("fused_bicycle_attachment_walk", rw.GetMol()))
     return out
 
@@ -1321,9 +1684,13 @@ def propose_structural_refinements(
     for op_name, cand_mol in (
         _propose_ring_positional_swaps(Chem, seed_mol)
         + _propose_ring_substituent_exchanges(Chem, seed_mol)
+        + _propose_cross_ring_substituent_migrations(Chem, seed_mol)
         + _propose_heteroaryl_nitrogen_walks(Chem, seed_mol)
+        + _propose_azole_heteroatom_walks(Chem, seed_mol)
         + _propose_fused_bicycle_attachment_walks(Chem, seed_mol)
+        + _propose_fused_ring_annulation_shifts(Chem, seed_mol)
         + _propose_ring_heteroatom_rearrangements(Chem, seed_mol)
+        + _propose_multi_ring_linker_flips(Chem, seed_mol)
         + _propose_ester_and_amide_flips(Chem, seed_mol)
         + _propose_hydrazone_and_imine_flips(Chem, seed_mol)
         + _propose_alkyl_branching_and_slides(Chem, seed_mol)

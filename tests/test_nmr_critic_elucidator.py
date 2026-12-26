@@ -708,3 +708,116 @@ def test_combining_1h_and_13c_spectra_rejects_unlinked_or_mismatched_specimens(
                     max_rounds=0,
                 ),
             )
+
+
+@pytest.mark.nmr_backend
+def test_multi_ring_scaffold_refinement_operators_and_2d_guided_closed_loop():
+    Chem = pytest.importorskip("rdkit.Chem")
+    pytest.importorskip("scipy")
+
+    # 1. Cross-ring substituent migration (diaryl ketone: 4-Cl-Ph-CO-2-Py -> Ph-CO-5-Cl-2-Py)
+    props_cr = propose_structural_refinements(
+        "O=C(c1ccc(Cl)cc1)c1ccccn1", max_proposals=40, include_stereoisomers=False
+    )
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("O=C(c1ccccc1)c1ccc(Cl)cn1")) in {
+        p["inchikey_27"] for p in props_cr
+    }
+
+    # 2. 5-membered azole/benzazole heteroatom walks
+    for seed, target in (
+        ("c1ccc2[nH]cnc2c1", "c1ccc2[nH]ncc2c1"),  # benzimidazole -> indazole
+        ("c1cocn1", "c1conc1"),  # oxazole -> isoxazole
+        ("c1cscn1", "c1csnc1"),  # thiazole -> isothiazole
+    ):
+        props_az = propose_structural_refinements(
+            seed, max_proposals=20, include_stereoisomers=False
+        )
+        assert Chem.MolToInchiKey(Chem.MolFromSmiles(target)) in {
+            p["inchikey_27"] for p in props_az
+        }
+
+    # 3. Multi-ring unsymmetrical linker flips (sulfonamide, sulfonate, carbamate, benzyl ether, chalcone)
+    for seed, target in (
+        ("O=S(=O)(Nc1cccnc1)c1ccccc1", "O=S(=O)(Nc1ccccc1)c1cccnc1"),
+        ("O=S(=O)(Oc1cccnc1)c1ccccc1", "O=S(=O)(Oc1ccccc1)c1cccnc1"),
+        ("O=C(Nc1ccccc1)Oc1cccnc1", "O=C(Nc1cccnc1)Oc1ccccc1"),
+        ("c1ccc(COc2cccnc2)cc1", "c1ccc(OCc2cccnc2)cc1"),
+        ("O=C(/C=C/c1cccnc1)c1ccccc1", "O=C(/C=C/c1ccccc1)c1cccnc1"),
+    ):
+        props_lk = propose_structural_refinements(
+            seed, max_proposals=40, include_stereoisomers=False
+        )
+        assert Chem.MolToInchiKey(Chem.MolFromSmiles(target)) in {
+            p["inchikey_27"] for p in props_lk
+        }
+
+    # 4. Partially saturated fused bicycle walk (2-methylchromane -> 3-methylchromane)
+    props_ch = propose_structural_refinements(
+        "CC1CCc2ccccc2O1", max_proposals=30, include_stereoisomers=False
+    )
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("CC1COc2ccccc2C1")) in {
+        p["inchikey_27"] for p in props_ch
+    }
+
+    # 5. Linear <-> angular polycyclic annulation shift (anthracene -> phenanthrene)
+    props_an = propose_structural_refinements(
+        "c1ccc2cc3ccccc3cc2c1", max_proposals=20, include_stereoisomers=False
+    )
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles("c1ccc2c(c1)ccc1ccccc12")) in {
+        p["inchikey_27"] for p in props_an
+    }
+
+    # 6. 2D HMBC-guided closed-loop search recovers target multi-ring benzyl ether orientation
+    from measure_methods.nmr.forward import simulate_nmr_1d_2d
+    from measure_methods.nmr.solvents import resolve_solvent
+
+    cdcl3, _ = resolve_solvent("CDCl3")
+    true_smi = "c1ccc(COc2cccnc2)cc1"  # 3-(benzyloxy)pyridine
+    wrong_smi = "c1ccc(OCc2cccnc2)cc1"  # 3-(phenoxymethyl)pyridine
+    sim_true = simulate_nmr_1d_2d(
+        true_smi, solvent=cdcl3, engine="physics_fallback", include_2d=True
+    )
+    obs_1h = [
+        {
+            "shift_ppm": g["shift_ppm"],
+            "multiplicity": g["multiplicity"],
+            "integral_h": float(g["n_protons"]),
+        }
+        for g in sim_true["predicted_1h"]
+    ]
+    obs_13c = [float(g["shift_ppm"]) for g in sim_true["predicted_13c"]]
+    hmbc_peaks = [
+        {"f2_ppm": pk["f2_1h_ppm"], "f1_ppm": pk["f1_13c_ppm"]}
+        for pk in sim_true["correlations_2d"]["hmbc"]
+    ]
+    diag = diagnose_candidate_residuals(
+        wrong_smi,
+        solvent_name="CDCl3",
+        formula="C12H11NO",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        measured_2d_planes=[
+            {"plane_id": "hmbc-1", "experiment": "HMBC", "cross_peaks": hmbc_peaks}
+        ],
+        engine="physics_fallback",
+    )
+    assert "multi_ring_linker_flip" in [h["operator"] for h in diag["actionable_hypotheses"]]
+
+    loop = elucidate_closed_loop(
+        seed_structures=[{"label": "wrong_linker", "structure": wrong_smi}],
+        solvent_name="CDCl3",
+        formula="C12H11NO",
+        experimental_1h_peaks=obs_1h,
+        experimental_13c_peaks=obs_13c,
+        measured_2d_planes=[
+            {"plane_id": "hmbc-1", "experiment": "HMBC", "cross_peaks": hmbc_peaks}
+        ],
+        engine="physics_fallback",
+        max_rounds=2,
+        beam_width=2,
+        include_stereoisomers=False,
+    )
+    assert Chem.MolToInchiKey(Chem.MolFromSmiles(loop["final_top1_smiles"])) == Chem.MolToInchiKey(
+        Chem.MolFromSmiles(true_smi)
+    )
+    assert loop["score_gain"] > 5.0

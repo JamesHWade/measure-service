@@ -378,7 +378,10 @@ def main() -> None:
 
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote manifest: {manifest_path}")
-    print(f"Set MEASURE_NMR_CHECKPOINT_DIR={out_dir} to activate engine='sota_5fold'.")
+    print(
+        f"Set MEASURE_NMR_CHECKPOINT_DIR={out_dir} to activate engine='sota_5fold' "
+        "(and engine='sota_10fold' when H, C, and All ensembles are downloaded)."
+    )
 
 
 if __name__ == "__main__":

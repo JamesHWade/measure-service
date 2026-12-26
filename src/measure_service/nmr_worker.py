@@ -18,7 +18,10 @@ from measure_methods.nmr.forward import SUPPORTED_FORWARD_ENGINES
 from measure_methods.nmr.gates import evaluate_25_gates, standardize_structure
 from measure_methods.nmr.isolation import audit_no_network_or_db_imports, blind_file_isolation
 from measure_methods.nmr.multimodal import verify_multimodal_candidate_pool
-from measure_methods.nmr.nmrnet import inspect_sota_5fold_checkpoints
+from measure_methods.nmr.nmrnet import (
+    inspect_sota_5fold_checkpoints,
+    inspect_sota_10fold_checkpoints,
+)
 from measure_methods.nmr.scoring import (
     compare_isomers_mcs_parity,
     predict_2d_discriminators,
@@ -40,6 +43,7 @@ def _package_version(name: str) -> str | None:
 
 def _capabilities() -> dict[str, Any]:
     sota_status = inspect_sota_5fold_checkpoints()
+    sota10_status = inspect_sota_10fold_checkpoints()
     violations = audit_no_network_or_db_imports() + audit_no_network_or_db_imports(
         Path(__file__).resolve()
     )
@@ -58,6 +62,9 @@ def _capabilities() -> dict[str, Any]:
         "sota_5fold_available": sota_status.available,
         "sota_5fold_status": sota_status.reason,
         "sota_5fold_checkpoints": sota_status.as_dict(),
+        "sota_10fold_available": sota10_status.available,
+        "sota_10fold_status": sota10_status.reason,
+        "sota_10fold_checkpoints": sota10_status.as_dict(),
         "n_solvents": len(list_solvents()),
         "solvents": list_solvents(),
         "blind_isolation_audit_clean": len(violations) == 0,
