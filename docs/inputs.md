@@ -192,3 +192,10 @@ input because no original delimited text exists.
 
 A repeated dataset-registration call creates a new ID. Input digests support
 comparison; they do not make registration idempotent.
+
+### Local import consistency
+
+The service checks file sizes and hashes each source before and after reading.
+For a vendor run this includes every detector file, even if only some channels
+are requested. A changed file set, a changed digest or a reader digest that
+disagrees aborts the entire import. Wait for the export to finish before retrying.
