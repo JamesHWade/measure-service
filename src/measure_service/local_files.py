@@ -172,22 +172,31 @@ def resolve(name: str, roots: dict[str, Path]) -> Path:
         raise refused
     if path.is_dir() and not _is_run_folder(path):
         raise ValueError(f"{name!r} is a folder; name the runs inside it")
-    if path.is_dir():
-        _require_contained(path, name)
-    elif not path.is_file():
+    if not path.is_dir() and not path.is_file():
         raise refused
     return path
 
 
-def _require_contained(folder: Path, name: str) -> None:
-    """Refuse a run folder with a link in it, which could lead anywhere."""
-    for scanned, (parent, folders, files) in enumerate(os.walk(folder)):
+def _run_manifest(path: Path, name: str) -> dict[Path, str]:
+    """Check the complete input set, including detector files with no returned curve."""
+    if path.is_file():
+        return {path: _sha256(path)}
+
+    def unreadable(error: OSError) -> None:
+        raise ValueError(f"{name!r} contains an unreadable folder") from error
+
+    members = []
+    for scanned, (parent, folders, files) in enumerate(os.walk(path, onerror=unreadable)):
         for item in (*folders, *files):
             member = Path(parent, item)
             if member.is_symlink() or not (member.is_dir() or member.is_file()):
-                raise ValueError(f"{name!r} contains a link or special file and was not read")
-        if scanned > MAX_SCANNED:
-            raise ValueError(f"{name!r} has too many folders")
+                raise ValueError(
+                    f"{name!r} contains a link or special file that may point outside the requested run"
+                )
+        members.extend(Path(parent, file) for file in files)
+        if scanned + len(members) > MAX_SCANNED:
+            raise ValueError(f"{name!r} has too many files or folders")
+    return {member: _sha256(member) for member in members}
 
 
 def list_files(folder: str | None, pattern: str | None, limit: int) -> dict[str, Any]:
@@ -283,9 +292,7 @@ def read_dataset(
     """Read files through the R readers and return a dataset with its source manifest."""
     roots = _require_roots()
     paths = [resolve(name, roots) for name in request.files]
-    for path in paths:
-        if path.is_file():
-            _sha256(path)  # Refuses oversized files before R starts.
+    manifests = [_run_manifest(path, name) for path, name in zip(paths, request.files, strict=True)]
     result = worker(
         {
             "operation": "read_local_files",
@@ -300,7 +307,11 @@ def read_dataset(
     receipts: list[dict[str, Any]] = []
     ids = _unique_stems(request.files)
     kept: set[str] = set()
-    for name, path, injection, run in zip(request.files, paths, ids, result["runs"], strict=True):
+    for name, path, injection, run, manifest in zip(
+        request.files, paths, ids, result["runs"], manifests, strict=True
+    ):
+        if resolve(name, roots) != path or _run_manifest(path, name) != manifest:
+            raise ValueError(f"{name} changed while it was read; nothing was stored")
         for curve in run["curves"]:
             channel = curve["channel"]
             if request.channels is not None and channel not in request.channels:
@@ -317,9 +328,9 @@ def read_dataset(
                 )
             # The reader and the service must have seen the same bytes.
             source = (path.parent / curve["source_name"]).resolve()
-            if path != source and path not in source.parents:
+            if source not in manifest:
                 raise ValueError("The reader reported a source outside the requested run")
-            digest = _sha256(source)
+            digest = manifest[source]
             if digest != curve["source_sha256"]:
                 raise ValueError(f"{name} changed while it was read; nothing was stored")
             axis, signal = curve["axis"], curve["signal"]

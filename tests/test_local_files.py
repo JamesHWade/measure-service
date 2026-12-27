@@ -294,3 +294,51 @@ def test_agilent_run_folders_are_read_with_their_detector_digests(tmp_path, monk
     assert len(dataset.traces) == 10
     assert {trace.signal_unit for trace in dataset.traces} == {"mAU"}
     assert all(receipt["file"].endswith("dad1A.ch") for receipt in receipts)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_replacement_between_conversion_and_digest_aborts_import(runs, folder):
+    path = runs / ("blank.D/dad1A.ch" if folder else "a.csv")
+    request = _request(files=["runs/blank.D"], text=None) if folder else _request()
+
+    def worker(payload):
+        curve = _curve(path, source_name=str(path.relative_to(runs)))
+        path.write_text("time,ri\n1,0\n2,7\n3,0\n")
+        curve["source_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return {"runs": [{"curves": [curve]}]}
+
+    with pytest.raises(ValueError, match="changed while it was read"):
+        local_files.read_dataset(request, worker)
+
+
+def test_detector_manifest_checks_all_members_once_per_phase(runs, monkeypatch):
+    folder = runs / "blank.D"
+    a, b = folder / "dad1A.ch", folder / "dad1B.ch"
+    b.write_bytes(b"second")
+    curves = [
+        _curve(p, channel=ch, source_name=str(p.relative_to(runs)))
+        for p, ch in [(a, "uv210"), (a, "uv254"), (b, "ri")]
+    ]
+    request = _request(files=["runs/blank.D"], text=None)
+    hashes = []
+    real_hash = local_files._sha256
+
+    def digest(path):
+        hashes.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(local_files, "_sha256", digest)
+    _, _, receipts = local_files.read_dataset(request, lambda _: {"runs": [{"curves": curves}]})
+    assert hashes.count(a) == hashes.count(b) == 2
+    assert [r["source_sha256"] for r in receipts] == [c["source_sha256"] for c in curves]
+
+    def worker(payload):
+        (folder / "new.ch").write_bytes(b"late")
+        return {"runs": [{"curves": curves}]}
+
+    with pytest.raises(ValueError, match="changed while it was read"):
+        local_files.read_dataset(request, worker)
+
+    monkeypatch.setattr(local_files, "MAX_FILE_BYTES", 2)
+    with pytest.raises(ValueError, match="byte limit"):
+        local_files.read_dataset(request, lambda _: pytest.fail("oversized member reached R"))
