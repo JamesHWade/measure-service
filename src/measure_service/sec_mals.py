@@ -79,9 +79,12 @@ class SECMALSMethod(StrictModel):
         default=None,
         description="Optional per-angle photodiode normalization factors matching `angles`.",
     )
-    concentration_unit: Literal["mg/mL", "g/mL"] = Field(
-        default="mg/mL",
-        description="Concentration unit of the concentration trace (`mg/mL` or `g/mL`).",
+    concentration_unit: Literal["mg/mL", "g/mL"] | None = Field(
+        default=None,
+        description=(
+            "Defaults to the concentration trace signal_unit (mg/mL or g/mL). "
+            "If supplied, it must agree. Convert raw detector response to mass concentration first."
+        ),
     )
     integration_range: Annotated[list[float], Field(min_length=2, max_length=2)] | None = Field(
         default=None,
@@ -148,6 +151,8 @@ class SECMALSMethod(StrictModel):
         n_ang = len(self.angles)
         if len(self.scattering_trace_ids) != n_ang:
             raise ValueError("scattering_trace_ids and angles must have identical lengths")
+        if self.concentration_trace_id in self.scattering_trace_ids:
+            raise ValueError("The concentration trace cannot also supply scattering")
         if len(set(self.scattering_trace_ids)) != n_ang:
             raise ValueError("scattering_trace_ids must not contain duplicates")
         if any(not math.isfinite(a) or a <= 0.0 or a >= 180.0 for a in self.angles):
@@ -217,7 +222,14 @@ def analyze_sec_mals(
                 "All concentration and scattering traces must share identical elution coordinates"
             )
 
+    unit = conc_trace.get("signal_unit")
+    if unit not in ("mg/mL", "g/mL"):
+        raise ValueError("The concentration trace must declare signal_unit mg/mL or g/mL")
+    if method.concentration_unit is not None and method.concentration_unit != unit:
+        raise ValueError("concentration_unit conflicts with the concentration trace signal_unit")
+
     spec = method.model_dump(mode="json")
+    spec["concentration_unit"] = unit
     execute = analysis_runtime.run_worker if worker is None else worker
     result = execute(
         {
