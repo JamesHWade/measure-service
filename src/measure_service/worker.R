@@ -1725,13 +1725,19 @@ analyze <- function(input) {
       mals_args$dn_dc_in_concentration <- isTRUE(method$dn_dc_in_concentration)
     }
     rec <- do.call(measure.sec::step_sec_mals, mals_args)
-    rec <- measure.sec::step_sec_mw_averages(
-      rec,
+    averages <- list(
+      recipe = rec,
       measures = "conc",
       mw_col = "mw_mals",
       integration_range = limits,
       include_uncertainty = TRUE
     )
+    if (
+      "include_budget" %in% names(formals(measure.sec::step_sec_mw_averages))
+    ) {
+      averages$include_budget <- TRUE
+    }
+    rec <- do.call(measure.sec::step_sec_mw_averages, averages)
     trained <- recipes::prep(rec)
     out <- recipes::bake(trained, new_data = NULL)
 
@@ -1776,18 +1782,8 @@ analyze <- function(input) {
       }
     )
 
-    budget_df <- NULL
-    if (
-      "measure_sec_uncertainty_budget" %in% getNamespaceExports("measure.sec")
-    ) {
-      budget_df <- as.data.frame(measure.sec::measure_sec_uncertainty_budget(
-        dn_dc_rel_error = as.numeric(method$dn_dc_rel_error),
-        calibration_constant_rel_error = as.numeric(
-          method$calibration_constant_rel_error
-        ),
-        injection_mass_rel_error = as.numeric(method$injection_mass_rel_error),
-        dn_dc_in_concentration = isTRUE(method$dn_dc_in_concentration)
-      ))
+    budget_df <- if ("mw_uncertainty_budget" %in% names(out)) {
+      out$mw_uncertainty_budget[[1L]]
     }
 
     conformation <- NULL
@@ -1849,12 +1845,12 @@ analyze <- function(input) {
     notes <- c(
       "Absolute molar mass from SEC-MALS does not depend on polymer calibration standards, but depends directly on dn/dc, laser wavelength, solvent refractive index, and light-scattering calibration constants.",
       "Supplied concentration and scattering traces are assumed baseline-corrected and inter-detector delay aligned.",
-      "Multiplicative calibration uncertainties (dn/dc, LS constant, injected mass) cancel in dispersity (Mw/Mn) while contributing to absolute Mn, Mw, and Mz."
+      "Only errors that scale Mn and Mw equally cancel in dispersity. Slice-dependent sensitivities can leave a residual contribution."
     )
-    if (is.null(cal_const)) {
+    if (is.null(budget_df)) {
       notes <- c(
         notes,
-        "No calibration_constants were supplied; molecular-weight outputs are relative/uncalibrated."
+        "The installed measure.sec returned no propagated uncertainty budget."
       )
     }
 

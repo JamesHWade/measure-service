@@ -138,6 +138,10 @@ def test_sec_mals_rejects_misaligned_or_non_sec_traces():
         formalism="zimm",
         baseline_corrected=True,
     )
+    with pytest.raises(ValueError, match="calibration_constants"):
+        sec_mals.analyze_sec_mals(
+            "ds-1", dataset, sha256(dataset), method, worker=lambda _: pytest.fail("reached R")
+        )
     bad_sep = {
         "traces": [
             {**dataset["traces"][0], "separation": "LC"},
@@ -352,3 +356,47 @@ def test_sec_mals_infers_concentration_unit_without_changing_mass(monkeypatch):
     assert grams["summary"]["mw_g_mol"] == pytest.approx(mg["summary"]["mw_g_mol"])
     assert grams["method"]["concentration_unit"] == "g/mL"
     assert mg["method"]["concentration_unit"] == "mg/mL"
+
+
+@pytest.mark.r_backend
+@pytest.mark.parametrize("coupled,virial", [(False, 0), (False, 0.001), (True, 0.001)])
+def test_mals_budget_reconciles_with_propagated_uncertainty(monkeypatch, coupled, virial):
+    if not (r := os.environ.get("MEASURE_MCP_TEST_R")):
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    monkeypatch.setenv("MEASURE_MCP_R", r)
+    dataset, _, _ = _synthetic_sec_mals_dataset()
+    if coupled:
+        signal = dataset["traces"][1]["signal"]
+        signal[80] *= 1.01
+    method = _berry_method(
+        dn_dc_in_concentration=coupled,
+        second_virial=virial,
+        dn_dc_rel_error=0.03 if virial else 0,
+        calibration_constant_rel_error=0.02 if virial else 0,
+    )
+    out = sec_mals.analyze_sec_mals("ds", dataset, sha256(dataset), method)
+    budget = out["uncertainty_budget"]
+    if budget is None:
+        assert any("no propagated uncertainty budget" in note for note in out["notes"])
+        import subprocess
+
+        supports_budget = subprocess.check_output(
+            [
+                r,
+                "--vanilla",
+                "--slave",
+                "-e",
+                'cat("include_budget" %in% names(formals(measure.sec::step_sec_mw_averages)))',
+            ],
+            text=True,
+        )
+        assert supports_budget.strip() == "FALSE"
+        pytest.skip("Installed measure.sec lacks propagated budgets")
+    rows = {row["source"]: row for row in budget}
+    combined = rows.pop("combined")["relative_mw_contribution"]
+    assert combined == pytest.approx(out["uncertainty"]["mw_g_mol"] / out["summary"]["mw_g_mol"])
+    assert combined == pytest.approx(
+        math.hypot(*(v["relative_mw_contribution"] for v in rows.values()))
+    )
+    assert rows["detector_and_angular_noise"]["relative_mw_contribution"] > 0
+    assert rows["calibration_constant"]["cancels_in_dispersity"] is (virial == 0)

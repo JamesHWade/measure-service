@@ -70,7 +70,7 @@ class SECMALSMethod(StrictModel):
         description=(
             "Detector calibration constant(s) converting scattering signal to excess Rayleigh ratio "
             "(cm^-1): either one positive scalar applied to all angles or one positive constant per angle. "
-            "Omit only for relative/uncalibrated screening."
+            "Required for absolute molecular-weight averages and their uncertainty."
         ),
     )
     normalization_factors: (
@@ -122,7 +122,7 @@ class SECMALSMethod(StrictModel):
         default=False,
         description=(
             "Set true when the concentration curve comes from a calibrated RI detector sharing dn/dc "
-            "(sensitivity of Mw to dn/dc is 1 instead of 2)."
+            "(at zero virial the sensitivity of Mw to dn/dc is 1 instead of 2)."
         ),
     )
     baseline_corrected: Literal[True] = Field(
@@ -227,6 +227,9 @@ def analyze_sec_mals(
         raise ValueError("The concentration trace must declare signal_unit mg/mL or g/mL")
     if method.concentration_unit is not None and method.concentration_unit != unit:
         raise ValueError("concentration_unit conflicts with the concentration trace signal_unit")
+
+    if method.calibration_constants is None:
+        raise ValueError("Absolute SEC-MALS averages and uncertainty require calibration_constants")
 
     spec = method.model_dump(mode="json")
     spec["concentration_unit"] = unit
