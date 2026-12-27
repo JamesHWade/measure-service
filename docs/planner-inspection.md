@@ -107,5 +107,33 @@ Large records can reach a limit earlier.
 These routes provide current state. The adapter cannot infer an intent
 revision, historical policy choice or measurement snapshot from the iteration,
 timestamps or matching parameter values. It exposes no operation to suggest,
-submit results, reserve budget or dispatch experiments. Tests use a simulated
-HTTP transport. A deployment still needs an authenticated ownership check.
+submit results, reserve budget or dispatch experiments. The default tests use a simulated
+HTTP transport. Use the following check for the real REST server on loopback.
+
+### Verify two accounts and restart locally
+
+Use separate environments for the API and measurement service. With the
+service installed and a fresh checkout of public BO-MCP on its current
+`main` branch in `../bo-mcp`, run on macOS or Linux:
+
+```sh
+(cd ../bo-mcp && uv sync --locked --package bo-mcp-api --no-dev)
+export MEASURE_BO_API_PYTHON="$(cd ../bo-mcp && pwd)/.venv/bin/python"
+python examples/qualify_bo_campaign.py
+```
+
+The [check](../examples/qualify_bo_campaign.py) creates two users, a campaign
+with a six-observation cap and two initial suggestions in a disposable SQLite
+store. It reports zero strength with standard deviation 0.3 for one suggestion
+and leaves the other pending. These are synthetic values. Setup makes writes.
+Inspection uses GET only. The second user must authenticate successfully and
+be denied all four campaign reads. After restarting the API process, the
+script checks both users again, compares both views and verifies that the
+SQL dump still matches the one after setup.
+
+The report names the installed versions. Each package digest covers sorted
+relative Python file names, a zero byte after each name and the binary
+SHA-256 of each file. A clean tracked source directory also supplies its Git
+revision. These are observations of the installed code. A hosted proxy,
+historical decisions, acquisition optimization and evidence delivery each
+need separate checks.

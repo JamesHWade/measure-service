@@ -198,3 +198,24 @@ def test_reject_malformed_ambiguous_and_oversized_json():
     for data in [b"bad", b'{"id":1,"id":2}', b'{"x":1e999}', b" " * 4_000_001]:
         with pytest.raises(ValueError, match="JSON|byte limit"):
             inspect(lambda _: httpx.Response(200, content=data))
+
+
+def test_live_disposable_campaign():
+    """Use a separate API installation, independent of engine-only CI."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if not os.environ.get("MEASURE_BO_API_PYTHON"):
+        pytest.skip("set MEASURE_BO_API_PYTHON to the optional BO-MCP API interpreter")
+    script = Path(__file__).resolve().parents[1] / "examples" / "qualify_bo_campaign.py"
+    output = subprocess.check_output([sys.executable, str(script)], text=True, timeout=240)
+    result = json.loads(output)
+    assert result["unchanged_after_restart"] is True
+    assert len(result["foreign_read_statuses"]) == 8
+    assert set(result["foreign_read_statuses"]) <= {403, 404}
+    assert result["reported_sd"] == 0.3
+    assert result["pending"] == result["results"] == 1
+    assert result["historical_decision_supported"] is False
+    assert set(result["packages"]) == {"bo-engine", "bo-mcp-api", "bo-mcp-server"}
