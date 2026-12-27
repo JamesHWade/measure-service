@@ -8,6 +8,15 @@ run deterministic chemistry gates, zero-offset forward NMR simulation,
 localized isomer parity audits, and prospective 2D correlation predictions
 while persisting immutable provenance in SQLite.
 
+## Pairing owned spectra
+
+Use the same specimen ID and solvent for linked 1H and 13C spectra. A
+conflicting ID or a pair with just one ID stops the request before scoring
+or recording an evaluation. Original 1D verification still accepts a legacy
+pair when both IDs are absent. Both remain unknown in provenance. Multimodal
+verification, diagnosis, refinement and consensus require identified pairs.
+Existing evaluations remain readable with their recorded revisions and links.
+
 ## Architecture and package boundary
 
 The NMR verifier follows the same isolation boundary as the optional BO-MCP
