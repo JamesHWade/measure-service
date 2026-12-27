@@ -333,3 +333,11 @@ a lead. The spectra come from assigned shifts, which are tidier than a raw peak 
   (`arXiv:2612.28288v2`) are small (`n = 20`) and draw from open-access
   PubMed Central articles, so runtime isolation prevents lookup during
   verification but cannot exclude prior model pretraining exposure.
+
+## Conformer coverage
+
+Boltzmann weights use only converged conformers with finite energies from the
+selected force field (MMFF94s, or UFF when MMFF parameters are unavailable).
+The embedding path records reduced coverage and counts of exceptions,
+nonconverged minimizations and nonfinite energies. If none qualify, conformer
+generation fails before weighting. A smaller ensemble may miss relevant states.

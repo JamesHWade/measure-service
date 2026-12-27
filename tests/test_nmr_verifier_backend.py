@@ -1027,3 +1027,40 @@ def test_align_1h_rotamer_split_coupled_nh_and_guardrail2_iia_ceiling():
     assert c_sib_hi["score"] <= 88.49
     assert c_sib_lo["score"] < 85.84
     assert c_leader["score"] > c_sib_hi["score"]
+
+
+@pytest.mark.parametrize("mmff", [True, False])
+def test_boltzmann_weights_exclude_unusable_conformers(monkeypatch, mmff):
+    import math
+
+    from rdkit.Chem import AllChem
+
+    class ForceField:
+        def __init__(self, cid):
+            self.cid = cid
+
+        def Minimize(self, maxIts):
+            return int(self.cid == 1)
+
+        def CalcEnergy(self):
+            return {2: math.nan, 3: 10.0, 4: 11.0}[self.cid]
+
+    def force_field(*args, confId):
+        if confId == 0:
+            raise RuntimeError("synthetic failure")
+        return ForceField(confId)
+
+    monkeypatch.setattr(AllChem, "MMFFHasAllMoleculeParams", lambda mol: mmff)
+    name = "MMFFGetMoleculeForceField" if mmff else "UFFGetMoleculeForceField"
+    monkeypatch.setattr(AllChem, name, force_field)
+    mol = parse_structure_input("CCO")
+    mh, weights, path = generate_boltzmann_conformers(mol, n_conformers=5)
+    assert mh.GetNumConformers() == len(weights) == 2
+    assert sum(w for _, w in weights) == pytest.approx(1)
+    assert weights[1][1] / weights[0][1] == pytest.approx(math.exp(-1 / 0.59248))
+    assert ("MMFF94s" if mmff else "UFF") in path
+    for detail in ("retained=2/5", "exceptions=1", "nonconverged=1", "nonfinite=1"):
+        assert detail in path
+    assert generate_boltzmann_conformers(mol, n_conformers=5)[1:] == (weights, path)
+    with pytest.raises(RuntimeError, match="No converged.*nonfinite=1"):
+        generate_boltzmann_conformers(mol, n_conformers=3)

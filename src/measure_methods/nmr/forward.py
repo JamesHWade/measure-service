@@ -191,29 +191,39 @@ def _embed_and_minimize_raw(
 
     energies: list[tuple[int, float]] = []
     has_mmff = AllChem.MMFFHasAllMoleculeParams(mol_h)
-    if has_mmff:
-        props = AllChem.MMFFGetMoleculeProperties(mol_h, mmffVariant="MMFF94s")
-        for cid in cids:
-            try:
-                ff = AllChem.MMFFGetMoleculeForceField(mol_h, props, confId=cid)
-                ff.Minimize(maxIts=300)
-                e = float(ff.CalcEnergy())
-            except Exception:
-                e = 0.0
-            _reset_aromatic_rotors_90deg(mol_h, cid, chelated_h)
-            energies.append((cid, e))
-        embed_path += "+MMFF94s"
-    else:
-        for cid in cids:
-            try:
-                ff = AllChem.UFFGetMoleculeForceField(mol_h, confId=cid)
-                ff.Minimize(maxIts=300)
-                e = float(ff.CalcEnergy())
-            except Exception:
-                e = 0.0
-            _reset_aromatic_rotors_90deg(mol_h, cid, chelated_h)
-            energies.append((cid, e))
-        embed_path += "+UFF"
+    props = AllChem.MMFFGetMoleculeProperties(mol_h, mmffVariant="MMFF94s") if has_mmff else None
+    embed_path += "+MMFF94s" if has_mmff else "+UFF"
+    exceptions = nonconverged = nonfinite = 0
+    for cid in cids:
+        try:
+            ff = (
+                AllChem.MMFFGetMoleculeForceField(mol_h, props, confId=cid)
+                if has_mmff
+                else AllChem.UFFGetMoleculeForceField(mol_h, confId=cid)
+            )
+            if ff.Minimize(maxIts=300) != 0:
+                nonconverged += 1
+                continue
+            energy = float(ff.CalcEnergy())
+        except Exception:
+            # RDKit can reject a particular geometry even with valid parameters.
+            exceptions += 1
+            continue
+        if not math.isfinite(energy):
+            nonfinite += 1
+            continue
+        _reset_aromatic_rotors_90deg(mol_h, cid, chelated_h)
+        energies.append((cid, energy))
+
+    if len(energies) < pool_size:
+        embed_path += (
+            f" [retained={len(energies)}/{pool_size}, embedded={len(cids)}, "
+            f"exceptions={exceptions}, nonconverged={nonconverged}, nonfinite={nonfinite}]"
+        )
+        if not energies:
+            raise RuntimeError(f"No converged conformer with finite energy from {embed_path}")
+        for cid in set(cids).difference(cid for cid, _ in energies):
+            mol_h.RemoveConformer(cid)
 
     # Retain the top keep_k lowest-energy conformers and align prochiral tetrahedral parity
     energies.sort(key=lambda pair: (pair[1], pair[0]))
