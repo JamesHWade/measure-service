@@ -163,3 +163,11 @@ detector responses to concentration before calling `measurement_analyze_sec_mals
 The method takes its concentration unit from the trace. If you also supply
 `concentration_unit`, it must agree. The returned method records the effective
 unit. An absent or unsupported trace unit stops the analysis before fitting.
+
+For calibrated traces, the R pack propagates systematic errors and random
+detector and angular noise through the fitted slices. The combined relative
+Mw budget equals the standard uncertainty divided by Mw. A calibration error
+cancels in dispersity only when it scales Mn and Mw equally. With an older
+pack that lacks this breakdown the budget is null and the notes say so.
+Supply calibration constants to calculate absolute averages and uncertainty.
+The service rejects uncalibrated traces before calling R.
