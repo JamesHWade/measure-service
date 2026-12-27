@@ -10,17 +10,22 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from measure_methods.nmr.solvents import resolve_solvent
 from measure_methods.nmr.spectra_1d import extract_initial_1d_peaks, slice_1d_ppm_window
 
 from .nmr_backend import run_nmr_sidecar
+from .nmr_evidence import (
+    MAX_1H_PEAKS,
+    MAX_13C_PEAKS,
+    _assert_same_specimen,
+    _canonical_solvent_key,
+    resolve_linked_evidence,
+    resolve_spectra,
+)
 from .nmr_report import render_nmr_report_html
 from .nmr_schema import ensure_nmr_schema
 from .storage import canonical, now, registry_connection, sha256
 
 MAX_CANDIDATES = 64
-MAX_1H_PEAKS = 256
-MAX_13C_PEAKS = 256
 MAX_1D_SPECTRUM_POINTS = 32_768
 MAX_WINDOW_POINTS = 4_000
 
@@ -356,76 +361,6 @@ def validate_nmr_candidates(request: NMRValidateRequest) -> dict[str, Any]:
         "observed_measurement": False,
         "result": sidecar["result"],
         "provenance": sidecar["provenance"],
-    }
-
-
-def _load_owned_spectrum_revision(
-    con: Any,
-    owner: str,
-    spectrum_id: str,
-    revision_id: str | None,
-    expected_nucleus: str,
-) -> dict[str, Any]:
-    spec_row = con.execute(
-        """
-        SELECT id, nucleus, solvent, frequency_mhz, source_sha256, curve_sha256,
-               excluded_intervals, specimen_id
-        FROM nmr_1d_spectra
-        WHERE id = ? AND owner = ?
-        """,
-        (spectrum_id, owner),
-    ).fetchone()
-    if spec_row is None:
-        raise ValueError("Owned 1D NMR spectrum was not found")
-    if str(spec_row[1]).upper() != expected_nucleus.upper():
-        raise ValueError(
-            f"Spectrum {spectrum_id} has nucleus {spec_row[1]!r}, expected {expected_nucleus!r}"
-        )
-    if revision_id is not None:
-        rev_row = con.execute(
-            """
-            SELECT id, revision_number, source_kind, peaks_payload, peaks_sha256, inspection_id
-            FROM nmr_peak_revisions
-            WHERE id = ? AND spectrum_id = ? AND owner = ?
-            """,
-            (revision_id, spectrum_id, owner),
-        ).fetchone()
-    else:
-        rev_row = con.execute(
-            """
-            SELECT id, revision_number, source_kind, peaks_payload, peaks_sha256, inspection_id
-            FROM nmr_peak_revisions
-            WHERE spectrum_id = ? AND owner = ?
-            ORDER BY revision_number DESC, id DESC
-            LIMIT 1
-            """,
-            (spectrum_id, owner),
-        ).fetchone()
-    if rev_row is None:
-        raise ValueError("Owned 1D NMR peak revision was not found")
-    loaded_peaks = json.loads(rev_row[3])
-    max_peaks = MAX_1H_PEAKS if expected_nucleus.upper() == "1H" else MAX_13C_PEAKS
-    if len(loaded_peaks) > max_peaks:
-        raise ValueError(
-            f"Linked 1D {expected_nucleus} peak revision {rev_row[0]} contains {len(loaded_peaks)} "
-            f"peaks, exceeding the {max_peaks}-peak verification limit; revise peaks to select "
-            "diagnostic resonances before verification"
-        )
-    return {
-        "spectrum_id": str(spec_row[0]),
-        "nucleus": str(spec_row[1]),
-        "solvent": str(spec_row[2]),
-        "frequency_mhz": float(spec_row[3]),
-        "source_sha256": str(spec_row[4]),
-        "curve_sha256": str(spec_row[5]),
-        "excluded_intervals": json.loads(spec_row[6]),
-        "specimen_id": spec_row[7],
-        "revision_id": str(rev_row[0]),
-        "revision_number": int(rev_row[1]),
-        "source_kind": str(rev_row[2]),
-        "peaks": json.loads(rev_row[3]),
-        "peaks_sha256": str(rev_row[4]),
-        "inspection_id": rev_row[5],
     }
 
 
@@ -770,23 +705,6 @@ def revise_1d_nmr_peaks(owner: str, request: NMRRevisePeaksRequest) -> dict[str,
     }
 
 
-def _canonical_solvent_key(name: str) -> str:
-    spec, _ = resolve_solvent(name)
-    if spec is not None:
-        return spec.canonical_name.lower()
-    return name.strip().lower()
-
-
-def _assert_matching_solvent(
-    artifact_kind: str, artifact_id: str, recorded_solvent: str, requested_solvent: str
-) -> None:
-    if _canonical_solvent_key(recorded_solvent) != _canonical_solvent_key(requested_solvent):
-        raise ValueError(
-            f"Solvent mismatch for {artifact_kind} {artifact_id!r}: "
-            f"recorded in {recorded_solvent!r}, cannot verify as {requested_solvent!r}"
-        )
-
-
 def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict[str, Any]:
     """Run forward NMR verification via sidecar and persist immutable results in SQLite."""
     payload = request.model_dump(mode="json")
@@ -796,49 +714,9 @@ def verify_and_record_nmr_session(owner: str, request: NMRVerifyRequest) -> dict
 
     if request.spectrum_1h_id is not None or request.spectrum_13c_id is not None:
         with registry_connection(write=False) as con:
-            has_table = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
-            ).fetchone()
-            if has_table is None:
-                raise ValueError("Owned 1D NMR spectrum was not found")
-            if request.spectrum_1h_id is not None:
-                ref_1h = _load_owned_spectrum_revision(
-                    con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
-                )
-                _assert_matching_solvent(
-                    "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
-                )
-                payload["experimental_1h_peaks"] = ref_1h["peaks"]
-                excluded_1h = ref_1h["excluded_intervals"]
-                linked_spectra["1H"] = {
-                    "spectrum_id": ref_1h["spectrum_id"],
-                    "specimen_id": ref_1h["specimen_id"],
-                    "source_sha256": ref_1h["source_sha256"],
-                    "curve_sha256": ref_1h["curve_sha256"],
-                    "revision_id": ref_1h["revision_id"],
-                    "revision_number": ref_1h["revision_number"],
-                    "peaks_sha256": ref_1h["peaks_sha256"],
-                    "inspection_id": ref_1h["inspection_id"],
-                }
-            if request.spectrum_13c_id is not None:
-                ref_13c = _load_owned_spectrum_revision(
-                    con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
-                )
-                _assert_matching_solvent(
-                    "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
-                )
-                payload["experimental_13c_peaks"] = ref_13c["peaks"]
-                excluded_13c = ref_13c["excluded_intervals"]
-                linked_spectra["13C"] = {
-                    "spectrum_id": ref_13c["spectrum_id"],
-                    "specimen_id": ref_13c["specimen_id"],
-                    "source_sha256": ref_13c["source_sha256"],
-                    "curve_sha256": ref_13c["curve_sha256"],
-                    "revision_id": ref_13c["revision_id"],
-                    "revision_number": ref_13c["revision_number"],
-                    "peaks_sha256": ref_13c["peaks_sha256"],
-                    "inspection_id": ref_13c["inspection_id"],
-                }
+            linked_spectra, excluded_1h, excluded_13c = resolve_spectra(
+                con, owner, request, payload, allow_legacy_pair=True
+            )
 
     if not payload["experimental_1h_peaks"] and not payload["experimental_13c_peaks"]:
         raise ValueError("Resolved 1H and 13C peak lists are both empty")
@@ -1461,180 +1339,14 @@ def register_modality_evidence(
     }
 
 
-def _assert_same_specimen(
-    artifact_kind: str,
-    artifact_id: str,
-    artifact_specimen_id: str | None,
-    requested_specimen_id: str,
-) -> None:
-    """Enforce strict specimen_id linkage: sharing a material label never pairs two specimens."""
-    if not artifact_specimen_id or artifact_specimen_id != requested_specimen_id:
-        raise ValueError(
-            f"Specimen linkage mismatch for {artifact_kind} {artifact_id!r}: "
-            f"belongs to specimen {artifact_specimen_id!r}, not {requested_specimen_id!r} "
-            "(sharing a material label does not establish specimen pairing)"
-        )
-
-
 def verify_and_record_nmr_multimodal(
     owner: str, request: NMRVerifyMultimodalRequest
 ) -> dict[str, Any]:
     """Run blind multimodal NMR + measured 2D + specimen-linked MS/IR verification."""
     payload = request.model_dump(mode="json")
-    linked_provenance: dict[str, Any] = {"specimen_id": request.specimen_id}
-    measured_2d_planes: list[dict[str, Any]] = []
-    excluded_1h: list[dict[str, Any]] = []
-    excluded_13c: list[dict[str, Any]] = []
-    ms_evidence: dict[str, Any] | None = None
-    ir_evidence: dict[str, Any] | None = None
-
-    with registry_connection(write=False) as con:
-        has_tables = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
-        ).fetchone()
-
-        if request.spectrum_1h_id is not None:
-            if has_tables is None:
-                raise ValueError("Owned 1D NMR spectrum was not found")
-            ref_1h = _load_owned_spectrum_revision(
-                con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
-            )
-            _assert_same_specimen(
-                "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
-            )
-            _assert_matching_solvent(
-                "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
-            )
-            payload["experimental_1h_peaks"] = ref_1h["peaks"]
-            excluded_1h = ref_1h["excluded_intervals"]
-            linked_provenance["spectrum_1h"] = {
-                "spectrum_id": ref_1h["spectrum_id"],
-                "source_sha256": ref_1h["source_sha256"],
-                "curve_sha256": ref_1h["curve_sha256"],
-                "revision_id": ref_1h["revision_id"],
-                "revision_number": ref_1h["revision_number"],
-                "peaks_sha256": ref_1h["peaks_sha256"],
-            }
-
-        if request.spectrum_13c_id is not None:
-            if has_tables is None:
-                raise ValueError("Owned 1D NMR spectrum was not found")
-            ref_13c = _load_owned_spectrum_revision(
-                con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
-            )
-            _assert_same_specimen(
-                "13C spectrum", ref_13c["spectrum_id"], ref_13c["specimen_id"], request.specimen_id
-            )
-            _assert_matching_solvent(
-                "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
-            )
-            payload["experimental_13c_peaks"] = ref_13c["peaks"]
-            excluded_13c = ref_13c["excluded_intervals"]
-            linked_provenance["spectrum_13c"] = {
-                "spectrum_id": ref_13c["spectrum_id"],
-                "source_sha256": ref_13c["source_sha256"],
-                "curve_sha256": ref_13c["curve_sha256"],
-                "revision_id": ref_13c["revision_id"],
-                "revision_number": ref_13c["revision_number"],
-                "peaks_sha256": ref_13c["peaks_sha256"],
-            }
-
-        if request.plane_2d_ids:
-            has_2d_tbl = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_2d_planes'"
-            ).fetchone()
-            if has_2d_tbl is None:
-                raise ValueError("Owned 2D NMR plane was not found")
-            plane_prov_list = []
-            for pid in request.plane_2d_ids:
-                row = con.execute(
-                    """
-                    SELECT id, specimen_id, aliquot_id, experiment, sign_convention,
-                           solvent, status, source_sha256, plane_sha256, payload
-                    FROM nmr_2d_planes
-                    WHERE id = ? AND owner = ?
-                    """,
-                    (pid, owner),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("Owned 2D NMR plane was not found")
-                _assert_same_specimen("2D NMR plane", str(row[0]), row[1], request.specimen_id)
-                _assert_matching_solvent("2D NMR plane", str(row[0]), str(row[5]), request.solvent)
-                p_obj = json.loads(row[9])
-                p_obj["plane_id"] = str(row[0])
-                p_obj["status"] = str(row[6])
-                measured_2d_planes.append(p_obj)
-                plane_prov_list.append(
-                    {
-                        "plane_id": str(row[0]),
-                        "aliquot_id": row[2],
-                        "experiment": str(row[3]),
-                        "sign_convention": str(row[4]),
-                        "solvent": str(row[5]),
-                        "status": str(row[6]),
-                        "source_sha256": str(row[7]),
-                        "plane_sha256": str(row[8]),
-                    }
-                )
-            linked_provenance["planes_2d"] = plane_prov_list
-
-        if request.ms_evidence_id is not None or request.ir_evidence_id is not None:
-            has_mod_tbl = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_modality_evidence'"
-            ).fetchone()
-            if has_mod_tbl is None:
-                raise ValueError("Owned modality evidence record was not found")
-
-        if request.ms_evidence_id is not None:
-            row = con.execute(
-                """
-                SELECT id, specimen_id, aliquot_id, modality, status,
-                       source_sha256, evidence_sha256, payload
-                FROM nmr_modality_evidence
-                WHERE id = ? AND owner = ?
-                """,
-                (request.ms_evidence_id, owner),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Owned MS modality evidence record was not found")
-            if str(row[3]) != "ms_hrms":
-                raise ValueError(f"Evidence {request.ms_evidence_id!r} is not ms_hrms")
-            _assert_same_specimen("MS evidence", str(row[0]), row[1], request.specimen_id)
-            ms_evidence = json.loads(row[7])
-            ms_evidence["status"] = str(row[4])
-            linked_provenance["ms_hrms"] = {
-                "evidence_id": str(row[0]),
-                "aliquot_id": row[2],
-                "status": str(row[4]),
-                "source_sha256": str(row[5]),
-                "evidence_sha256": str(row[6]),
-            }
-
-        if request.ir_evidence_id is not None:
-            row = con.execute(
-                """
-                SELECT id, specimen_id, aliquot_id, modality, status,
-                       source_sha256, evidence_sha256, payload
-                FROM nmr_modality_evidence
-                WHERE id = ? AND owner = ?
-                """,
-                (request.ir_evidence_id, owner),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Owned vibrational modality evidence record was not found")
-            if str(row[3]) not in {"ftir", "raman"}:
-                raise ValueError(f"Evidence {request.ir_evidence_id!r} is not ftir/raman")
-            _assert_same_specimen("IR/Raman evidence", str(row[0]), row[1], request.specimen_id)
-            ir_evidence = json.loads(row[7])
-            ir_evidence["status"] = str(row[4])
-            linked_provenance["vibrational_ir"] = {
-                "evidence_id": str(row[0]),
-                "aliquot_id": row[2],
-                "modality": str(row[3]),
-                "status": str(row[4]),
-                "source_sha256": str(row[5]),
-                "evidence_sha256": str(row[6]),
-            }
+    measured_2d_planes, ms_evidence, ir_evidence, excluded_1h, excluded_13c, linked_provenance = (
+        resolve_linked_evidence(owner, request, payload)
+    )
 
     sidecar_payload = {
         "formula": request.formula,
@@ -1876,221 +1588,10 @@ class NMRConsensusRankRequest(BaseModel):
         return self
 
 
-def _load_optional_linked_evidence(
-    owner: str,
-    request: (NMRDiagnoseResidualsRequest | NMRRefineCandidatesRequest | NMRConsensusRankRequest),
-    payload: dict[str, Any],
-) -> tuple[
-    list[dict[str, Any]],
-    dict[str, Any] | None,
-    dict[str, Any] | None,
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, Any],
-]:
-    """Resolve optional owned 1D/2D/MS/IR records with strict owner, specimen, and solvent checks."""
-    measured_2d_planes: list[dict[str, Any]] = []
-    ms_evidence: dict[str, Any] | None = None
-    ir_evidence: dict[str, Any] | None = None
-    excluded_1h: list[dict[str, Any]] = []
-    excluded_13c: list[dict[str, Any]] = []
-    linked_provenance: dict[str, Any] = {}
-    if request.specimen_id:
-        linked_provenance["specimen_id"] = request.specimen_id
-
-    needs_db = bool(
-        request.spectrum_1h_id
-        or request.spectrum_13c_id
-        or request.plane_2d_ids
-        or request.ms_evidence_id
-        or request.ir_evidence_id
-    )
-    if not needs_db:
-        return (
-            measured_2d_planes,
-            ms_evidence,
-            ir_evidence,
-            excluded_1h,
-            excluded_13c,
-            linked_provenance,
-        )
-
-    with registry_connection(write=False) as con:
-        has_1d = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_1d_spectra'"
-        ).fetchone()
-        ref_1h: dict[str, Any] | None = None
-        ref_13c: dict[str, Any] | None = None
-        if request.spectrum_1h_id is not None:
-            if has_1d is None:
-                raise ValueError("Owned 1D NMR spectrum was not found")
-            ref_1h = _load_owned_spectrum_revision(
-                con, owner, request.spectrum_1h_id, request.peak_revision_1h_id, "1H"
-            )
-            if request.specimen_id is not None:
-                _assert_same_specimen(
-                    "1H spectrum", ref_1h["spectrum_id"], ref_1h["specimen_id"], request.specimen_id
-                )
-            _assert_matching_solvent(
-                "1H spectrum", ref_1h["spectrum_id"], ref_1h["solvent"], request.solvent
-            )
-            payload["experimental_1h_peaks"] = ref_1h["peaks"]
-            excluded_1h = ref_1h["excluded_intervals"]
-            linked_provenance["spectrum_1h"] = {
-                "spectrum_id": ref_1h["spectrum_id"],
-                "specimen_id": ref_1h["specimen_id"],
-                "revision_id": ref_1h["revision_id"],
-                "revision_number": ref_1h["revision_number"],
-                "peaks_sha256": ref_1h["peaks_sha256"],
-            }
-
-        if request.spectrum_13c_id is not None:
-            if has_1d is None:
-                raise ValueError("Owned 1D NMR spectrum was not found")
-            ref_13c = _load_owned_spectrum_revision(
-                con, owner, request.spectrum_13c_id, request.peak_revision_13c_id, "13C"
-            )
-            if request.specimen_id is not None:
-                _assert_same_specimen(
-                    "13C spectrum",
-                    ref_13c["spectrum_id"],
-                    ref_13c["specimen_id"],
-                    request.specimen_id,
-                )
-            _assert_matching_solvent(
-                "13C spectrum", ref_13c["spectrum_id"], ref_13c["solvent"], request.solvent
-            )
-            payload["experimental_13c_peaks"] = ref_13c["peaks"]
-            excluded_13c = ref_13c["excluded_intervals"]
-            linked_provenance["spectrum_13c"] = {
-                "spectrum_id": ref_13c["spectrum_id"],
-                "specimen_id": ref_13c["specimen_id"],
-                "revision_id": ref_13c["revision_id"],
-                "revision_number": ref_13c["revision_number"],
-                "peaks_sha256": ref_13c["peaks_sha256"],
-            }
-
-        if ref_1h is not None and ref_13c is not None and request.specimen_id is None:
-            spec_1h = ref_1h["specimen_id"]
-            spec_13c = ref_13c["specimen_id"]
-            if not spec_1h or not spec_13c:
-                raise ValueError(
-                    "Specimen linkage mismatch: combining owned 1H and 13C spectra requires "
-                    "both spectra to carry the same non-empty specimen_id "
-                    f"(got 1H={spec_1h!r}, 13C={spec_13c!r})"
-                )
-            _assert_same_specimen("13C spectrum", ref_13c["spectrum_id"], spec_13c, spec_1h)
-            linked_provenance["specimen_id"] = spec_1h
-        elif request.specimen_id is None:
-            single_spec = (ref_1h["specimen_id"] if ref_1h is not None else None) or (
-                ref_13c["specimen_id"] if ref_13c is not None else None
-            )
-            if single_spec is not None:
-                linked_provenance["specimen_id"] = single_spec
-
-        if request.plane_2d_ids:
-            has_2d = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_2d_planes'"
-            ).fetchone()
-            if has_2d is None:
-                raise ValueError("Owned 2D NMR plane was not found")
-            plane_prov = []
-            for pid in request.plane_2d_ids:
-                row = con.execute(
-                    """
-                    SELECT id, specimen_id, experiment, sign_convention,
-                           solvent, status, source_sha256, plane_sha256, payload
-                    FROM nmr_2d_planes
-                    WHERE id = ? AND owner = ?
-                    """,
-                    (pid, owner),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("Owned 2D NMR plane was not found")
-                _assert_same_specimen("2D NMR plane", str(row[0]), row[1], str(request.specimen_id))
-                _assert_matching_solvent("2D NMR plane", str(row[0]), str(row[4]), request.solvent)
-                p_obj = json.loads(row[8])
-                p_obj["plane_id"] = str(row[0])
-                p_obj["status"] = str(row[5])
-                measured_2d_planes.append(p_obj)
-                plane_prov.append(
-                    {
-                        "plane_id": str(row[0]),
-                        "experiment": str(row[2]),
-                        "status": str(row[5]),
-                        "plane_sha256": str(row[7]),
-                    }
-                )
-            linked_provenance["planes_2d"] = plane_prov
-
-        if request.ms_evidence_id is not None or request.ir_evidence_id is not None:
-            has_mod = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nmr_modality_evidence'"
-            ).fetchone()
-            if has_mod is None:
-                raise ValueError("Owned modality evidence record was not found")
-
-        if request.ms_evidence_id is not None:
-            row = con.execute(
-                """
-                SELECT id, specimen_id, modality, status, evidence_sha256, payload
-                FROM nmr_modality_evidence
-                WHERE id = ? AND owner = ?
-                """,
-                (request.ms_evidence_id, owner),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Owned MS modality evidence record was not found")
-            if str(row[2]) != "ms_hrms":
-                raise ValueError(f"Evidence {request.ms_evidence_id!r} is not ms_hrms")
-            _assert_same_specimen("MS evidence", str(row[0]), row[1], str(request.specimen_id))
-            ms_evidence = json.loads(row[5])
-            ms_evidence["status"] = str(row[3])
-            linked_provenance["ms_hrms"] = {
-                "evidence_id": str(row[0]),
-                "status": str(row[3]),
-                "evidence_sha256": str(row[4]),
-            }
-
-        if request.ir_evidence_id is not None:
-            row = con.execute(
-                """
-                SELECT id, specimen_id, modality, status, evidence_sha256, payload
-                FROM nmr_modality_evidence
-                WHERE id = ? AND owner = ?
-                """,
-                (request.ir_evidence_id, owner),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Owned vibrational modality evidence record was not found")
-            if str(row[2]) not in {"ftir", "raman"}:
-                raise ValueError(f"Evidence {request.ir_evidence_id!r} is not ftir/raman")
-            _assert_same_specimen(
-                "IR/Raman evidence", str(row[0]), row[1], str(request.specimen_id)
-            )
-            ir_evidence = json.loads(row[5])
-            ir_evidence["status"] = str(row[3])
-            linked_provenance["vibrational_ir"] = {
-                "evidence_id": str(row[0]),
-                "modality": str(row[2]),
-                "status": str(row[3]),
-                "evidence_sha256": str(row[4]),
-            }
-
-    return (
-        measured_2d_planes,
-        ms_evidence,
-        ir_evidence,
-        excluded_1h,
-        excluded_13c,
-        linked_provenance,
-    )
-
-
 def diagnose_nmr_residuals(owner: str, request: NMRDiagnoseResidualsRequest) -> dict[str, Any]:
     """Run blind atom-localized residual diagnosis for a single candidate structure."""
     payload = request.model_dump(mode="json")
-    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = resolve_linked_evidence(
         owner, request, payload
     )
     sidecar = run_nmr_sidecar(
@@ -2125,7 +1626,7 @@ def diagnose_nmr_residuals(owner: str, request: NMRDiagnoseResidualsRequest) -> 
 def refine_nmr_candidates(owner: str, request: NMRRefineCandidatesRequest) -> dict[str, Any]:
     """Run multi-round blind residual-guided structural refinement over seed candidates."""
     payload = request.model_dump(mode="json")
-    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = resolve_linked_evidence(
         owner, request, payload
     )
     sidecar = run_nmr_sidecar(
@@ -2162,7 +1663,7 @@ def refine_nmr_candidates(owner: str, request: NMRRefineCandidatesRequest) -> di
 def consensus_rank_nmr_candidates(owner: str, request: NMRConsensusRankRequest) -> dict[str, Any]:
     """Rank a multi-agent elucidation pool using Layer-2 + six-axis E_pat + Psi + SP1 consensus."""
     payload = request.model_dump(mode="json")
-    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = _load_optional_linked_evidence(
+    planes_2d, ms_ev, ir_ev, excl_1h, excl_13c, linked_prov = resolve_linked_evidence(
         owner, request, payload
     )
     sidecar = run_nmr_sidecar(

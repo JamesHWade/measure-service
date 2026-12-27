@@ -673,6 +673,28 @@ def test_combining_1h_and_13c_spectra_rejects_unlinked_or_mismatched_specimens(
     )
     assert diag_ok["provenance"]["linked_evidence"]["specimen_id"] == "spec-A"
 
+    common = dict(
+        formula="C4H8O2", solvent="CDCl3", candidates=[{"label": "ea", "structure": "CCOC(=O)C"}]
+    )
+    verified = nmr_sessions.verify_and_record_nmr_session(
+        owner, nmr_sessions.NMRVerifyRequest(**common, spectrum_1h_id=s1h_a, spectrum_13c_id=s13c_a)
+    )
+    spectra = verified["provenance"]["linked_spectra"]
+    assert spectra["1H"]["specimen_id"] == spectra["13C"]["specimen_id"] == "spec-A"
+    assert spectra["13C"]["source_sha256"]
+    assert "inspection_id" in spectra["1H"]
+
+    def evaluation_counts():
+        with nmr_sessions.registry_connection(write=False) as con:
+            return tuple(
+                con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("nmr_sessions", "nmr_evaluations", "nmr_multimodal_evaluations")
+            )
+
+    counts = evaluation_counts()
+    monkeypatch.setattr(
+        nmr_sessions, "run_nmr_sidecar", lambda *_: pytest.fail("invalid pair reached sidecar")
+    )
     # Partially unlinked (A + None, None + A), doubly unlinked (None + None), and
     # mismatched (A + B) must all fail closed for both diagnose and refine.
     for h_id, c_id in [
@@ -681,6 +703,21 @@ def test_combining_1h_and_13c_spectra_rejects_unlinked_or_mismatched_specimens(
         (s1h_none, s13c_none),
         (s1h_a, s13c_b),
     ]:
+        pair = dict(**common, spectrum_1h_id=h_id, spectrum_13c_id=c_id)
+        if (h_id, c_id) != (s1h_none, s13c_none):
+            with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+                nmr_sessions.verify_and_record_nmr_session(
+                    owner, nmr_sessions.NMRVerifyRequest(**pair)
+                )
+        with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+            nmr_sessions.verify_and_record_nmr_multimodal(
+                owner, nmr_sessions.NMRVerifyMultimodalRequest(**pair, specimen_id="spec-A")
+            )
+        with pytest.raises(ValueError, match="Specimen linkage mismatch"):
+            nmr_sessions.consensus_rank_nmr_candidates(
+                owner, nmr_sessions.NMRConsensusRankRequest(**pair)
+            )
+        assert evaluation_counts() == counts
         with pytest.raises(ValueError, match="Specimen linkage mismatch"):
             nmr_sessions.diagnose_nmr_residuals(
                 owner,
