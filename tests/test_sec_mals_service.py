@@ -296,3 +296,59 @@ def test_sec_mals_rejects_dust_spike_angle_via_r_worker(monkeypatch):
     out = sec_mals.analyze_sec_mals("ds-mals-dust", dataset, sha256(dataset), method)
     assert out["diagnostics"]["n_outlier_angles"] > 0
     assert abs(out["summary"]["mw_g_mol"] - expected_mw) / expected_mw < 0.03
+
+
+def _berry_method(**kwargs):
+    angles = [35.0, 60.0, 90.0, 120.0, 145.0]
+    return sec_mals.SECMALSMethod(
+        concentration_trace_id="conc_ri",
+        scattering_trace_ids=[f"ls_{int(a)}" for a in angles],
+        angles=angles,
+        dn_dc=0.185,
+        solvent_ri=1.407,
+        formalism="berry",
+        fit_order=1,
+        calibration_constants=[1.0],
+        integration_range=[7.5, 10.5],
+        baseline_corrected=True,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("unit", [None, "mV", "g/mL"])
+def test_sec_mals_requires_compatible_concentration_metadata(unit):
+    dataset, _, _ = _synthetic_sec_mals_dataset()
+    trace = dataset["traces"][0]
+    if unit is None:
+        del trace["signal_unit"]
+    else:
+        trace["signal_unit"] = unit
+    with pytest.raises(ValueError, match="signal_unit"):
+        sec_mals.analyze_sec_mals(
+            "ds",
+            dataset,
+            sha256(dataset),
+            _berry_method(concentration_unit="mg/mL"),
+            worker=lambda _: pytest.fail("invalid concentration reached R"),
+        )
+
+
+@pytest.mark.r_backend
+def test_sec_mals_infers_concentration_unit_without_changing_mass(monkeypatch):
+    if not (r := os.environ.get("MEASURE_MCP_TEST_R")):
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    monkeypatch.setenv("MEASURE_MCP_R", r)
+    dataset, expected_mw, _ = _synthetic_sec_mals_dataset()
+
+    def analyze():
+        return sec_mals.analyze_sec_mals("ds", dataset, sha256(dataset), _berry_method())
+
+    mg = analyze()
+    trace = dataset["traces"][0]
+    trace["signal"] = [v / 1000 for v in trace["signal"]]
+    trace["signal_unit"] = "g/mL"
+    grams = analyze()
+    assert mg["summary"]["mw_g_mol"] == pytest.approx(expected_mw, rel=0.02)
+    assert grams["summary"]["mw_g_mol"] == pytest.approx(mg["summary"]["mw_g_mol"])
+    assert grams["method"]["concentration_unit"] == "g/mL"
+    assert mg["method"]["concentration_unit"] == "mg/mL"

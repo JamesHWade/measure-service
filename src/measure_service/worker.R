@@ -1656,9 +1656,11 @@ analyze <- function(input) {
     conc_y <- as_num(conc_trace$signal)
 
     df <- tibble::tibble(sample_id = as.character(conc_trace$sample_id))
-    df$conc <- measure::new_measure_list(list(
-      measure::new_measure_tbl(x, conc_y)
-    ))
+    df$conc <- measure::set_measure_value_metadata(
+      measure::new_measure_list(list(measure::new_measure_tbl(x, conc_y))),
+      quantity = "mass_concentration",
+      unit = conc_trace$signal_unit
+    )
     mals_cols <- paste0("ls_", seq_len(n_ang))
     for (j in seq_len(n_ang)) {
       df[[mals_cols[[j]]]] <- measure::new_measure_list(list(

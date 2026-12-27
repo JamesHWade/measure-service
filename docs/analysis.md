@@ -154,3 +154,12 @@ Warnings and assumptions remain part of the scientific result. The
 `qualification: experimental` field describes implementation status. The
 `artifact: true` field is a client display hint; it does not upload a file or
 create a managed asset.
+
+## SEC-MALS concentration
+
+Supply a baseline-corrected mass concentration trace with `signal_unit` of
+`mg/mL` or `g/mL` and separate, aligned scattering traces. Convert raw
+detector responses to concentration before calling `measurement_analyze_sec_mals`.
+The method takes its concentration unit from the trace. If you also supply
+`concentration_unit`, it must agree. The returned method records the effective
+unit. An absent or unsupported trace unit stops the analysis before fitting.
