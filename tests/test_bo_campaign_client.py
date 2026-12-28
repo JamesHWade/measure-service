@@ -219,3 +219,135 @@ def test_live_disposable_campaign():
     assert result["pending"] == result["results"] == 1
     assert result["historical_decision_supported"] is False
     assert set(result["packages"]) == {"bo-engine", "bo-mcp-api", "bo-mcp-server"}
+
+
+@pytest.fixture
+def review_history():
+    link = {
+        "operation": "link_review",
+        "version": "reviewed-design-receipt/1",
+        "campaign_id": CAMPAIGN,
+        "spec_sha256": "a" * 64,
+        "intent_version": 2,
+        "campaign_version": 3,
+        "receipt_id": RESULT,
+        "review_id": "b" * 64,
+        "review_sha256": "c" * 64,
+    }
+    return link, {
+        "campaign_id": CAMPAIGN,
+        "spec": {"sha256": link["spec_sha256"]},
+        "versions": [
+            {"intent_version": 1, "stored": False, "receipt_id": None},
+            {
+                "intent_version": 2,
+                "stored": True,
+                "receipt_id": RESULT,
+                "review_receipt": link.copy(),
+            },
+            {"intent_version": 3, "stored": True, "receipt_id": OTHER},
+        ],
+    }
+
+
+def read_link(receipt, history, status=200):
+    from measure_service.bo_campaign_client import inspect_bo_review
+
+    def get(request):
+        assert request.method == "GET"
+        path = f"/reviews/{RESULT}" if receipt["version"].endswith("/2") else "/intent"
+        assert request.url == BASE + DETAIL + path
+        assert not request.content
+        return httpx.Response(status, json=history)
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url=BASE, headers={"X-API-Key": "test"}, transport=httpx.MockTransport(get)
+        ) as client:
+            return await inspect_bo_review(client, receipt)
+
+    return asyncio.run(run())
+
+
+def test_review_link_survives_later_versions_without_disclosing_the_history(review_history):
+    receipt, history = review_history
+    assert read_link(receipt, history) == receipt
+    for status in (302, 401, 403, 404):
+        with pytest.raises(ValueError, match=str(status)):
+            read_link(receipt, history, status)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("intent_version", 3),
+        ("campaign_version", True),
+        ("campaign_version", 4),
+        ("receipt_id", OTHER),
+        ("spec_sha256", "0" * 64),
+        ("review_id", "0" * 64),
+        ("review_sha256", "d" * 64),
+        ("operation", "consume"),
+        ("version", "other"),
+        ("extra", 1),
+    ],
+)
+def test_reject_substituted_review_links(review_history, field, value):
+    receipt, history = review_history
+    history["versions"][1]["review_receipt"][field] = value
+    with pytest.raises(ValueError):
+        read_link(receipt, history)
+
+
+@pytest.mark.parametrize(
+    "change", ["duplicate", "missing", "foreign", "spec", "inferred", "reused"]
+)
+def test_review_requires_one_stored_version_under_the_expected_scope(review_history, change):
+    receipt, history = review_history
+    versions = history["versions"]
+    if change == "duplicate":
+        versions.append(versions[1])
+    elif change == "missing":
+        del versions[1]
+    elif change == "foreign":
+        history["campaign_id"] = OTHER
+    elif change == "spec":
+        history["spec"]["sha256"] = "f" * 64
+    elif change == "inferred":
+        versions[1]["stored"] = False
+    else:
+        versions[-1]["receipt_id"] = RESULT
+    with pytest.raises(ValueError):
+        read_link(receipt, history)
+
+
+def test_review_at_unchanged_intent_is_recovered_by_its_own_id(review_history):
+    original, _ = review_history
+    link = {**original, "version": "reviewed-design-receipt/2", "intent_version": 1}
+    saved = {
+        "proposal_id": RESULT,
+        "campaign_id": CAMPAIGN,
+        "status": "committed",
+        "review_sha256": link["review_sha256"],
+        "review_receipt": link.copy(),
+    }
+    assert read_link(link, saved) == link
+    for status in (302, 401, 403, 404):
+        with pytest.raises(ValueError, match=str(status)):
+            read_link(link, saved, status)
+    for changed in (
+        {"status": "pending"},
+        {"status": "declined"},
+        {"proposal_id": OTHER},
+        {"campaign_id": OTHER},
+        {"review_sha256": "0" * 64},
+        {"review_receipt": original},
+        {"review_receipt": {**link, "review_sha256": "0" * 64}},
+        {"review_receipt": {**link, "review_id": "0" * 64}},
+        {"review_receipt": {**link, "campaign_version": True}},
+        {"review_receipt": {**link, "intent_version": 2}},
+    ):
+        with pytest.raises(ValueError):
+            read_link(link, {**saved, **changed})
+    with pytest.raises(ValueError, match="UUID"):
+        read_link({**link, "receipt_id": "../intent"}, saved)

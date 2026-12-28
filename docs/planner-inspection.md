@@ -137,3 +137,54 @@ SHA-256 of each file. A clean tracked source directory also supplies its Git
 revision. These are observations of the installed code. A hosted proxy,
 historical decisions, acquisition optimization and evidence delivery each
 need separate checks.
+
+### Check a review receipt with a second planner
+
+A planner can support a historical review link independently of a current
+campaign read. The public BO-MCP API above does not supply this extension.
+When an owner links a reviewed question to a campaign, keep the returned
+receipt separately. Compare its `review_sha256` with the SHA-256 of the exact
+UTF-8 review string you supplied. Keep the original string and the trusted
+planner address with the receipt.
+
+Use [inspect_bo_review](../src/measure_service/bo_campaign_client.py) with a
+client configured for that address. For example, inside an async function
+with an authorized `client`, the original `review_json` and the saved
+`receipt` dictionary:
+
+```python
+import hashlib
+from measure_service.bo_campaign_client import inspect_bo_review
+
+if hashlib.sha256(review_json.encode("utf-8")).hexdigest() != receipt["review_sha256"]:
+    raise ValueError("Different reviewed design")
+matched = await inspect_bo_review(client, receipt)
+```
+
+For a version 2 receipt, the client requests
+`GET campaigns/{campaign_id}/reviews/{receipt_id}`. It checks the committed
+status, campaign, proposal ID, request digest and entire receipt. Several
+reviews can refer to the same intent, including the initial version 1.
+Linking changes neither the objective nor the campaign version. A retry
+reads the same proposal. A missing or pending receipt cannot prove approval.
+
+For a legacy version 1 receipt only, the client issues one GET to
+`campaigns/{campaign_id}/intent`. The response
+must identify the campaign and `spec.sha256`. Its `versions` array must have
+one stored row at the retained `intent_version` and one use of the retained
+`receipt_id`. That row must contain the exact `review_receipt` object.
+A newer version may coexist. The client returns only the matching receipt.
+Missing support, denied access, ambiguous history and changes to any of these
+fields end the read. There is no fallback to the current intent.
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `operation` | `reviewed-design-receipt/2` (legacy `/1`) and `link_review` |
+| `campaign_id`, `spec_sha256` | Campaign UUID and digest of its specification |
+| `intent_version`, `campaign_version` | Versions the owner reviewed for a v2 link, or the new versions created by a legacy link |
+| `receipt_id` | Identifier of that write |
+| `review_id`, `review_sha256` | Content ID of the local review and digest of the exact request |
+
+A link records which question an owner reviewed. It gives no permission
+to run a method. To identify the evidence behind a decision, use the
+separate decision reader above.

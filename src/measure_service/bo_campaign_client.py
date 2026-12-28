@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from typing import Literal
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .bounded_json import preflight_json
+from .snapshot_client import Digest
 from .storage import canonical
 
 # Both upstream list operations silently limit GET to the oldest 500 records.
@@ -140,12 +142,7 @@ def _validate(view: _Inspection, campaign_id: str) -> None:
                 raise ValueError("Invalid BO-MCP measurement uncertainty")
 
 
-async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> dict:
-    """Read one small current campaign. The trusted REST server checks ownership.
-
-    Two matching reads detect visible changes but cannot establish an atomic or
-    historical snapshot. No result is a measurement-service evidence binding.
-    """
+def _check_client(client: httpx.AsyncClient) -> None:
     base = client.base_url
     try:
         local = ipaddress.ip_address(base.host).is_loopback
@@ -163,6 +160,16 @@ async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> di
     keys = client.headers.get_list("X-API-Key")
     if len(keys) != 1 or not keys[0].strip():
         raise ValueError("Configure one X-API-Key on the BO-MCP client")
+
+
+async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> dict:
+    """Read one small current campaign. The trusted REST server checks ownership.
+
+    Two matching reads detect visible changes but cannot establish an atomic or
+    historical snapshot. No result is a measurement-service evidence binding.
+    """
+    _check_client(client)
+    base = client.base_url
     campaign = f"campaigns/{_identifier(campaign_id)}"
     routes = {
         "campaign": campaign,
@@ -187,3 +194,95 @@ async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> di
         "endpoint": str(base),
         **view.model_dump(exclude_unset=True),
     }
+
+
+class _ReceiptFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    operation: Literal["link_review"]
+    campaign_id: str
+    spec_sha256: Digest
+    campaign_version: int = Field(ge=1, le=2**53 - 1)
+    receipt_id: str = Field(min_length=1, max_length=256, pattern=r"\S")
+    review_id: Digest
+    review_sha256: Digest
+
+
+class _ReviewReceipt(_ReceiptFields):
+    version: Literal["reviewed-design-receipt/1"]
+    intent_version: int = Field(ge=2, le=2**31 - 1)
+
+
+class _LinkedReview(_ReceiptFields):
+    version: Literal["reviewed-design-receipt/2"]
+    intent_version: int = Field(ge=1, le=2**31 - 1)
+
+
+class _CommittedReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    status: Literal["committed"]
+    campaign_id: str
+    proposal_id: str
+    review_sha256: Digest
+    review_receipt: _LinkedReview
+
+
+class _Version(BaseModel):
+    intent_version: int = Field(ge=1)
+    stored: bool
+    receipt_id: str | None
+    review_receipt: _ReviewReceipt | None = None
+
+
+class _SpecIdentity(BaseModel):
+    sha256: Digest
+
+
+class _History(BaseModel):
+    campaign_id: str
+    spec: _SpecIdentity
+    versions: list[_Version]
+
+
+async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
+    """Recover an approved link by receipt ID or read a legacy intent receipt.
+
+    Configure the trusted endpoint and principal independently. Supply the receipt
+    retained at approval, never one selected from the response. A review link
+    proves neither an accepted action nor an evidence consumption.
+    """
+    _check_client(client)
+    try:
+        if isinstance(receipt, dict) and receipt.get("version") == "reviewed-design-receipt/2":
+            link = _LinkedReview.model_validate(receipt)
+            cid, pid = _identifier(link.campaign_id), _identifier(link.receipt_id)
+            row = _CommittedReview.model_validate(
+                await _get(client, f"campaigns/{cid}/reviews/{pid}")
+            )
+            if (
+                row.campaign_id != cid
+                or row.proposal_id != pid
+                or row.review_sha256 != link.review_sha256
+                or row.review_receipt != link
+            ):
+                raise ValueError("Planner link differs from the retained review receipt")
+            return row.review_receipt.model_dump()
+        expected = _ReviewReceipt.model_validate(receipt)
+        campaign_id = _identifier(expected.campaign_id)
+        raw = await _get(client, f"campaigns/{campaign_id}/intent")
+        history = _History.model_validate(raw, strict=True)
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise ValueError("BO-MCP transport failed") from None
+    except (RecursionError, ValidationError):
+        raise ValueError("Invalid review receipt or unsupported planner history") from None
+    matches = [row for row in history.versions if row.intent_version == expected.intent_version]
+    if (
+        history.campaign_id != campaign_id
+        or history.spec.sha256 != expected.spec_sha256
+        or len(matches) != 1
+        or not matches[0].stored
+        or matches[0].receipt_id != expected.receipt_id
+        or matches[0].review_receipt != expected
+        or sum(row.receipt_id == expected.receipt_id for row in history.versions) != 1
+    ):
+        raise ValueError("Planner history differs from the retained review receipt")
+    return matches[0].review_receipt.model_dump()
