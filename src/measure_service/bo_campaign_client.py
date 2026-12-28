@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
+import re
+import ssl
 from typing import Literal
 from uuid import UUID
 
@@ -254,18 +257,7 @@ async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
     try:
         if isinstance(receipt, dict) and receipt.get("version") == "reviewed-design-receipt/2":
             link = _LinkedReview.model_validate(receipt)
-            cid, pid = _identifier(link.campaign_id), _identifier(link.receipt_id)
-            row = _CommittedReview.model_validate(
-                await _get(client, f"campaigns/{cid}/reviews/{pid}")
-            )
-            if (
-                row.campaign_id != cid
-                or row.proposal_id != pid
-                or row.review_sha256 != link.review_sha256
-                or row.review_receipt != link
-            ):
-                raise ValueError("Planner link differs from the retained review receipt")
-            return row.review_receipt.model_dump()
+            return await _read_link(client, link)
         expected = _ReviewReceipt.model_validate(receipt)
         campaign_id = _identifier(expected.campaign_id)
         raw = await _get(client, f"campaigns/{campaign_id}/intent")
@@ -286,3 +278,65 @@ async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
     ):
         raise ValueError("Planner history differs from the retained review receipt")
     return matches[0].review_receipt.model_dump()
+
+
+async def _read_link(client: httpx.AsyncClient, link: _LinkedReview) -> dict:
+    cid, pid = _identifier(link.campaign_id), _identifier(link.receipt_id)
+    row = _CommittedReview.model_validate(await _get(client, f"campaigns/{cid}/reviews/{pid}"))
+    if (
+        row.campaign_id != cid
+        or row.proposal_id != pid
+        or row.review_sha256 != link.review_sha256
+        or row.review_receipt != link
+    ):
+        raise ValueError("Planner link differs from the retained review receipt")
+    return row.review_receipt.model_dump()
+
+
+class HostedReviewReader:
+    """Verify a saved v2 link at an operator-configured HTTPS mount.
+
+    The operator sets the API root and optional CA bundle independently of
+    any record. Pass the current visitor's key on each call. No client,
+    cookies, credentials or access decisions are shared between requests.
+    """
+
+    def __init__(self, api_root: str, *, ca_file: str | None = None) -> None:
+        # Validate the supplied text before URL parsing can fold dot segments,
+        # remove control characters or reinterpret a prefix as an authority.
+        if not isinstance(api_root, str) or not re.fullmatch(
+            r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/(?:[A-Za-z0-9_-][A-Za-z0-9_.~-]*/)+api/v1/",
+            api_root,
+        ):
+            raise ValueError("Expected a trusted mounted HTTPS root ending in /api/v1/")
+        try:
+            self._root = httpx.URL(api_root)
+            if self._root.port is not None and not 1 <= self._root.port <= 65535:
+                raise ValueError
+        except (httpx.InvalidURL, ValueError):
+            raise ValueError("Invalid hosted HTTPS root") from None
+        self._tls = ssl.create_default_context(cafile=ca_file)
+
+    async def verify(self, receipt: dict, review_bytes: bytes, *, visitor_key: str) -> dict:
+        """Match exact original bytes and a committed receipt with one authenticated GET."""
+        if not isinstance(visitor_key, str) or not re.fullmatch(r"[!-~]+", visitor_key):
+            raise ValueError("A single visitor key is required")
+        try:
+            link = _LinkedReview.model_validate(receipt)
+            if (
+                not isinstance(review_bytes, bytes)
+                or hashlib.sha256(review_bytes).hexdigest() != link.review_sha256
+            ):
+                raise ValueError("The saved review differs from its receipt")
+            async with httpx.AsyncClient(
+                base_url=self._root,
+                verify=self._tls,
+                trust_env=False,
+                timeout=10,
+                headers={"Authorization": "Key " + visitor_key, "Cache-Control": "no-store"},
+            ) as client:
+                return await _read_link(client, link)
+        except (httpx.HTTPError, httpx.InvalidURL):
+            raise ValueError("BO-MCP transport failed") from None
+        except (RecursionError, ValidationError):
+            raise ValueError("Invalid saved receipt or planner response") from None
