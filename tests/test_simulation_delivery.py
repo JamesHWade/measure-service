@@ -39,7 +39,9 @@ def test_restarted_attempt_and_matched_ack(tmp_path):
     assert run(tmp_path, "deliver", a) == d
     assert d["status"] == "delivery_pending"
     assert d["spent"] == 6
-    assert len(d["snapshots"][0]["data"]["readings"]) == 6
+    readings = d["snapshots"][0]["data"]["readings"]
+    assert [r["preparation"] for r in readings] == [f"P{i:02d}" for i in range(1, 7)]
+    assert [r["strength_MPa"] for r in readings] == [49.2, 49.5, 48.9, 57.1, 56.7, 57.4]
     with pytest.raises(ValueError):
         run(tmp_path, "execute", dict(a, revision=3))
     with pytest.raises(ValueError):

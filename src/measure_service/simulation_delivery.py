@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from measure_methods.coating_simulation import simulated_strength_mpa
+
 VERSION = "simulation/1"
 CAPABILITIES = {
     "version": VERSION,
@@ -96,12 +98,7 @@ def simulate(a: Approval) -> tuple[int, dict]:
                     "preparation": f"P{index + 1:02d}",
                     "temperature_C": setting.temperature_C,
                     "duration_min": 60,
-                    "strength_MPa": round(
-                        49
-                        + 0.4 * (setting.temperature_C - 140)
-                        + (0.2, 0.5, -0.1, 0.1, -0.3, 0.4)[index],
-                        3,
-                    ),
+                    "strength_MPa": simulated_strength_mpa(setting.temperature_C, index),
                     "uncertainty_MPa": None,
                 }
             )
