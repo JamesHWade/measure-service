@@ -142,3 +142,28 @@ using only evidence available at that point.
 | 4. Replay sparse acquisition | Test masked PARAFAC on suitable multiway data. For NMR non-uniform sampling, reveal time-domain increments from a full reference. Compare decision error, false peaks and time against fixed schedules without consulting hidden values. See [#176](https://github.com/JamesHWade/measure-service/issues/176). |
 | 5. Qualify execution | Require separate simulator and named-device tests for limits, lost acknowledgements and recovery under [#9](https://github.com/JamesHWade/measure-service/issues/9). Offline replay sends no commands. |
 | 6. Choose across techniques | After blind paired validation, compare FTIR alone, always adding Raman and requesting Raman selectively. Check specimen linkage, errors on unknowns, abstention and added cost under [#136](https://github.com/JamesHWade/measure-service/issues/136). |
+
+## Replay a synthetic measured table
+
+Run this from a checkout with the service installed. Supply the local
+`reviewed-design/1` JSON for the six cooler preparations, with strength in MPa.
+
+```sh
+.venv/bin/python examples/coating_evidence.py review.json ./deliveries
+```
+
+The [example](../examples/coating_evidence.py) creates a disposable SQLite
+registry and reads back the original, a retry, a correction, a second reading
+and an independent preparation. File 06 deliberately mixes an observed value
+with a result below 5,000 kPa. A numeric importer must decline that selection.
+Each export contains ordered member bytes and their SHA-256 digests. The
+snapshot ID hashes the concatenated lowercase digests in order.
+
+One attempt represents one acquisition. The local specimen register maps
+specimens to independent preparations. The result ID changes on reprocessing.
+The specimen, reading number and quantity identify the same measurement.
+The example constructs its own observation and snapshot IDs. They are distinct
+from analytical acceptance records. The owner check runs on registry reads.
+The portable file cannot authenticate a lab or confer access. Conditions,
+times, raw inputs and uncertainty are synthetic declarations. The review
+provides context only. No planner, instrument, campaign or billing call runs.
