@@ -255,7 +255,8 @@ def read_link(receipt, history, status=200):
 
     def get(request):
         assert request.method == "GET"
-        assert request.url == BASE + DETAIL + "/intent"
+        path = f"/reviews/{RESULT}" if receipt["version"].endswith("/2") else "/intent"
+        assert request.url == BASE + DETAIL + path
         assert not request.content
         return httpx.Response(status, json=history)
 
@@ -318,3 +319,35 @@ def test_review_requires_one_stored_version_under_the_expected_scope(review_hist
         versions[-1]["receipt_id"] = RESULT
     with pytest.raises(ValueError):
         read_link(receipt, history)
+
+
+def test_review_at_unchanged_intent_is_recovered_by_its_own_id(review_history):
+    original, _ = review_history
+    link = {**original, "version": "reviewed-design-receipt/2", "intent_version": 1}
+    saved = {
+        "proposal_id": RESULT,
+        "campaign_id": CAMPAIGN,
+        "status": "committed",
+        "review_sha256": link["review_sha256"],
+        "review_receipt": link.copy(),
+    }
+    assert read_link(link, saved) == link
+    for status in (302, 401, 403, 404):
+        with pytest.raises(ValueError, match=str(status)):
+            read_link(link, saved, status)
+    for changed in (
+        {"status": "pending"},
+        {"status": "declined"},
+        {"proposal_id": OTHER},
+        {"campaign_id": OTHER},
+        {"review_sha256": "0" * 64},
+        {"review_receipt": original},
+        {"review_receipt": {**link, "review_sha256": "0" * 64}},
+        {"review_receipt": {**link, "review_id": "0" * 64}},
+        {"review_receipt": {**link, "campaign_version": True}},
+        {"review_receipt": {**link, "intent_version": 2}},
+    ):
+        with pytest.raises(ValueError):
+            read_link(link, {**saved, **changed})
+    with pytest.raises(ValueError, match="UUID"):
+        read_link({**link, "receipt_id": "../intent"}, saved)

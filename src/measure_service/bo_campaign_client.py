@@ -196,17 +196,34 @@ async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> di
     }
 
 
-class _ReviewReceipt(BaseModel):
+class _ReceiptFields(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-    version: Literal["reviewed-design-receipt/1"]
     operation: Literal["link_review"]
     campaign_id: str
     spec_sha256: Digest
     campaign_version: int = Field(ge=1, le=2**53 - 1)
-    intent_version: int = Field(ge=2, le=2**31 - 1)
     receipt_id: str = Field(min_length=1, max_length=256, pattern=r"\S")
     review_id: Digest
     review_sha256: Digest
+
+
+class _ReviewReceipt(_ReceiptFields):
+    version: Literal["reviewed-design-receipt/1"]
+    intent_version: int = Field(ge=2, le=2**31 - 1)
+
+
+class _LinkedReview(_ReceiptFields):
+    version: Literal["reviewed-design-receipt/2"]
+    intent_version: int = Field(ge=1, le=2**31 - 1)
+
+
+class _CommittedReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    status: Literal["committed"]
+    campaign_id: str
+    proposal_id: str
+    review_sha256: Digest
+    review_receipt: _LinkedReview
 
 
 class _Version(BaseModel):
@@ -227,7 +244,7 @@ class _History(BaseModel):
 
 
 async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
-    """Recover the exact review link from a planner offering versioned intent reads.
+    """Recover an approved link by receipt ID or read a legacy intent receipt.
 
     Configure the trusted endpoint and principal independently. Supply the receipt
     retained at approval, never one selected from the response. A review link
@@ -235,6 +252,20 @@ async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
     """
     _check_client(client)
     try:
+        if isinstance(receipt, dict) and receipt.get("version") == "reviewed-design-receipt/2":
+            link = _LinkedReview.model_validate(receipt)
+            cid, pid = _identifier(link.campaign_id), _identifier(link.receipt_id)
+            row = _CommittedReview.model_validate(
+                await _get(client, f"campaigns/{cid}/reviews/{pid}")
+            )
+            if (
+                row.campaign_id != cid
+                or row.proposal_id != pid
+                or row.review_sha256 != link.review_sha256
+                or row.review_receipt != link
+            ):
+                raise ValueError("Planner link differs from the retained review receipt")
+            return row.review_receipt.model_dump()
         expected = _ReviewReceipt.model_validate(receipt)
         campaign_id = _identifier(expected.campaign_id)
         raw = await _get(client, f"campaigns/{campaign_id}/intent")

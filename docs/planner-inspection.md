@@ -161,7 +161,15 @@ if hashlib.sha256(review_json.encode("utf-8")).hexdigest() != receipt["review_sh
 matched = await inspect_bo_review(client, receipt)
 ```
 
-The client issues one GET to `campaigns/{campaign_id}/intent`. The response
+For a version 2 receipt, the client requests
+`GET campaigns/{campaign_id}/reviews/{receipt_id}`. It checks the committed
+status, campaign, proposal ID, request digest and entire receipt. Several
+reviews can refer to the same intent, including the initial version 1.
+Linking changes neither the objective nor the campaign version. A retry
+reads the same proposal. A missing or pending receipt cannot prove approval.
+
+For a legacy version 1 receipt only, the client issues one GET to
+`campaigns/{campaign_id}/intent`. The response
 must identify the campaign and `spec.sha256`. Its `versions` array must have
 one stored row at the retained `intent_version` and one use of the retained
 `receipt_id`. That row must contain the exact `review_receipt` object.
@@ -171,9 +179,9 @@ fields end the read. There is no fallback to the current intent.
 
 | Field | Meaning |
 | --- | --- |
-| `version`, `operation` | `reviewed-design-receipt/1` and `link_review` |
+| `version`, `operation` | `reviewed-design-receipt/2` (legacy `/1`) and `link_review` |
 | `campaign_id`, `spec_sha256` | Campaign UUID and digest of its specification |
-| `intent_version`, `campaign_version` | Versions after the owner committed the link |
+| `intent_version`, `campaign_version` | Versions the owner reviewed for a v2 link, or the new versions created by a legacy link |
 | `receipt_id` | Identifier of that write |
 | `review_id`, `review_sha256` | Content ID of the local review and digest of the exact request |
 
