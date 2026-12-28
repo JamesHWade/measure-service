@@ -188,3 +188,32 @@ fields end the read. There is no fallback to the current intent.
 A link records which question an owner reviewed. It gives no permission
 to run a method. To identify the evidence behind a decision, use the
 separate decision reader above.
+
+### Verify one saved link through a hosted planner
+
+Use a separate reader for an HTTPS deployment that accepts the visitor’s
+`Authorization: Key` credential. The operator configures a fixed API root
+including the content path. A saved record cannot set that address. If the
+host uses a private certificate authority, pass the path to its PEM bundle
+as `ca_file` when creating the reader.
+
+```python
+from measure_service.bo_campaign_client import HostedReviewReader
+
+reader = HostedReviewReader("https://planner.example/content/example/api/v1/")
+
+async def verify_link(receipt, original_bytes, visitor_key):
+    return await reader.verify(receipt, original_bytes, visitor_key=visitor_key)
+```
+
+Supply the version 2 receipt as a dictionary and the exact UTF-8 bytes of
+the original review. Get the key from the current visitor’s session. Keep
+it out of the record and any exported files. A digest mismatch stops the
+check locally. Otherwise the reader opens a fresh client for one GET to
+the receipt route above. It ignores environment proxies, refuses redirects
+and returns only the matching receipt. It never requests campaign settings.
+
+A refusal or failed connection leaves current access unconfirmed. Clear
+any previous live result before trying again. A retry repeats only the GET.
+An offline copy remains readable but cannot confirm current membership.
+The direct client above still uses its original API key and root.
