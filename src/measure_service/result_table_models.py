@@ -22,9 +22,41 @@ from .storage import canonical
 TABLE_REQUIRED_FIELDS = frozenset(
     {"attempt_id", "expected_attempt_revision", "metric", "status", "unit"}
 )
-TABLE_RESULT_FIELDS = frozenset(ResultSpec.model_fields)
+TABLE_UNCERTAINTY_FIELDS = frozenset(
+    {
+        "uncertainty_status",
+        "uncertainty_value",
+        "uncertainty_unit",
+        "uncertainty_method",
+        "uncertainty_assumptions",
+        "uncertainty_coverage_factor",
+        "uncertainty_reason",
+    }
+)
+TABLE_RESULT_FIELDS = (
+    frozenset(
+        {
+            "metric",
+            "analyte_reference",
+            "status",
+            "unit",
+            "value",
+            "lower_bound",
+            "upper_bound",
+            "analysis_id",
+            "summary_field",
+            "supersedes_result_id",
+            "processing_reference",
+            "qualified_model_reference",
+            "explanation",
+        }
+    )
+    | TABLE_UNCERTAINTY_FIELDS
+)
 TABLE_FIELDS = TABLE_REQUIRED_FIELDS | TABLE_RESULT_FIELDS
-TABLE_NUMERIC_FIELDS = frozenset({"value", "lower_bound", "upper_bound"})
+TABLE_NUMERIC_FIELDS = frozenset(
+    {"value", "lower_bound", "upper_bound", "uncertainty_value", "uncertainty_coverage_factor"}
+)
 TABLE_STRING_FIELDS = frozenset(
     TABLE_RESULT_FIELDS - TABLE_NUMERIC_FIELDS - {"status"}
 ) | frozenset({"attempt_id", "metric", "status", "unit"})
@@ -41,6 +73,15 @@ ResultTableField = Literal[
     "analysis_id",
     "summary_field",
     "supersedes_result_id",
+    "uncertainty_status",
+    "uncertainty_value",
+    "uncertainty_unit",
+    "uncertainty_method",
+    "uncertainty_assumptions",
+    "uncertainty_coverage_factor",
+    "uncertainty_reason",
+    "processing_reference",
+    "qualified_model_reference",
     "explanation",
 ]
 ResultTableConstant = StrictStr | StrictInt | StrictFloat | None

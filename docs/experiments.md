@@ -144,3 +144,17 @@ explicit correction IDs are checked during that transaction. Previewing a
 [mapped source](result-table-format.md) is a pure parse and does not resolve or
 reserve those targets. Registry revision counters require positive integer
 values; booleans, numeric strings and floating-point counters are rejected.
+Optional `uncertainty_*`, `processing_reference` and `qualified_model_reference`
+columns preserve uncertainty and processing metadata without changing hashes for
+tables that omit them.
+
+## Specimens, setting audits and evidence snapshots
+
+See [specimens, executed-setting audits and immutable evidence snapshots](evidence-lineage.md)
+for owned specimen/aliquot/preparation tracking (`specimen_id`), explicit
+confirmed/deviated/unavailable executed settings (`condition_records`),
+caller-declared external campaign bindings (`external_binding`), raw artifact
+digests (`raw_artifacts`), validated model-training snapshots
+(`training_snapshot_id`), result uncertainty (`uncertainty`), logical
+measurement identity across processing revisions and verified ordered evidence
+snapshots (`measurement_create_evidence_snapshot`).

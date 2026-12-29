@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 110 tools.
+The current catalog contains 117 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ The current catalog contains 110 tools.
 | `measurement_correspond_peaks` | `batches` | `spec` | read | idempotent |
 | `measurement_create_campaign` | `campaigns` | `protocol_id`, `task_id`, `seed`, `policy`, `idempotency_key` | write | idempotent |
 | `measurement_create_chromatogram_batch` | `batches` | `batch`, `idempotency_key` | write | idempotent |
+| `measurement_create_evidence_snapshot` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
 | `measurement_create_experiment` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
 | `measurement_create_observation_snapshot` | `observations` | `contract_id`, `observation_ids`, `idempotency_key` | write | idempotent |
 | `measurement_evaluate_observation` | `observations` | `contract_id`, `attempt_id`, `expected_attempt_revision`, `spec`, `idempotency_key` | write | idempotent |
@@ -46,6 +47,7 @@ The current catalog contains 110 tools.
 | `measurement_get_chromatogram_batch` | `batches` | `batch_id` | read | idempotent |
 | `measurement_get_chromatogram_batch_run` | `batches` | `run_id` | read | idempotent |
 | `measurement_get_chromatogram_evidence` | `evidence` | `analysis_id` | read | idempotent |
+| `measurement_get_evidence_snapshot` | `experiments` | `snapshot_id` | read | idempotent |
 | `measurement_get_experiment` | `experiments` | `experiment_id` | read | idempotent |
 | `measurement_get_experiment_design_lineage` | `experiments` | `experiment_id` | read | idempotent |
 | `measurement_get_gaussian_observation` | `observations` | `run_id` | read | idempotent |
@@ -60,14 +62,17 @@ The current catalog contains 110 tools.
 | `measurement_get_result_table_import` | `experiments` | `import_id` | read | idempotent |
 | `measurement_get_retention_model` | `retention` | `model_id` | read | idempotent |
 | `measurement_get_retention_prediction` | `retention` | `prediction_id` | read | idempotent |
+| `measurement_get_specimen` | `experiments` | `specimen_id` | read | idempotent |
 | `measurement_import_result_table` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
 | `measurement_inspect_dataset` | `traces` | `dataset_id` | read | idempotent |
 | `measurement_list_attempts` | `experiments` | `experiment_id` | read | idempotent |
 | `measurement_list_campaign_suggestion_attempts` | `campaigns` | `campaign_id` | read | idempotent |
+| `measurement_list_evidence_snapshots` | `experiments` | — | read | idempotent |
 | `measurement_list_experiments` | `experiments` | — | read | idempotent |
 | `measurement_list_local_files` | `traces` | — | read | idempotent |
 | `measurement_list_methods` | `methods` | — | read | idempotent |
 | `measurement_list_results` | `experiments` | `attempt_id` | read | idempotent |
+| `measurement_list_specimens` | `experiments` | — | read | idempotent |
 | `measurement_lookup_by_term` | `discovery` | `vocabulary`, `term_id` | read | idempotent |
 | `measurement_method_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_nmr_capabilities` | `nmr` | — | read | idempotent |
@@ -99,6 +104,7 @@ The current catalog contains 110 tools.
 | `measurement_read_chromatogram_batch_items` | `batches` | `batch_id` | read | idempotent |
 | `measurement_read_chromatogram_evidence` | `evidence` | `analysis_id`, `kind`, `evidence_sha256` | read | idempotent |
 | `measurement_read_dad_plane` | `dad` | `acquisition_id`, `array_id`, `time_axis` | read | idempotent |
+| `measurement_read_evidence_snapshot_members` | `experiments` | `snapshot_id` | read | idempotent |
 | `measurement_read_ms_trace` | `ms` | `trace_id`, `kind`, `evidence_sha256` | read | idempotent |
 | `measurement_read_result_table_rows` | `evidence` | `import_id` | read | idempotent |
 | `measurement_read_result_table_source` | `evidence` | `import_id` | read | idempotent |
@@ -117,6 +123,7 @@ The current catalog contains 110 tools.
 | `measurement_register_method` | `methods` | `title`, `declaration`, `idempotency_key` | write | idempotent |
 | `measurement_register_observation_contract` | `observations` | `title`, `spec`, `idempotency_key` | write | idempotent |
 | `measurement_register_retention_model` | `retention` | `title`, `spec`, `idempotency_key` | write | idempotent |
+| `measurement_register_specimen` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
 | `measurement_register_wide_csv` | `traces` | `title`, `csv_text`, `axis_column`, `channels` | write | creates new record |
 | `measurement_registry_capabilities` | `discovery` | — | read | idempotent |
 | `measurement_retry_chromatogram_batch_items` | `batches` | `batch_id`, `ordinals`, `idempotency_key`, `expected_revision` | write | idempotent |
@@ -183,6 +190,10 @@ Create one owned sequential synthetic task/seed/policy arm from a frozen protoco
 ### `measurement_create_chromatogram_batch`
 
 Freeze owned trace selections, caller roles, import identities and versioned chromatogram settings; does not start analysis or verify assignments.
+
+### `measurement_create_evidence_snapshot`
+
+Freeze an ordered immutable measurement evidence snapshot with logical measurement identity, predecessor digests, confirmed/deviated/unavailable setting audit, uncertainty and numeric-import eligibility.
 
 ### `measurement_create_experiment`
 
@@ -252,6 +263,10 @@ Read a retained run's fixed item membership and current durable outcomes without
 
 Capture owned stored chromatogram evidence and return its manifest/digest for bounded immutable paging; does not reanalyze or return large arrays.
 
+### `measurement_get_evidence_snapshot`
+
+Read an owned immutable evidence snapshot receipt, ordered member digests and preparation/eligibility summary; later corrections do not alter it.
+
 ### `measurement_get_experiment`
 
 Retrieve an experiment's intended conditions and caller-declared origin.
@@ -308,6 +323,10 @@ Read an owned immutable retention model declaration, input checks, warnings and 
 
 Retrieve an immutable ideal prediction and its exact model, method, solver and backend evidence.
 
+### `measurement_get_specimen`
+
+Retrieve an owned immutable specimen or aliquot record and its verified parent preparation link.
+
 ### `measurement_import_result_table`
 
 Atomically import mapped outcomes across owned exact attempt revisions with retained source-row provenance and explicit corrections; no observation is evaluated or consumed automatically.
@@ -324,6 +343,10 @@ List a bounded page of attempts and latest reported statuses for an owned experi
 
 List bounded owned suggestion-attempt summaries in stable order; after is a suggestion-attempt ID from the same campaign, and historical missing telemetry stays absent.
 
+### `measurement_list_evidence_snapshots`
+
+List a bounded owner-scoped page of immutable measurement evidence snapshots.
+
 ### `measurement_list_experiments`
 
 List a bounded page of the current owner's experiments.
@@ -339,6 +362,10 @@ List compact method identities in a bounded owner-scoped page.
 ### `measurement_list_results`
 
 List compact current outcome heads or the full result history for an owned attempt; no missing outcome is converted to zero.
+
+### `measurement_list_specimens`
+
+List a bounded owner-scoped page of registered specimens and preparation identities.
 
 ### `measurement_lookup_by_term`
 
@@ -464,6 +491,10 @@ Read a bounded page from an owned immutable capture selected by its manifest dig
 
 Read the observed time–wavelength cells of one owned native array. Declare which of its two axes holds time. Optional inclusive time_range and wavelength_range bounds select up to 4,096 observed cells in the declared axis units. Each point retains its native index, value, saturation flag and source row.
 
+### `measurement_read_evidence_snapshot_members`
+
+Page complete immutable member evidence records for an owned evidence snapshot within bounded UTF-8 JSON pages.
+
 ### `measurement_read_ms_trace`
 
 Read a page of retained scan results or their contributing centroid rows.
@@ -535,6 +566,10 @@ Declare an immutable required analyte cohort, analytical acceptance and separate
 ### `measurement_register_retention_model`
 
 Retain a declared ideal retention reference with natural-log coefficients, explicit geometry/clock/units and optional immutable training lineage; does not fit or physically validate parameters.
+
+### `measurement_register_specimen`
+
+Register an immutable owner-scoped specimen or aliquot linked to an independent preparation; repeated reads or aliquots share preparation_id.
 
 ### `measurement_register_wide_csv`
 

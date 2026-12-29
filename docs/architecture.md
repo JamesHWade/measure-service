@@ -113,6 +113,9 @@ An external proposal label alone does not implement that state.
 - `src/measure_service/method_backend.py`: containing-distribution and PEP 610 source metadata.
 - `src/measure_service/method_registry.py`: immutable owned method records and identities.
 - `src/measure_service/experiments.py`: registry models, evidence checks and writes.
+- `src/measure_service/evidence_lineage.py`: owned specimens, executed-setting audits and immutable ordered evidence snapshots.
+- `src/measure_service/evidence_lineage_schema.py`: fail-closed optional SQLite schema for specimens and evidence snapshots.
+- `src/measure_service/evidence_lineage_client.py`: verified MCP snapshot collector and strict numeric-importer helper.
 - `src/measure_service/observations.py`: analytical contracts, owned evidence and immutable snapshot membership.
 - `src/measure_service/retention.py`: explicit ideal-model inputs, canonical-method adaptation and retained predictions.
 - `src/measure_service/gaussian_producer.py`: predeclared synthetic widths, immutable producer runs and exact generated-result evidence.

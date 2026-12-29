@@ -85,6 +85,7 @@ broader BO policies and instrument adapters are [roadmap work](docs/roadmap.md).
 - [Inspect the checked archived-to-fresh results](docs/chromatogram-snapshot-results.md)
 - [Chromatography method declarations](docs/methods.md)
 - [Experiment and result contracts](docs/experiments.md)
+- [Specimens, executed-setting audits and immutable evidence snapshots](docs/evidence-lineage.md)
 - [Immutable design replacements and exact historical bindings](docs/design-lineage.md)
 - [Run the design replacement and historical-evidence workflow](docs/design-lineage-example.md)
 - [Explicit outcome-table format](docs/result-table-format.md)

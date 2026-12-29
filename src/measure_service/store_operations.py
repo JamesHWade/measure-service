@@ -18,7 +18,14 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
-from . import batch_schema, design_lineage_schema, import_origins, result_table_schema, storage
+from . import (
+    batch_schema,
+    design_lineage_schema,
+    evidence_lineage_schema,
+    import_origins,
+    result_table_schema,
+    storage,
+)
 
 DATABASE_NAME = "measure.sqlite3"
 MANIFEST_NAME = "manifest.json"
@@ -379,6 +386,7 @@ def _check_component_schemas(con: sqlite3.Connection) -> None:
         if not batch_schema.validate_batch_schema(con):
             raise StoreOperationError("Store batch schema is incomplete")
         design_lineage_schema.validate_design_lineage_schema(con)
+        evidence_lineage_schema.validate_evidence_lineage_schema(con)
         result_table_schema.validate_result_table_schema(con)
         import_origins.validate_import_schema(con)
         # Durable campaign suggestion tables are included in the exact known

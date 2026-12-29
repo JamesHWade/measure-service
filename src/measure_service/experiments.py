@@ -14,11 +14,13 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -73,6 +75,159 @@ class Condition(RecordModel):
         return self
 
 
+class ExternalCampaignBinding(RecordModel):
+    """Caller-declared external campaign, intent revision and action reference.
+
+    A caller-supplied external binding carries no service authorization,
+    planner state, or execution permission.
+    """
+
+    source_system: StrictStr = Field(min_length=1, max_length=200)
+    campaign_id: StrictStr = Field(min_length=1, max_length=200)
+    intent_revision: StrictInt = Field(ge=1)
+    action_id: StrictStr = Field(min_length=1, max_length=200)
+    review_id: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    decision_id: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    decision_revision: StrictInt | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> ExternalCampaignBinding:
+        if self.decision_revision is not None and self.decision_id is None:
+            raise ValueError("decision_revision requires decision_id")
+        return self
+
+
+class ArtifactDigest(RecordModel):
+    """Raw data or analysis artifact link and SHA-256 digest."""
+
+    artifact_kind: Literal["raw_data", "acquisition", "analysis_artifact", "method_file", "other"]
+    label: StrictStr = Field(min_length=1, max_length=200)
+    sha256: StrictStr = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
+    acquisition_id: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    media_type: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    reference: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ExecutedCondition(RecordModel):
+    """Explicitly confirmed, deviated or unavailable executed setting for an attempt."""
+
+    name: StrictStr = Field(min_length=1, max_length=100)
+    status: Literal["confirmed", "deviated", "unavailable"]
+    value: StrictInt | StrictFloat | StrictStr | StrictBool | None = None
+    unit: StrictStr | None = Field(default=None, min_length=1, max_length=40)
+    reason: StrictStr = Field(default="", max_length=2000)
+    evidence_source: Literal[
+        "instrument_readback", "operator_verified", "simulator", "replay", "unknown"
+    ] = "operator_verified"
+
+    @model_validator(mode="after")
+    def validate_executed(self) -> ExecutedCondition:
+        if self.status == "unavailable":
+            if self.value is not None or self.unit is not None:
+                raise ValueError(
+                    "Unavailable executed settings must omit value and unit; never backfill from intended values"
+                )
+            if not self.reason.strip():
+                raise ValueError("Unavailable executed settings require an explicit reason")
+            return self
+        if self.value is None:
+            raise ValueError("Confirmed and deviated executed settings require an explicit value")
+        if isinstance(self.value, str):
+            if not self.value.strip() or len(self.value) > 300:
+                raise ValueError("Condition text must contain 1 to 300 characters")
+            if self.unit is not None:
+                raise ValueError("Categorical and boolean conditions must not have a numeric unit")
+        elif isinstance(self.value, bool):
+            if self.unit is not None:
+                raise ValueError("Categorical and boolean conditions must not have a numeric unit")
+        else:
+            if not finite_number(self.value) or self.unit is None:
+                raise ValueError(
+                    "Numeric conditions require a finite value and an explicit unit (1 for dimensionless)"
+                )
+        if self.status == "deviated" and not self.reason.strip():
+            raise ValueError("Deviated executed settings require an explanation")
+        return self
+
+
+class ValidationErrorRecord(RecordModel):
+    """Caller-declared measured validation error for a simulator or model evaluator."""
+
+    metric: StrictStr = Field(min_length=1, max_length=100)
+    value: StrictInt | StrictFloat
+    unit: StrictStr = Field(min_length=1, max_length=40)
+    reference: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    assumptions: StrictStr = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_error_value(self) -> ValidationErrorRecord:
+        if not finite_number(self.value) or self.value < 0:
+            raise ValueError("Validation error value must be a finite nonnegative number")
+        return self
+
+
+class ResourceCost(RecordModel):
+    """Actual resource expenditure reported for an attempt."""
+
+    resource: StrictStr = Field(min_length=1, max_length=100)
+    value: StrictInt | StrictFloat
+    unit: StrictStr = Field(min_length=1, max_length=40)
+    basis: Literal["measured", "declared", "simulated"] = "declared"
+
+    @model_validator(mode="after")
+    def validate_cost(self) -> ResourceCost:
+        if not finite_number(self.value) or self.value < 0:
+            raise ValueError("Resource cost value must be a finite nonnegative number")
+        return self
+
+
+class UncertaintySpec(RecordModel):
+    """Caller-declared measurement uncertainty with units, method and assumptions, or unavailable."""
+
+    status: Literal["reported", "unavailable"]
+    standard_uncertainty: StrictInt | StrictFloat | None = None
+    unit: StrictStr | None = Field(default=None, min_length=1, max_length=40)
+    method: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    assumptions: StrictStr | None = Field(default=None, min_length=1, max_length=1000)
+    coverage_factor: StrictInt | StrictFloat | None = None
+    reason: StrictStr = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_uncertainty(self) -> UncertaintySpec:
+        if self.status == "unavailable":
+            if any(
+                field is not None
+                for field in (
+                    self.standard_uncertainty,
+                    self.unit,
+                    self.method,
+                    self.assumptions,
+                    self.coverage_factor,
+                )
+            ):
+                raise ValueError(
+                    "Unavailable uncertainty must omit standard_uncertainty, unit, method, assumptions and coverage_factor"
+                )
+            if not self.reason.strip():
+                raise ValueError("Unavailable uncertainty requires an explicit reason")
+            return self
+        if (
+            self.standard_uncertainty is None
+            or not finite_number(self.standard_uncertainty)
+            or self.standard_uncertainty < 0
+        ):
+            raise ValueError(
+                "Reported uncertainty requires a finite nonnegative standard_uncertainty"
+            )
+        if self.unit is None or self.method is None or self.assumptions is None:
+            raise ValueError("Reported uncertainty requires explicit unit, method and assumptions")
+        if self.coverage_factor is not None and (
+            not finite_number(self.coverage_factor) or self.coverage_factor <= 0
+        ):
+            raise ValueError("Uncertainty coverage_factor must be a finite positive number")
+        return self
+
+
 def unique_conditions(values: list[Condition]) -> list[Condition]:
     names = [v.name for v in values]
     if len(set(names)) != len(names):
@@ -112,10 +267,22 @@ class ExperimentSpec(RecordModel):
         max_length=100,
         description="Optional owned immutable observation producer bound before attempts.",
     )
+    external_binding: ExternalCampaignBinding | None = Field(
+        default=None,
+        description="Optional caller-declared external campaign, intent revision and action; carries no authority.",
+    )
     intended_conditions: list[Condition] = Field(default_factory=list, max_length=64)
     description: str = Field(default="", max_length=2000)
 
     _unique = field_validator("intended_conditions")(unique_conditions)
+
+    @model_serializer(mode="wrap")
+    def omit_default_extensions(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep stored form, digests and retry identity of designs written before extensions."""
+        data = handler(self)
+        if data.get("external_binding") is None:
+            data.pop("external_binding", None)
+        return data
 
 
 class MeasurementLink(RecordModel):
@@ -134,17 +301,57 @@ class AttemptSpec(RecordModel):
         max_length=200,
         description="Optional caller-declared model training snapshot reference; not validated as a registry snapshot.",
     )
+    training_snapshot_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Optional owned immutable observation or evidence snapshot ID verified and snapshotted onto this attempt.",
+    )
     fidelity: StrictFloat | None = Field(
         default=None,
         ge=0,
         le=1,
         description="Caller-declared fidelity coordinate, not measured accuracy or uncertainty.",
     )
+    validation_error: ValidationErrorRecord | None = Field(
+        default=None,
+        description="Optional caller-declared measured validation error for a simulator or model evaluator.",
+    )
+    actual_resource_costs: list[ResourceCost] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Optional actual resource expenditures with explicit units and basis.",
+    )
     actual_conditions: list[Condition] = Field(default_factory=list, max_length=64)
+    condition_records: list[ExecutedCondition] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Optional explicitly confirmed, deviated or unavailable executed settings checked against intended conditions.",
+    )
     measurements: list[MeasurementLink] = Field(default_factory=list, max_length=32)
+    raw_artifacts: list[ArtifactDigest] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Optional raw data or analysis artifact digests; acquisition_id links are verified against owned acquisitions.",
+    )
     started_at: AwareDatetime | None = None
     ended_at: AwareDatetime | None = None
     external_reference: str | None = Field(default=None, min_length=1, max_length=200)
+    external_binding: ExternalCampaignBinding | None = Field(
+        default=None,
+        description="Optional caller-declared external campaign, intent revision and action; carries no authority.",
+    )
+    operator_reference: str | None = Field(default=None, min_length=1, max_length=200)
+    batch_reference: str | None = Field(default=None, min_length=1, max_length=200)
+    run_order: StrictInt | None = Field(default=None, ge=1)
+    specimen_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Optional owned immutable specimen or aliquot ID bound to this physical attempt.",
+    )
+    acquisition_reference: str | None = Field(default=None, min_length=1, max_length=200)
+    reading_index: StrictInt | None = Field(default=None, ge=1)
     instrument_reference: str | None = Field(default=None, min_length=1, max_length=200)
     executable_method_id: str | None = Field(
         default=None,
@@ -170,6 +377,22 @@ class AttemptSpec(RecordModel):
         keys = [(v.dataset_id, v.trace_id) for v in self.measurements]
         if len(set(keys)) != len(keys):
             raise ValueError("Measurement links must be unique")
+        artifact_keys = [
+            (v.artifact_kind, v.label, v.sha256, v.acquisition_id) for v in self.raw_artifacts
+        ]
+        if len(set(artifact_keys)) != len(artifact_keys):
+            raise ValueError("Raw artifact entries must be unique")
+        recorded_names = [v.name for v in self.condition_records]
+        if len(set(recorded_names)) != len(recorded_names):
+            raise ValueError("Executed condition names must be unique")
+        actual_names = {v.name for v in self.actual_conditions}
+        if actual_names & set(recorded_names):
+            raise ValueError(
+                "Condition names must not appear in both actual_conditions and condition_records"
+            )
+        cost_names = [v.resource for v in self.actual_resource_costs]
+        if len(set(cost_names)) != len(cost_names):
+            raise ValueError("Actual resource cost names must be unique")
         if self.started_at and self.ended_at and self.ended_at < self.started_at:
             raise ValueError("ended_at must not precede started_at")
         if self.status == "planned" and (self.started_at or self.ended_at):
@@ -183,6 +406,28 @@ class AttemptSpec(RecordModel):
         ) and self.replicate_group is None:
             raise ValueError("Replicate kind/index require an explicit replicate group")
         return self
+
+    @model_serializer(mode="wrap")
+    def omit_default_extensions(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep stored form, digests and retry identity of attempts written before extensions."""
+        data = handler(self)
+        for field in (
+            "external_binding",
+            "specimen_id",
+            "acquisition_reference",
+            "reading_index",
+            "batch_reference",
+            "run_order",
+            "operator_reference",
+            "training_snapshot_id",
+            "validation_error",
+        ):
+            if data.get(field) is None:
+                data.pop(field, None)
+        for field in ("raw_artifacts", "condition_records", "actual_resource_costs"):
+            if data.get(field) == []:
+                data.pop(field, None)
+        return data
 
 
 class ResultSpec(RecordModel):
@@ -210,6 +455,22 @@ class ResultSpec(RecordModel):
         description="For an observed analysis result, a numeric key directly in the stored analysis summary; value is copied by the server.",
     )
     supersedes_result_id: str | None = Field(default=None, min_length=1, max_length=100)
+    uncertainty: UncertaintySpec | None = Field(
+        default=None,
+        description="Optional caller-declared uncertainty with units, method and assumptions, or explicit unavailability.",
+    )
+    processing_reference: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Optional caller-declared processing method or software revision.",
+    )
+    qualified_model_reference: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Optional caller-declared observation model reference; carries no service qualification.",
+    )
     explanation: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
@@ -260,6 +521,15 @@ class ResultSpec(RecordModel):
             raise ValueError("Superseding a result requires an explanation")
         return self
 
+    @model_serializer(mode="wrap")
+    def omit_default_extensions(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep stored form, digests and retry identity of results written before extensions."""
+        data = handler(self)
+        for field in ("uncertainty", "processing_reference", "qualified_model_reference"):
+            if data.get(field) is None:
+                data.pop(field, None)
+        return data
+
 
 def bounded(value: Any) -> Any:
     if len(canonical(value).encode("utf-8")) > MAX_RECORD_BYTES:
@@ -295,16 +565,72 @@ def _experiment(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+_OMIT_WHEN_NONE_SPEC_FIELDS = (
+    "executable_method_id",
+    "observation_contract_id",
+    "observation_producer_id",
+    "external_binding",
+    "specimen_id",
+    "acquisition_reference",
+    "reading_index",
+    "batch_reference",
+    "run_order",
+    "operator_reference",
+    "training_snapshot_id",
+    "validation_error",
+)
+_OMIT_WHEN_EMPTY_SPEC_FIELDS = (
+    "raw_artifacts",
+    "condition_records",
+    "actual_resource_costs",
+)
+_OMIT_WHEN_NONE_RESULT_FIELDS = (
+    "uncertainty",
+    "processing_reference",
+    "qualified_model_reference",
+)
+
+
 def _requested_spec(spec: ExperimentSpec | AttemptSpec) -> dict:
-    # Omit the new optional field when absent to preserve pre-method retry hashes.
+    # Omit optional extension fields when absent to preserve historical retry hashes.
     payload = spec.model_dump(mode="json")
-    if payload["executable_method_id"] is None:
-        payload.pop("executable_method_id")
-    if payload.get("observation_contract_id") is None:
-        payload.pop("observation_contract_id", None)
-    if payload.get("observation_producer_id") is None:
-        payload.pop("observation_producer_id", None)
+    for field in _OMIT_WHEN_NONE_SPEC_FIELDS:
+        if payload.get(field) is None:
+            payload.pop(field, None)
+    for field in _OMIT_WHEN_EMPTY_SPEC_FIELDS:
+        if payload.get(field) == []:
+            payload.pop(field, None)
     return bounded(payload)
+
+
+def _requested_result_spec(spec: ResultSpec) -> dict[str, Any]:
+    """Serialize ResultSpec while omitting absent optional extension fields."""
+    payload = spec.model_dump(mode="json")
+    for field in _OMIT_WHEN_NONE_RESULT_FIELDS:
+        if payload.get(field) is None:
+            payload.pop(field, None)
+    return payload
+
+
+def _condition_matches_intended(executed: dict[str, Any], intended: dict[str, Any]) -> bool:
+    exec_val, exp_val = executed.get("value"), intended.get("value")
+    if isinstance(exec_val, bool) or isinstance(exp_val, bool):
+        return (
+            type(exec_val) is bool
+            and type(exp_val) is bool
+            and exec_val == exp_val
+            and executed.get("unit") == intended.get("unit")
+        )
+    if isinstance(exec_val, str) or isinstance(exp_val, str):
+        return (
+            type(exec_val) is str
+            and type(exp_val) is str
+            and exec_val == exp_val
+            and executed.get("unit") == intended.get("unit")
+        )
+    if isinstance(exec_val, (int, float)) and isinstance(exp_val, (int, float)):
+        return float(exec_val) == float(exp_val) and executed.get("unit") == intended.get("unit")
+    return False
 
 
 def _insert_experiment_record(
@@ -419,7 +745,9 @@ def _attempt(
         raise ValueError("Attempt revision was not found")
     payload = json.loads(row["payload"])
     method = payload.pop("executable_method", None)
-    return {
+    specimen = payload.pop("specimen", None)
+    training_snapshot = payload.pop("training_snapshot", None)
+    record: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "attempt_id": attempt_id,
         "experiment_id": attempt["experiment_id"],
@@ -431,15 +759,101 @@ def _attempt(
         "reason": row["reason"],
         "created_at": row["created_at"],
     }
+    if specimen is not None:
+        record["specimen"] = specimen
+    if training_snapshot is not None:
+        record["training_snapshot"] = training_snapshot
+    return record
 
 
-def _attempt_payload(con: sqlite3.Connection, owner: str, spec: dict) -> dict:
+def _verify_raw_artifacts(con: sqlite3.Connection, owner: str, artifacts: list[dict]) -> None:
+    for artifact in artifacts:
+        acquisition_id = artifact.get("acquisition_id")
+        if acquisition_id is None:
+            continue
+        row = con.execute(
+            "SELECT digest FROM acquisitions WHERE id=? AND owner=?",
+            (acquisition_id, owner),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Raw artifact acquisition was not found or is not accessible")
+        if row["digest"] != artifact["sha256"]:
+            raise ValueError("Raw artifact digest does not match the stored acquisition digest")
+
+
+def _verify_condition_records(experiment_payload: dict[str, Any], spec: dict[str, Any]) -> None:
+    records = spec.get("condition_records")
+    if not records:
+        return
+    intended_by_name = {
+        item["name"]: item for item in experiment_payload.get("intended_conditions", [])
+    }
+    for record in records:
+        status = record["status"]
+        intended = intended_by_name.get(record["name"])
+        if status == "confirmed":
+            if intended is None:
+                raise ValueError(
+                    "Confirmed executed setting must reference a declared intended condition"
+                )
+            if not _condition_matches_intended(record, intended):
+                raise ValueError(
+                    "Confirmed setting does not match the intended condition; record it as deviated"
+                )
+        elif status == "deviated":
+            if intended is None:
+                raise ValueError(
+                    "Deviated executed setting must reference a declared intended condition"
+                )
+            if _condition_matches_intended(record, intended):
+                raise ValueError(
+                    "Deviated setting matches the intended condition; record it as confirmed"
+                )
+
+
+def _verify_external_binding(experiment_payload: dict[str, Any], spec: dict[str, Any]) -> None:
+    exp_binding = experiment_payload.get("external_binding")
+    att_binding = spec.get("external_binding")
+    if exp_binding is None or att_binding is None:
+        return
+    for key in ("source_system", "campaign_id", "intent_revision"):
+        if exp_binding.get(key) != att_binding.get(key):
+            raise ValueError(
+                "Attempt external binding conflicts with the experiment external binding"
+            )
+
+
+def _attempt_payload(
+    con: sqlite3.Connection, owner: str, spec: dict, experiment_payload: dict[str, Any]
+) -> dict:
+    _verify_external_binding(experiment_payload, spec)
+    _verify_condition_records(experiment_payload, spec)
+    if spec.get("raw_artifacts"):
+        _verify_raw_artifacts(con, owner, spec["raw_artifacts"])
     payload = {
         **spec,
         "measurements": [_measurement(con, owner, link) for link in spec["measurements"]],
     }
     if spec.get("executable_method_id") is not None:
         payload["executable_method"] = method_link(con, owner, spec["executable_method_id"])
+    if spec.get("specimen_id") is not None:
+        from .evidence_lineage import specimen_link
+
+        specimen = specimen_link(con, owner, spec["specimen_id"])
+        if (
+            spec.get("replicate_group") is not None
+            and spec["replicate_group"] != specimen["preparation_id"]
+        ):
+            raise ValueError(
+                "Attempt replicate_group does not match the linked specimen preparation_id"
+            )
+        payload["specimen"] = specimen
+    if spec.get("training_snapshot_id") is not None:
+        from .evidence_lineage import training_snapshot_link
+
+        payload["training_snapshot"] = training_snapshot_link(
+            con, owner, spec["training_snapshot_id"]
+        )
     return bounded(payload)
 
 
@@ -447,8 +861,8 @@ def record_attempt(owner: str, experiment_id: str, spec: AttemptSpec, key: str) 
     requested = _requested_spec(spec)
 
     def write(con: sqlite3.Connection) -> dict:
-        _owned(con, "experiments", owner, experiment_id)
-        payload = _attempt_payload(con, owner, requested)
+        exp_row = _owned(con, "experiments", owner, experiment_id)
+        payload = _attempt_payload(con, owner, requested, json.loads(exp_row["payload"]))
         attempt_id, created = str(uuid.uuid4()), now()
         con.execute(
             "INSERT INTO experiment_attempts VALUES (?, ?, ?, ?, ?)",
@@ -483,7 +897,8 @@ def revise_attempt(
             raise ValueError(
                 "Attempt revision conflict; retrieve the current revision before retrying"
             )
-        payload = _attempt_payload(con, owner, requested)
+        exp_row = _owned(con, "experiments", owner, current["experiment_id"])
+        payload = _attempt_payload(con, owner, requested, json.loads(exp_row["payload"]))
         revision = expected_revision + 1
         con.execute(
             "INSERT INTO attempt_revisions VALUES (?, ?, ?, ?, ?, ?)",
@@ -560,22 +975,29 @@ def _result(con: sqlite3.Connection, owner: str, result_id: str) -> dict[str, An
 
 
 def _outcome(con: sqlite3.Connection, owner: str, attempt: dict, spec: ResultSpec) -> dict:
-    payload = spec.model_dump(mode="json")
+    payload = _requested_result_spec(spec)
+    evaluator: dict[str, Any] = {
+        k: attempt["spec"][k]
+        for k in (
+            "evaluator_kind",
+            "evaluator_reference",
+            "evaluator_revision",
+            "training_snapshot_reference",
+            "fidelity",
+        )
+    }
+    if attempt.get("training_snapshot") is not None:
+        evaluator["training_snapshot"] = attempt["training_snapshot"]
+    if attempt["spec"].get("validation_error") is not None:
+        evaluator["validation_error"] = attempt["spec"]["validation_error"]
     provenance: dict[str, Any] = {
         "value_origin": "caller_reported",
         "unit_origin": "caller_declared",
         "attempt_sha256": attempt["input_sha256"],
-        "evaluator": {
-            k: attempt["spec"][k]
-            for k in (
-                "evaluator_kind",
-                "evaluator_reference",
-                "evaluator_revision",
-                "training_snapshot_reference",
-                "fidelity",
-            )
-        },
+        "evaluator": evaluator,
     }
+    if attempt.get("specimen") is not None:
+        provenance["specimen"] = attempt["specimen"]
     if spec.analysis_id is not None:
         row = con.execute(
             "SELECT * FROM analyses WHERE id=? AND owner=?", (spec.analysis_id, owner)
@@ -711,7 +1133,7 @@ def record_results(
         raise ValueError("Expected attempt revision must be a positive integer")
     if not 1 <= len(specs) <= 50:
         raise ValueError("A result batch must contain between 1 and 50 outcomes")
-    requested = bounded([v.model_dump(mode="json") for v in specs])
+    requested = bounded([_requested_result_spec(v) for v in specs])
 
     def write(con: sqlite3.Connection) -> dict:
         results = _insert_result_records(con, owner, attempt_id, expected_attempt_revision, specs)

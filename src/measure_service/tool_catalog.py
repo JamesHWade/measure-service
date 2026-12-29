@@ -77,6 +77,13 @@ _CATALOG_ROWS = (
     ("measurement_get_result_table_import", "experiments"),
     ("measurement_read_result_table_rows", "evidence"),
     ("measurement_read_result_table_source", "evidence"),
+    ("measurement_register_specimen", "experiments"),
+    ("measurement_get_specimen", "experiments"),
+    ("measurement_list_specimens", "experiments"),
+    ("measurement_create_evidence_snapshot", "experiments"),
+    ("measurement_get_evidence_snapshot", "experiments"),
+    ("measurement_read_evidence_snapshot_members", "experiments"),
+    ("measurement_list_evidence_snapshots", "experiments"),
     ("measurement_register_observation_contract", "observations"),
     ("measurement_get_observation_contract", "observations"),
     ("measurement_evaluate_observation", "observations"),
@@ -305,6 +312,17 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
     "measurement_get_result_table_import": _registry_tool("mapped result table", "inspect"),
     "measurement_read_result_table_rows": _registry_tool("mapped result table", "evidence"),
     "measurement_read_result_table_source": _registry_tool("mapped result table", "evidence"),
+    "measurement_register_specimen": _registry_tool("specimen or aliquot", "register"),
+    "measurement_get_specimen": _registry_tool("specimen or aliquot", "inspect"),
+    "measurement_list_specimens": _registry_tool("specimen or aliquot", "inspect"),
+    "measurement_create_evidence_snapshot": _registry_tool(
+        "immutable evidence snapshot", "register"
+    ),
+    "measurement_get_evidence_snapshot": _registry_tool("immutable evidence snapshot", "evidence"),
+    "measurement_read_evidence_snapshot_members": _registry_tool(
+        "immutable evidence snapshot", "evidence"
+    ),
+    "measurement_list_evidence_snapshots": _registry_tool("immutable evidence snapshot", "inspect"),
     # Observations & Gaussian producers
     "measurement_register_observation_contract": _registry_tool("observation contract", "register"),
     "measurement_get_observation_contract": _registry_tool("observation contract", "inspect"),
