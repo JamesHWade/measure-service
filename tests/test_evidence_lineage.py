@@ -1583,3 +1583,164 @@ def test_repeated_readings_deduplicated_across_multiple_metrics_per_attempt():
     assert snap_two["summary"]["unique_measurement_count"] == 5
     assert snap_two["summary"]["independent_preparation_count"] == 1
     assert snap_two["summary"]["repeated_specimen_readings"] == 1
+
+
+def test_snapshot_rejects_near_limit_member_exceeding_single_member_page():
+    intended = [experiments.Condition(name=f"param_{i}", value=i + 1, unit="1") for i in range(10)]
+    exp = _design("a", "design-big", intended_conditions=intended)
+    # 10 unavailable settings with 1,430-char reasons repeat across setting_audit
+    # and numeric_import_eligibility, putting the raw member just under 64,000 bytes
+    # while pushing a single-member page envelope over 64,000 bytes.
+    att_too_big = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(
+            status="completed",
+            condition_records=[
+                experiments.ExecutedCondition(
+                    name=f"param_{i}",
+                    status="unavailable",
+                    reason="x" * 1430,
+                    evidence_source="unknown",
+                )
+                for i in range(10)
+            ],
+        ),
+        "att-too-big",
+    )
+    res_big = experiments.record_results(
+        "a",
+        att_too_big["attempt_id"],
+        1,
+        [experiments.ResultSpec(metric="strength", status="observed", unit="kPa", value=100)],
+        "res-too-big",
+    )["results"][0]
+    with pytest.raises(ValueError, match="single-member page exceeds"):
+        evidence_lineage.create_evidence_snapshot(
+            "a",
+            evidence_lineage.EvidenceSnapshotSpec(
+                title="Unreadable near-limit member", result_ids=[res_big["result_id"]]
+            ),
+            "snap-too-big",
+        )
+    assert evidence_lineage.list_evidence_snapshots("a")["count"] == 0
+
+    # Slightly smaller reasons fit inside the single-member page envelope and read back cleanly.
+    att_ok = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(
+            status="completed",
+            condition_records=[
+                experiments.ExecutedCondition(
+                    name=f"param_{i}",
+                    status="unavailable",
+                    reason="y" * 1350,
+                    evidence_source="unknown",
+                )
+                for i in range(10)
+            ],
+        ),
+        "att-just-ok",
+    )
+    res_ok = experiments.record_results(
+        "a",
+        att_ok["attempt_id"],
+        1,
+        [experiments.ResultSpec(metric="strength", status="observed", unit="kPa", value=100)],
+        "res-just-ok",
+    )["results"][0]
+    snap_ok = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="Readable large member", result_ids=[res_ok["result_id"]]
+        ),
+        "snap-just-ok",
+    )
+    page = evidence_lineage.read_evidence_snapshot_members(
+        "a", snap_ok["snapshot_id"], offset=0, limit=20
+    )
+    assert len(page["members"]) == 1
+    assert page["next_offset"] is None
+
+
+def test_external_binding_rejects_conflicting_decision_and_review_references():
+    base_binding = experiments.ExternalCampaignBinding(
+        source_system="planner",
+        campaign_id="c-dec",
+        intent_revision=1,
+        action_id="act-1",
+        review_id="rev-1",
+        decision_id="dec-1",
+        decision_revision=1,
+    )
+    exp = _design("a", "design-dec", external_binding=base_binding)
+
+    # Attempt with conflicting decision_id / decision_revision / review_id is rejected
+    for label, changes in (
+        ("decision_id", {"decision_id": "dec-2", "decision_revision": 1}),
+        ("decision_revision", {"decision_id": "dec-1", "decision_revision": 2}),
+        ("review_id", {"review_id": "rev-2"}),
+    ):
+        with pytest.raises(ValueError, match=f"external {label} conflicts"):
+            experiments.record_attempt(
+                "a",
+                exp["experiment_id"],
+                experiments.AttemptSpec(
+                    status="completed",
+                    external_binding=base_binding.model_copy(update=changes),
+                ),
+                f"att-conflict-{label}",
+            )
+
+    att = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(status="completed", external_binding=base_binding),
+        "att-dec-ok",
+    )
+    res = experiments.record_results(
+        "a",
+        att["attempt_id"],
+        1,
+        [experiments.ResultSpec(metric="strength", status="observed", unit="kPa", value=42)],
+        "res-dec-ok",
+    )["results"][0]
+
+    # Snapshot with conflicting decision_id or decision_revision is rejected
+    for label, changes in (
+        ("decision_id", {"decision_id": "dec-99", "decision_revision": 1}),
+        ("decision_revision", {"decision_id": "dec-1", "decision_revision": 2}),
+        ("review_id", {"review_id": "rev-99"}),
+    ):
+        with pytest.raises(ValueError, match=f"External {label} conflicts"):
+            evidence_lineage.create_evidence_snapshot(
+                "a",
+                evidence_lineage.EvidenceSnapshotSpec(
+                    title=f"Conflict {label}",
+                    result_ids=[res["result_id"]],
+                    external_binding=base_binding.model_copy(update=changes),
+                ),
+                f"snap-conflict-{label}",
+            )
+
+    # Compatible snapshot omitting optional decision fields preserves experiment/attempt decision lineage
+    snap = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="Compatible partial binding",
+            result_ids=[res["result_id"]],
+            external_binding=experiments.ExternalCampaignBinding(
+                source_system="planner",
+                campaign_id="c-dec",
+                intent_revision=1,
+                action_id="act-1",
+            ),
+        ),
+        "snap-dec-merge",
+    )
+    member = evidence_lineage.read_evidence_snapshot_members("a", snap["snapshot_id"])["members"][0]
+    assert member["external_binding"]["decision_id"] == "dec-1"
+    assert member["external_binding"]["decision_revision"] == 1
+    assert member["external_binding"]["review_id"] == "rev-1"
+    assert member["external_binding"]["authority"] == "caller_declared_reference_only"

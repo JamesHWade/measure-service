@@ -523,15 +523,15 @@ def _verified_external_binding(
     if snapshot_binding is not None and effective_record is not None:
         if effective_record.get("action_id") != snapshot_binding.get("action_id"):
             raise ValueError("External action_id conflicts with the snapshot binding")
-        if (
-            snapshot_binding.get("review_id") is not None
-            and effective_record.get("review_id") is not None
-            and effective_record.get("review_id") != snapshot_binding.get("review_id")
-        ):
-            raise ValueError("External review_id conflicts with the snapshot binding")
-    selected = snapshot_binding or attempt_binding or experiment_binding
+    merged = dict(snapshot_binding or attempt_binding or experiment_binding)
+    for field in ("review_id", "decision_id", "decision_revision"):
+        values = [b[field] for b in present if b.get(field) is not None]
+        if len(set(values)) > 1:
+            raise ValueError(f"External {field} conflicts across snapshot, experiment and attempt")
+        if values and merged.get(field) is None:
+            merged[field] = values[0]
     return {
-        **selected,
+        **merged,
         "authority": "caller_declared_reference_only",
     }
 
@@ -840,6 +840,19 @@ def _build_member(
     }
     member_sha256 = sha256(member_body)
     full_member = _bounded({**member_body, "member_sha256": member_sha256}, "Evidence member")
+    # Guarantee that every persisted member fits inside a worst-case single-member page.
+    _bounded(
+        _member_page_envelope(
+            "00000000-0000-0000-0000-000000000000",
+            "0" * 64,
+            offset=MAX_SNAPSHOT_MEMBERS - 1,
+            limit=MAX_MEMBER_PAGE,
+            total_count=MAX_SNAPSHOT_MEMBERS,
+            next_offset=None,
+            members=[full_member],
+        ),
+        "Evidence snapshot single-member page",
+    )
 
     compact_member = {
         "ordinal": ordinal,
@@ -1084,6 +1097,29 @@ def get_evidence_snapshot(owner: str, snapshot_id: str) -> dict[str, Any]:
         return receipt
 
 
+def _member_page_envelope(
+    snapshot_id: str,
+    snapshot_sha256: str,
+    *,
+    offset: int,
+    limit: int,
+    total_count: int,
+    next_offset: int | None,
+    members: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "profile": EVIDENCE_MEMBERS_PAGE_PROFILE,
+        "schema_version": SCHEMA_VERSION,
+        "snapshot_id": snapshot_id,
+        "snapshot_sha256": snapshot_sha256,
+        "offset": offset,
+        "limit": limit,
+        "total_count": total_count,
+        "next_offset": next_offset,
+        "members": members,
+    }
+
+
 def read_evidence_snapshot_members(
     owner: str, snapshot_id: str, offset: int = 0, limit: int = 10
 ) -> dict[str, Any]:
@@ -1096,19 +1132,17 @@ def read_evidence_snapshot_members(
             raise ValueError("Snapshot member offset exceeds its member count")
         selected: list[dict[str, Any]] = []
         for candidate in full_members[offset : offset + limit]:
-            trial = {
-                "profile": EVIDENCE_MEMBERS_PAGE_PROFILE,
-                "schema_version": SCHEMA_VERSION,
-                "snapshot_id": snapshot_id,
-                "snapshot_sha256": receipt["snapshot_sha256"],
-                "offset": offset,
-                "limit": limit,
-                "total_count": total,
-                "next_offset": offset + len(selected) + 1
+            trial = _member_page_envelope(
+                snapshot_id,
+                receipt["snapshot_sha256"],
+                offset=offset,
+                limit=limit,
+                total_count=total,
+                next_offset=offset + len(selected) + 1
                 if offset + len(selected) + 1 < total
                 else None,
-                "members": [*selected, candidate],
-            }
+                members=[*selected, candidate],
+            )
             if len(canonical(trial).encode("utf-8")) > MAX_RECORD_BYTES:
                 if not selected:
                     raise ValueError(
@@ -1118,17 +1152,15 @@ def read_evidence_snapshot_members(
             selected.append(candidate)
         end = offset + len(selected)
         return _bounded(
-            {
-                "profile": EVIDENCE_MEMBERS_PAGE_PROFILE,
-                "schema_version": SCHEMA_VERSION,
-                "snapshot_id": snapshot_id,
-                "snapshot_sha256": receipt["snapshot_sha256"],
-                "offset": offset,
-                "limit": limit,
-                "total_count": total,
-                "next_offset": end if end < total else None,
-                "members": selected,
-            },
+            _member_page_envelope(
+                snapshot_id,
+                receipt["snapshot_sha256"],
+                offset=offset,
+                limit=limit,
+                total_count=total,
+                next_offset=end if end < total else None,
+                members=selected,
+            ),
             "Evidence snapshot members page",
         )
 
