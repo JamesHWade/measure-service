@@ -84,7 +84,11 @@ async def _member_records(client, member, contract):
         client, "attempt", attempt_id=member.attempt_id, revision=member.attempt_revision
     )
     method_link = attempt["executable_method"]
-    attempt_digest = sha256(dict(attempt["spec"], executable_method=method_link))
+    attempt_retained = dict(attempt["spec"], executable_method=method_link)
+    for extra in ("specimen", "training_snapshot"):
+        if extra in attempt and attempt[extra] is not None:
+            attempt_retained[extra] = attempt[extra]
+    attempt_digest = sha256(attempt_retained)
     _match("attempt", attempt, input_sha256=attempt_digest, experiment_id=record["experiment_id"])
     _match(
         "attempt link",

@@ -54,6 +54,7 @@ def _connect_at(path: Path) -> sqlite3.Connection:
     con.execute("PRAGMA foreign_keys=ON")
     try:
         from .design_lineage_schema import validate_design_lineage_schema
+        from .evidence_lineage_schema import validate_evidence_lineage_schema
         from .import_origins import validate_import_schema
         from .result_table_schema import validate_result_table_schema
 
@@ -62,6 +63,7 @@ def _connect_at(path: Path) -> sqlite3.Connection:
         validate_import_schema(con)
         validate_result_table_schema(con)
         validate_design_lineage_schema(con)
+        validate_evidence_lineage_schema(con)
         batch_schema_exists = validate_batch_schema(con)
     except BaseException:
         con.close()
@@ -339,6 +341,7 @@ def _connect_readonly_at(path: Path) -> sqlite3.Connection:
         con.execute("PRAGMA query_only=ON")
         con.execute("BEGIN")
         from .design_lineage_schema import validate_design_lineage_schema
+        from .evidence_lineage_schema import validate_evidence_lineage_schema
         from .import_origins import validate_import_schema
         from .result_table_schema import validate_result_table_schema
 
@@ -347,6 +350,7 @@ def _connect_readonly_at(path: Path) -> sqlite3.Connection:
         validate_import_schema(con)
         validate_result_table_schema(con)
         validate_design_lineage_schema(con)
+        validate_evidence_lineage_schema(con)
         validate_batch_schema(con)
 
         # Reads must not trigger the proposal migration hidden in connect().

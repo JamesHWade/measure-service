@@ -11,12 +11,13 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .experiments import ResultSpec
+from .experiments import ResultSpec, _requested_result_spec
 from .result_table_models import (
     TABLE_FIELDS,
     TABLE_NUMERIC_FIELDS,
     TABLE_REQUIRED_FIELDS,
     TABLE_STRING_FIELDS,
+    TABLE_UNCERTAINTY_FIELDS,
     ResultTablePlan,
     ResultTableRow,
     ResultTableSpec,
@@ -230,6 +231,22 @@ def parse_result_table(spec: ResultTableSpec) -> ResultTablePlan:
                 _fail(f"Result table record {record_number} is missing attempt identity")
             attempt_id = fields.pop("attempt_id")
             expected_revision = fields.pop("expected_attempt_revision")
+            uncertainty_raw = {
+                key: fields.pop(key) for key in list(fields) if key in TABLE_UNCERTAINTY_FIELDS
+            }
+            if uncertainty_raw:
+                uncertainty_map = {
+                    "uncertainty_status": "status",
+                    "uncertainty_value": "standard_uncertainty",
+                    "uncertainty_unit": "unit",
+                    "uncertainty_method": "method",
+                    "uncertainty_assumptions": "assumptions",
+                    "uncertainty_coverage_factor": "coverage_factor",
+                    "uncertainty_reason": "reason",
+                }
+                fields["uncertainty"] = {
+                    uncertainty_map[key]: value for key, value in uncertainty_raw.items()
+                }
             try:
                 result = ResultSpec.model_validate(fields)
             except Exception as exc:
@@ -241,7 +258,7 @@ def parse_result_table(spec: ResultTableSpec) -> ResultTablePlan:
             if final_key in final_keys:
                 _fail("Result table contains a duplicate final outcome")
             final_keys.add(final_key)
-            result_json = canonical(result.model_dump(mode="json"))
+            result_json = canonical(_requested_result_spec(result))
             row_dict = {
                 "ordinal": len(rows),
                 "record_number": record_number,

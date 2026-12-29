@@ -40,6 +40,7 @@ from . import (
     dad_analysis,
     dad_plane,
     design_lineage,
+    evidence_lineage,
     gaussian_producer,
     local_files,
     method_registry,
@@ -93,6 +94,7 @@ from .capture_cache import (
 )
 from .correspondence import CorrespondenceSpec
 from .dad_analysis import DADAnalysisMethod
+from .evidence_lineage import EvidenceSnapshotSpec, SpecimenSpec
 from .experiments import AttemptSpec, ExperimentSpec, ResultSpec
 from .gaussian_producer import GaussianProducerSpec
 from .http_authority import http_transport_security, wrap_authority_headers
@@ -554,6 +556,19 @@ def measurement_registry_capabilities(ctx: Context) -> dict[str, Any]:
             "historical_attempts": "explicit_old_design_ids_remain_valid",
             "current_pointer": "discovery_only_without_execution_or_evidence_migration",
         },
+        "evidence_lineage": {
+            "specimen_profile": evidence_lineage.SPECIMEN_PROFILE,
+            "snapshot_profile": evidence_lineage.EVIDENCE_SNAPSHOT_PROFILE,
+            "member_profile": evidence_lineage.EVIDENCE_MEMBER_PROFILE,
+            "maximum_members": evidence_lineage.MAX_SNAPSHOT_MEMBERS,
+            "member_page_size": evidence_lineage.MAX_MEMBER_PAGE,
+            "record_bytes": evidence_lineage.MAX_RECORD_BYTES,
+            "logical_measurement_identity": "preserved_across_processing_revisions",
+            "executed_setting_audit": "distinguishes_confirmed_deviated_unavailable_without_backfill",
+            "uncertainty": "reported_with_units_method_assumptions_or_explicit_unavailable",
+            "external_binding_authority": "caller_declared_reference_only",
+            "validated_training_snapshots": "owned_observation_or_eligible_evidence_snapshots",
+        },
         "attempts": "append_only_revisions",
         "results": "immutable_with_explicit_supersession",
         "result_tables": {
@@ -1014,6 +1029,67 @@ def measurement_read_result_table_source(
 ) -> dict[str, Any]:
     """Page exact retained UTF8 source bytes as base64 using byte offsets, including original quoting, line endings and unmapped columns; no filesystem path is read."""
     return result_tables.read_result_table_source(identity(ctx), import_id, offset, limit)
+
+
+@mcp.tool(annotations=RETRY_WRITE, structured_output=True)
+def measurement_register_specimen(
+    spec: SpecimenSpec, idempotency_key: RequestKey, ctx: Context
+) -> dict[str, Any]:
+    """Register an immutable owner-scoped specimen or aliquot linked to an independent preparation; repeated reads or aliquots share preparation_id."""
+    return evidence_lineage.register_specimen(identity(ctx), spec, idempotency_key)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_get_specimen(specimen_id: RecordId, ctx: Context) -> dict[str, Any]:
+    """Retrieve an owned immutable specimen or aliquot record and its verified parent preparation link."""
+    return evidence_lineage.get_specimen(identity(ctx), specimen_id)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_list_specimens(
+    ctx: Context,
+    offset: Annotated[StrictInt, Field(ge=0)] = 0,
+    limit: Annotated[StrictInt, Field(ge=1, le=50)] = 20,
+) -> dict[str, Any]:
+    """List a bounded owner-scoped page of registered specimens and preparation identities."""
+    return evidence_lineage.list_specimens(identity(ctx), offset, limit)
+
+
+@mcp.tool(annotations=RETRY_WRITE, structured_output=True)
+def measurement_create_evidence_snapshot(
+    spec: EvidenceSnapshotSpec, idempotency_key: RequestKey, ctx: Context
+) -> dict[str, Any]:
+    """Freeze an ordered immutable measurement evidence snapshot with logical measurement identity, predecessor digests, confirmed/deviated/unavailable setting audit, uncertainty and numeric-import eligibility."""
+    return evidence_lineage.create_evidence_snapshot(identity(ctx), spec, idempotency_key)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_get_evidence_snapshot(snapshot_id: RecordId, ctx: Context) -> dict[str, Any]:
+    """Read an owned immutable evidence snapshot receipt, ordered member digests and preparation/eligibility summary; later corrections do not alter it."""
+    return evidence_lineage.get_evidence_snapshot(identity(ctx), snapshot_id)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_read_evidence_snapshot_members(
+    snapshot_id: RecordId,
+    ctx: Context,
+    offset: Annotated[StrictInt, Field(ge=0)] = 0,
+    limit: Annotated[StrictInt, Field(ge=1, le=20)] = 10,
+) -> dict[str, Any]:
+    """Page complete immutable member evidence records for an owned evidence snapshot within bounded UTF-8 JSON pages."""
+    return evidence_lineage.read_evidence_snapshot_members(
+        identity(ctx), snapshot_id, offset, limit
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_list_evidence_snapshots(
+    ctx: Context,
+    offset: Annotated[StrictInt, Field(ge=0)] = 0,
+    limit: Annotated[StrictInt, Field(ge=1, le=50)] = 20,
+) -> dict[str, Any]:
+    """List a bounded owner-scoped page of immutable measurement evidence snapshots."""
+    return evidence_lineage.list_evidence_snapshots(identity(ctx), offset, limit)
 
 
 @mcp.tool(annotations=RETRY_WRITE, structured_output=True)
