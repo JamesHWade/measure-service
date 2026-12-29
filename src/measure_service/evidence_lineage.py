@@ -514,15 +514,11 @@ def _verified_external_binding(
         return None
     base = present[0]
     for other in present[1:]:
-        for field in ("source_system", "campaign_id", "intent_revision"):
+        for field in ("source_system", "campaign_id", "intent_revision", "action_id"):
             if other.get(field) != base.get(field):
                 raise ValueError(
-                    "External campaign binding conflicts across snapshot, experiment and attempt"
+                    f"External {field} conflicts across snapshot, experiment and attempt"
                 )
-    effective_record = attempt_binding or experiment_binding
-    if snapshot_binding is not None and effective_record is not None:
-        if effective_record.get("action_id") != snapshot_binding.get("action_id"):
-            raise ValueError("External action_id conflicts with the snapshot binding")
     merged = dict(snapshot_binding or attempt_binding or experiment_binding)
     for field in ("review_id", "decision_id", "decision_revision"):
         values = [b[field] for b in present if b.get(field) is not None]

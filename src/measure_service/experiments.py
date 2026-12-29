@@ -816,10 +816,10 @@ def _verify_external_binding(experiment_payload: dict[str, Any], spec: dict[str,
     att_binding = spec.get("external_binding")
     if exp_binding is None or att_binding is None:
         return
-    for key in ("source_system", "campaign_id", "intent_revision"):
+    for key in ("source_system", "campaign_id", "intent_revision", "action_id"):
         if exp_binding.get(key) != att_binding.get(key):
             raise ValueError(
-                "Attempt external binding conflicts with the experiment external binding"
+                f"Attempt external {key} conflicts with the experiment external binding"
             )
     for key in ("review_id", "decision_id", "decision_revision"):
         if (

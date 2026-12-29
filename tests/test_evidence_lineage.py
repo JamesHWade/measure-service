@@ -1676,8 +1676,9 @@ def test_external_binding_rejects_conflicting_decision_and_review_references():
     )
     exp = _design("a", "design-dec", external_binding=base_binding)
 
-    # Attempt with conflicting decision_id / decision_revision / review_id is rejected
+    # Attempt with conflicting action_id / decision_id / decision_revision / review_id is rejected
     for label, changes in (
+        ("action_id", {"action_id": "act-2"}),
         ("decision_id", {"decision_id": "dec-2", "decision_revision": 1}),
         ("decision_revision", {"decision_id": "dec-1", "decision_revision": 2}),
         ("review_id", {"review_id": "rev-2"}),
@@ -1692,6 +1693,14 @@ def test_external_binding_rejects_conflicting_decision_and_review_references():
                 ),
                 f"att-conflict-{label}",
             )
+
+    # Snapshot helper also rejects inconsistent experiment vs attempt action_id directly
+    with pytest.raises(ValueError, match="External action_id conflicts"):
+        evidence_lineage._verified_external_binding(
+            base_binding.model_copy(update={"action_id": "act-2"}).model_dump(mode="json"),
+            base_binding.model_dump(mode="json"),
+            base_binding.model_copy(update={"action_id": "act-2"}).model_dump(mode="json"),
+        )
 
     att = experiments.record_attempt(
         "a",
