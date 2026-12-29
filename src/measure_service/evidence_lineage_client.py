@@ -273,6 +273,7 @@ def extract_numeric_table(
             )
             continue
 
+        specimen = member["specimen"]
         rows.append(
             {
                 "snapshot_id": receipt["snapshot_id"],
@@ -289,12 +290,14 @@ def extract_numeric_table(
                 "experiment_id": member["design"]["experiment_id"],
                 "attempt_id": attempt["attempt_id"],
                 "attempt_revision": attempt["attempt_revision"],
-                "specimen_id": identity["specimen_id"],
-                "specimen_code": identity["specimen_code"],
-                "preparation_id": identity["preparation_id"],
-                "aliquot_code": identity["aliquot_code"],
-                "acquisition_reference": identity["acquisition_reference"],
-                "reading_index": identity["reading_index"],
+                "specimen_id": specimen["specimen_id"] if specimen else None,
+                "specimen_code": specimen["specimen_code"] if specimen else None,
+                "preparation_id": (
+                    specimen["preparation_id"] if specimen else attempt["replicate_group"]
+                ),
+                "aliquot_code": specimen["aliquot_code"] if specimen else None,
+                "acquisition_reference": attempt["acquisition_reference"],
+                "reading_index": attempt["reading_index"],
                 "origin": attempt["origin"],
                 "metric": outcome["metric"],
                 "analyte_reference": outcome["analyte_reference"],

@@ -616,6 +616,42 @@ def _numeric_import_eligibility(
     }
 
 
+def _verified_attempt_revision(
+    con: sqlite3.Connection, owner: str, attempt_id: str, revision: int
+) -> dict[str, Any]:
+    attempt = experiments._attempt(con, owner, attempt_id, revision)
+    attempt_rev_row = con.execute(
+        "SELECT payload, digest FROM attempt_revisions WHERE attempt_id=? AND revision=?",
+        (attempt_id, revision),
+    ).fetchone()
+    if (
+        attempt_rev_row is None
+        or sha256(json.loads(attempt_rev_row["payload"])) != attempt_rev_row["digest"]
+    ):
+        raise ValueError("Stored attempt revision digest does not match its contents")
+    return attempt
+
+
+def _verified_specimen_for_attempt(
+    con: sqlite3.Connection, owner: str, attempt: dict[str, Any]
+) -> dict[str, Any] | None:
+    attempt_spec = attempt["spec"]
+    specimen_id = attempt_spec.get("specimen_id")
+    if specimen_id is None:
+        return None
+    verified_specimen = specimen_link(con, owner, specimen_id)
+    if attempt.get("specimen") != verified_specimen:
+        raise ValueError("Attempt specimen link does not match the immutable specimen record")
+    if (
+        attempt_spec.get("replicate_group") is not None
+        and attempt_spec["replicate_group"] != verified_specimen["preparation_id"]
+    ):
+        raise ValueError(
+            "Attempt replicate_group does not match the linked specimen preparation_id"
+        )
+    return verified_specimen
+
+
 def _build_member(
     con: sqlite3.Connection,
     owner: str,
@@ -632,16 +668,7 @@ def _build_member(
     root_row, processing_revision, predecessor = _supersession_chain(con, owner, row)
     root_outcome = json.loads(root_row["payload"])
 
-    attempt = experiments._attempt(con, owner, row["attempt_id"], row["attempt_revision"])
-    attempt_rev_row = con.execute(
-        "SELECT payload, digest FROM attempt_revisions WHERE attempt_id=? AND revision=?",
-        (row["attempt_id"], row["attempt_revision"]),
-    ).fetchone()
-    if (
-        attempt_rev_row is None
-        or sha256(json.loads(attempt_rev_row["payload"])) != attempt_rev_row["digest"]
-    ):
-        raise ValueError("Stored attempt revision digest does not match its contents")
+    attempt = _verified_attempt_revision(con, owner, row["attempt_id"], row["attempt_revision"])
 
     exp_row = experiments._owned(con, "experiments", owner, attempt["experiment_id"])
     exp_payload = json.loads(exp_row["payload"])
@@ -656,27 +683,22 @@ def _build_member(
             f"Attempt evaluator_kind {evaluator_kind!r} does not match expected_origin {spec.expected_origin!r}"
         )
 
-    specimen_info = attempt.get("specimen")
-    specimen_id = attempt_spec.get("specimen_id")
-    if specimen_id is not None:
-        verified_specimen = specimen_link(con, owner, specimen_id)
-        if specimen_info != verified_specimen:
-            raise ValueError("Attempt specimen link does not match the immutable specimen record")
-        if (
-            attempt_spec.get("replicate_group") is not None
-            and attempt_spec["replicate_group"] != verified_specimen["preparation_id"]
-        ):
-            raise ValueError(
-                "Attempt replicate_group does not match the linked specimen preparation_id"
-            )
-    else:
-        verified_specimen = None
+    verified_specimen = _verified_specimen_for_attempt(con, owner, attempt)
 
     if expected_specimen_set is not None:
         if verified_specimen is None:
             raise ValueError("Evidence snapshot requires a verified owned specimen binding")
         if verified_specimen["specimen_id"] not in expected_specimen_set:
             raise ValueError("Attempt specimen does not match the expected specimen set")
+
+    if root_row["attempt_revision"] == row["attempt_revision"]:
+        root_attempt = attempt
+        root_specimen = verified_specimen
+    else:
+        root_attempt = _verified_attempt_revision(
+            con, owner, root_row["attempt_id"], root_row["attempt_revision"]
+        )
+        root_specimen = _verified_specimen_for_attempt(con, owner, root_attempt)
 
     binding = _verified_external_binding(
         spec.external_binding.model_dump(mode="json") if spec.external_binding else None,
@@ -700,14 +722,27 @@ def _build_member(
         if verified_specimen is not None
         else attempt_spec.get("replicate_group")
     )
+    root_attempt_spec = root_attempt["spec"]
+    root_reading_index = (
+        root_attempt_spec.get("reading_index")
+        if root_attempt_spec.get("reading_index") is not None
+        else root_attempt_spec.get("replicate_index")
+    )
+    root_preparation_id = (
+        root_specimen["preparation_id"]
+        if root_specimen is not None
+        else root_attempt_spec.get("replicate_group")
+    )
+    # Anchor logical measurement identity on the root result's bound attempt
+    # revision so metadata revisions between superseding results cannot split it.
     identity_basis = {
-        "attempt_id": attempt["attempt_id"],
-        "specimen_id": verified_specimen["specimen_id"] if verified_specimen else None,
-        "specimen_code": verified_specimen["specimen_code"] if verified_specimen else None,
-        "preparation_id": preparation_id,
-        "aliquot_code": verified_specimen["aliquot_code"] if verified_specimen else None,
-        "acquisition_reference": attempt_spec.get("acquisition_reference"),
-        "reading_index": reading_index,
+        "attempt_id": root_attempt["attempt_id"],
+        "specimen_id": root_specimen["specimen_id"] if root_specimen else None,
+        "specimen_code": root_specimen["specimen_code"] if root_specimen else None,
+        "preparation_id": root_preparation_id,
+        "aliquot_code": root_specimen["aliquot_code"] if root_specimen else None,
+        "acquisition_reference": root_attempt_spec.get("acquisition_reference"),
+        "reading_index": root_reading_index,
         "root_result_id": root_row["id"],
         "root_metric": root_outcome["metric"],
         "root_analyte_reference": root_outcome["analyte_reference"],
@@ -840,9 +875,9 @@ def _snapshot_summary(full_members: list[dict[str, Any]]) -> dict[str, Any]:
     unique_specimens = sorted(
         {m["specimen"]["specimen_id"] for m in full_members if m["specimen"] is not None}
     )
-    physical_preps: list[str] = []
-    seen_preps: set[str] = set()
-    repeated_readings = 0
+    # Deduplicate physical attempts per preparation so multiple metrics/analytes
+    # recorded from a single physical reading do not inflate repeated_specimen_readings.
+    readings_by_prep: dict[str, set[str]] = {}
     non_physical = 0
     status_counts: dict[str, int] = {}
 
@@ -853,20 +888,23 @@ def _snapshot_summary(full_members: list[dict[str, Any]]) -> dict[str, Any]:
         if origin not in _PHYSICAL_ORIGINS:
             non_physical += 1
             continue
-        prep = m["measurement_identity"]["preparation_id"]
+        prep = (
+            m["specimen"]["preparation_id"]
+            if m["specimen"] is not None
+            else m["attempt"]["replicate_group"]
+        )
         if prep is not None:
-            if prep in seen_preps:
-                repeated_readings += 1
-            else:
-                seen_preps.add(prep)
-                physical_preps.append(prep)
+            readings_by_prep.setdefault(prep, set()).add(m["attempt"]["attempt_id"])
+
+    independent_preparation_ids = sorted(readings_by_prep)
+    repeated_readings = sum(len(attempts) - 1 for attempts in readings_by_prep.values())
 
     return {
         "member_count": len(full_members),
         "unique_measurement_count": len(unique_measurements),
         "unique_specimen_ids": unique_specimens,
-        "independent_preparation_ids": sorted(physical_preps),
-        "independent_preparation_count": len(physical_preps),
+        "independent_preparation_ids": independent_preparation_ids,
+        "independent_preparation_count": len(independent_preparation_ids),
         "repeated_specimen_readings": repeated_readings,
         "non_physical_member_count": non_physical,
         "status_counts": status_counts,

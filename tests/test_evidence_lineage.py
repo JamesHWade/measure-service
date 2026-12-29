@@ -1396,3 +1396,190 @@ def test_raw_artifact_verified_acquisition_digest_and_tamper_rejection():
             ),
             "att-acq-foreign",
         )
+
+
+def test_logical_identity_preserved_across_attempt_metadata_revisions():
+    s01 = _specimen("a", "S-META", "P-META", "spec-meta")
+    exp = _design("a", "design-meta")
+    # Initial attempt omits specimen, acquisition_reference and reading_index.
+    att_v1 = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(
+            status="completed",
+            condition_records=[
+                experiments.ExecutedCondition(
+                    name="temperature", status="confirmed", value=140, unit="degC"
+                ),
+                experiments.ExecutedCondition(
+                    name="duration", status="confirmed", value=60, unit="min"
+                ),
+            ],
+        ),
+        "att-meta-v1",
+    )
+    r1 = experiments.record_results(
+        "a",
+        att_v1["attempt_id"],
+        1,
+        [experiments.ResultSpec(metric="strength", status="observed", unit="kPa", value=50000)],
+        "res-meta-v1",
+    )["results"][0]
+    snap_v1 = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="Before metadata fix", result_ids=[r1["result_id"]]
+        ),
+        "snap-meta-v1",
+    )
+
+    # Revise attempt metadata to bind specimen, acquisition_reference and reading_index.
+    experiments.revise_attempt(
+        "a",
+        att_v1["attempt_id"],
+        1,
+        experiments.AttemptSpec(
+            status="completed",
+            specimen_id=s01["specimen_id"],
+            acquisition_reference="acq-meta-1",
+            reading_index=1,
+            condition_records=[
+                experiments.ExecutedCondition(
+                    name="temperature", status="confirmed", value=140, unit="degC"
+                ),
+                experiments.ExecutedCondition(
+                    name="duration", status="confirmed", value=60, unit="min"
+                ),
+            ],
+        ),
+        "Backfill specimen and acquisition metadata",
+        "att-meta-v2",
+    )
+    r2 = experiments.record_results(
+        "a",
+        att_v1["attempt_id"],
+        2,
+        [
+            experiments.ResultSpec(
+                metric="strength",
+                status="observed",
+                unit="kPa",
+                value=49400,
+                supersedes_result_id=r1["result_id"],
+                explanation="Reprocessed after metadata fix",
+            )
+        ],
+        "res-meta-v2",
+    )["results"][0]
+    snap_v2 = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="After metadata fix",
+            result_ids=[r2["result_id"]],
+            expected_specimen_ids=[s01["specimen_id"]],
+        ),
+        "snap-meta-v2",
+    )
+
+    # Logical identity stays invariant across the supersession chain despite attempt revision.
+    assert (
+        snap_v2["members"][0]["logical_measurement_id"]
+        == snap_v1["members"][0]["logical_measurement_id"]
+    )
+    assert snap_v2["members"][0]["root_result_id"] == r1["result_id"]
+    assert snap_v2["members"][0]["processing_revision"] == 2
+    assert snap_v2["members"][0]["predecessor_result_id"] == r1["result_id"]
+    # Selected attempt revision metadata is still exposed on the member and numeric export.
+    rows = extract_numeric_table(_collect_local("a", snap_v2["snapshot_id"]))
+    assert rows[0]["logical_measurement_id"] == snap_v1["members"][0]["logical_measurement_id"]
+    assert rows[0]["specimen_id"] == s01["specimen_id"]
+    assert rows[0]["preparation_id"] == "P-META"
+    assert rows[0]["acquisition_reference"] == "acq-meta-1"
+    assert rows[0]["reading_index"] == 1
+    assert evidence_lineage.get_evidence_snapshot("a", snap_v1["snapshot_id"]) == snap_v1
+
+
+def test_repeated_readings_deduplicated_across_multiple_metrics_per_attempt():
+    s01 = _specimen("a", "S-MULTI", "P-MULTI", "spec-multi")
+    exp = _design("a", "design-multi")
+    conds = [
+        experiments.ExecutedCondition(
+            name="temperature", status="confirmed", value=140, unit="degC"
+        ),
+        experiments.ExecutedCondition(name="duration", status="confirmed", value=60, unit="min"),
+    ]
+    a1 = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(
+            status="completed",
+            specimen_id=s01["specimen_id"],
+            reading_index=1,
+            condition_records=conds,
+        ),
+        "att-multi-1",
+    )
+    r_a1 = experiments.record_results(
+        "a",
+        a1["attempt_id"],
+        1,
+        [
+            experiments.ResultSpec(
+                metric="peak_area", status="observed", unit="mAU*min", value=100
+            ),
+            experiments.ResultSpec(metric="purity", status="observed", unit="1", value=0.99),
+            experiments.ResultSpec(
+                metric="retention_time", status="observed", unit="min", value=4.2
+            ),
+        ],
+        "res-multi-1",
+    )["results"]
+
+    # Three metrics from ONE physical reading => 1 preparation, 0 repeated readings.
+    snap_single = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="Multi-metric single reading",
+            result_ids=[r["result_id"] for r in r_a1],
+        ),
+        "snap-multi-1",
+    )
+    assert snap_single["summary"]["unique_measurement_count"] == 3
+    assert snap_single["summary"]["independent_preparation_count"] == 1
+    assert snap_single["summary"]["repeated_specimen_readings"] == 0
+
+    # Add a second physical reading of the SAME specimen with 2 metrics => 1 repeated reading total.
+    a2 = experiments.record_attempt(
+        "a",
+        exp["experiment_id"],
+        experiments.AttemptSpec(
+            status="completed",
+            specimen_id=s01["specimen_id"],
+            reading_index=2,
+            condition_records=conds,
+        ),
+        "att-multi-2",
+    )
+    r_a2 = experiments.record_results(
+        "a",
+        a2["attempt_id"],
+        1,
+        [
+            experiments.ResultSpec(
+                metric="peak_area", status="observed", unit="mAU*min", value=102
+            ),
+            experiments.ResultSpec(metric="purity", status="observed", unit="1", value=0.985),
+        ],
+        "res-multi-2",
+    )["results"]
+    snap_two = evidence_lineage.create_evidence_snapshot(
+        "a",
+        evidence_lineage.EvidenceSnapshotSpec(
+            title="Multi-metric two readings",
+            result_ids=[r["result_id"] for r in (*r_a1, *r_a2)],
+        ),
+        "snap-multi-2",
+    )
+    assert snap_two["summary"]["unique_measurement_count"] == 5
+    assert snap_two["summary"]["independent_preparation_count"] == 1
+    assert snap_two["summary"]["repeated_specimen_readings"] == 1
