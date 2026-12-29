@@ -3,6 +3,8 @@ recursive-include docs *.md *.csv *.json *.html *.png *.svg
 recursive-include docs/reference-data/chromatogram-snapshot-example *.zip
 recursive-include examples *.py *.R
 include examples/coating_decision.json examples/measurement_decision.schema.json
+include examples/nmr_blind_step_case.json examples/nmr_blind_step_sealed.json
+include examples/batch_identity_case.json examples/batch_identity_sealed.json
 recursive-include scripts *.py *.R
 recursive-include tests *.py *.json
 include tests/fixtures/generate_native_dad_fixture.R

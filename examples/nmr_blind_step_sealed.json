@@ -1,0 +1,6 @@
+{
+  "HSQC": "{\"cross_peaks\":[{\"f1_ppm\":191.0,\"f2_ppm\":9.83,\"sign\":1},{\"f1_ppm\":127.6,\"f2_ppm\":7.43,\"sign\":1},{\"f1_ppm\":108.8,\"f2_ppm\":7.42,\"sign\":1},{\"f1_ppm\":114.4,\"f2_ppm\":7.04,\"sign\":1},{\"f1_ppm\":56.1,\"f2_ppm\":3.96,\"sign\":1}],\"experiment\":\"HSQC\",\"salt\":\"2375364ca8798b9cffc211d2f163b5f2\",\"sign_convention\":\"edited_ch_pos_ch2_neg\",\"status\":\"acquired\"}",
+  "HMBC": "{\"cross_peaks\":[{\"f1_ppm\":147.2,\"f2_ppm\":3.96},{\"f1_ppm\":191.0,\"f2_ppm\":7.42},{\"f1_ppm\":151.8,\"f2_ppm\":7.42},{\"f1_ppm\":147.2,\"f2_ppm\":7.04},{\"f1_ppm\":129.9,\"f2_ppm\":7.04}],\"experiment\":\"HMBC\",\"salt\":\"2695cfeca6c936882ab0c234dbe91cc1\",\"sign_convention\":\"unsigned\",\"status\":\"acquired\"}",
+  "NOESY": "{\"cross_peaks\":[{\"f1_ppm\":3.96,\"f2_ppm\":7.42},{\"f1_ppm\":7.42,\"f2_ppm\":9.83},{\"f1_ppm\":7.04,\"f2_ppm\":7.43}],\"experiment\":\"NOESY\",\"salt\":\"5147174408ad147450990b556acf0e99\",\"sign_convention\":\"unsigned\",\"status\":\"acquired\"}",
+  "answer": "{\"hypothesis\":\"H4\",\"salt\":\"1f77d350ce242a2124bd1793067f2943\"}"
+}

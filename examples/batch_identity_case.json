@@ -1,0 +1,161 @@
+{
+  "version": "blind-measurement-case/1",
+  "question": "Which candidate matches synthetic batch B-42?",
+  "hypotheses": [
+    {
+      "id": "target_ester",
+      "label": "Target ester (formula F1)"
+    },
+    {
+      "id": "acid_isomer",
+      "label": "Hydrolysis acid isomer (formula F1)"
+    },
+    {
+      "id": "byproduct_f2",
+      "label": "Ester byproduct (formula F2)"
+    }
+  ],
+  "experiments": [
+    {
+      "id": "HRMS",
+      "resources": {
+        "mg": 1,
+        "minutes": 10
+      },
+      "feasible": true,
+      "outcomes": [
+        "mass_F1",
+        "mass_F2",
+        "ion_suppression"
+      ]
+    },
+    {
+      "id": "FTIR",
+      "resources": {
+        "mg": 2,
+        "minutes": 5
+      },
+      "feasible": true,
+      "outcomes": [
+        "ester_band",
+        "acid_oh_band",
+        "broad_overlap"
+      ]
+    },
+    {
+      "id": "Raman",
+      "resources": {
+        "mg": 5,
+        "minutes": 15
+      },
+      "feasible": true,
+      "outcomes": [
+        "ester_ring",
+        "acid_ring",
+        "byproduct_ring",
+        "fluorescence_masked"
+      ]
+    },
+    {
+      "id": "C13_NMR",
+      "resources": {
+        "mg": 15,
+        "minutes": 60
+      },
+      "feasible": true,
+      "outcomes": [
+        "target_ester",
+        "acid_isomer",
+        "byproduct_f2",
+        "unresolved"
+      ]
+    }
+  ],
+  "counts": {
+    "HRMS": {
+      "target_ester": {
+        "mass_F1": 900,
+        "mass_F2": 20,
+        "ion_suppression": 80
+      },
+      "acid_isomer": {
+        "mass_F1": 900,
+        "mass_F2": 20,
+        "ion_suppression": 80
+      },
+      "byproduct_f2": {
+        "mass_F1": 40,
+        "mass_F2": 880,
+        "ion_suppression": 80
+      }
+    },
+    "FTIR": {
+      "target_ester": {
+        "ester_band": 880,
+        "acid_oh_band": 40,
+        "broad_overlap": 80
+      },
+      "acid_isomer": {
+        "ester_band": 40,
+        "acid_oh_band": 880,
+        "broad_overlap": 80
+      },
+      "byproduct_f2": {
+        "ester_band": 840,
+        "acid_oh_band": 40,
+        "broad_overlap": 120
+      }
+    },
+    "Raman": {
+      "target_ester": {
+        "ester_ring": 850,
+        "acid_ring": 20,
+        "byproduct_ring": 30,
+        "fluorescence_masked": 100
+      },
+      "acid_isomer": {
+        "ester_ring": 20,
+        "acid_ring": 850,
+        "byproduct_ring": 30,
+        "fluorescence_masked": 100
+      },
+      "byproduct_f2": {
+        "ester_ring": 30,
+        "acid_ring": 20,
+        "byproduct_ring": 850,
+        "fluorescence_masked": 100
+      }
+    },
+    "C13_NMR": {
+      "target_ester": {
+        "target_ester": 950,
+        "acid_isomer": 10,
+        "byproduct_f2": 10,
+        "unresolved": 30
+      },
+      "acid_isomer": {
+        "target_ester": 10,
+        "acid_isomer": 950,
+        "byproduct_f2": 10,
+        "unresolved": 30
+      },
+      "byproduct_f2": {
+        "target_ester": 10,
+        "acid_isomer": 10,
+        "byproduct_f2": 950,
+        "unresolved": 30
+      }
+    }
+  },
+  "assumptions": {
+    "reading": "declared_label",
+    "basis": "Synthetic. The counts are declared, not simulated or measured: 1,000 per experiment and hypothesis. A failed run is not modeled and is assumed independent of the hypothesis."
+  },
+  "commitments": {
+    "HRMS": "367a3229bc141dfbafc42964488543d541814b2c4a6d1283824b2284d6ea9221",
+    "FTIR": "73947fb1db519976e0169817728d7f4d4eab56daee55782e76da5ff3fe1646cb",
+    "Raman": "d16d6525fe655d4ee98b4106735630c90ce670ec5dab3f43be5cdfdda2ac95af",
+    "C13_NMR": "a14d0e4bbe730d04877a6b8660407dc196355571b58cbdd1cfdb052c317bc724",
+    "answer": "dc16a5c9f1d87e84dd78a96b3685af328935cad63fb72159315fac9c2974f830"
+  }
+}
