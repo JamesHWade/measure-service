@@ -302,6 +302,11 @@ unique blind benchmark (`--suite 30`) plus 3 hard negative controls comparing
 ranking, multimodal 1D+2D+MS+IR elucidation, and de novo closed-loop critic
 recovery from wrong isomer seeds.
 
+## Choosing an experiment blind
+
+[One synthetic example](nmr-blind-step.md) states how often each 2D experiment would
+point to each structure, takes another program's choice and opens that plane only.
+
 ## Number of carbon lines
 
 A 13C spectrum shows one line for each distinct carbon, so its line count is

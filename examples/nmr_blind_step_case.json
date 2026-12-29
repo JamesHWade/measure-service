@@ -1,0 +1,56 @@
+{
+  "version": "nmr-blind-case/1",
+  "hypotheses": [
+    {
+      "id": "H1",
+      "structure": "COc1cccc(C=O)c1O"
+    },
+    {
+      "id": "H2",
+      "structure": "COc1ccc(C=O)cc1O"
+    },
+    {
+      "id": "H3",
+      "structure": "COC(=O)c1ccc(O)cc1"
+    },
+    {
+      "id": "H4",
+      "structure": "COc1cc(C=O)ccc1O"
+    }
+  ],
+  "experiments": [
+    {
+      "id": "HSQC",
+      "minutes": 15,
+      "detection": 0.95,
+      "false_peaks": 0.5
+    },
+    {
+      "id": "HMBC",
+      "minutes": 45,
+      "detection": 0.7,
+      "false_peaks": 1.0
+    },
+    {
+      "id": "NOESY",
+      "minutes": 60,
+      "detection": 0.6,
+      "false_peaks": 1.0
+    }
+  ],
+  "assumptions": {
+    "solvent": "CDCl3",
+    "basis": "Synthetic. Rates and times are illustrative. Shift SDs round the RMS error of the physics engine on 29 other synthetic textbook-shift cases. A failed run is not modeled and is assumed independent of structure.",
+    "sd_1h_ppm": 0.4,
+    "sd_13c_ppm": 4.5,
+    "margin": 2.0,
+    "n_planes": 2000,
+    "seed": 1
+  },
+  "commitments": {
+    "HSQC": "7653d0141eb5afdd28d10bd10ae77f7dff0be06c3d723a9258f32d4dcbc4ca55",
+    "HMBC": "0c4954c48629162443c490d2ea7a91fc8cd5dd0a0b6424493a33e58c6e4f597b",
+    "NOESY": "6e412b5b7bbf00ac3a78917e3dc63f5b29d6278606870568125093edc5c98b4c",
+    "answer": "9924d3cc2ae0c260bc045e2cde7755cc51aaaa93725308fb500c279e0cdfea64"
+  }
+}
