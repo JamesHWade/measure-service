@@ -1,44 +1,65 @@
 {
-  "version": "nmr-blind-case/1",
+  "version": "blind-measurement-case/1",
+  "question": "Which of four isomers matches the synthetic 2D NMR data?",
   "hypotheses": [
     {
       "id": "H1",
+      "label": "o-Vanillin",
       "structure": "COc1cccc(C=O)c1O"
     },
     {
       "id": "H2",
+      "label": "Isovanillin",
       "structure": "COc1ccc(C=O)cc1O"
     },
     {
       "id": "H3",
+      "label": "Methylparaben",
       "structure": "COC(=O)c1ccc(O)cc1"
     },
     {
       "id": "H4",
+      "label": "Vanillin",
       "structure": "COc1cc(C=O)ccc1O"
     }
   ],
   "experiments": [
     {
       "id": "HSQC",
-      "minutes": 15,
-      "detection": 0.95,
-      "false_peaks": 0.5
+      "resources": {
+        "minutes": 15
+      },
+      "feasible": true,
+      "details": {
+        "detection": 0.95,
+        "false_peaks": 0.5
+      }
     },
     {
       "id": "HMBC",
-      "minutes": 45,
-      "detection": 0.7,
-      "false_peaks": 1.0
+      "resources": {
+        "minutes": 45
+      },
+      "feasible": true,
+      "details": {
+        "detection": 0.7,
+        "false_peaks": 1.0
+      }
     },
     {
       "id": "NOESY",
-      "minutes": 60,
-      "detection": 0.6,
-      "false_peaks": 1.0
+      "resources": {
+        "minutes": 60
+      },
+      "feasible": true,
+      "details": {
+        "detection": 0.6,
+        "false_peaks": 1.0
+      }
     }
   ],
   "assumptions": {
+    "reading": "nmr_2d_plane",
     "solvent": "CDCl3",
     "basis": "Synthetic. Rates and times are illustrative. Shift SDs round the RMS error of the physics engine on 29 other synthetic textbook-shift cases. A failed run is not modeled and is assumed independent of structure.",
     "sd_1h_ppm": 0.4,

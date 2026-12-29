@@ -304,8 +304,9 @@ recovery from wrong isomer seeds.
 
 ## Choosing an experiment blind
 
-[One synthetic example](nmr-blind-step.md) states how often each 2D experiment would
-point to each structure, takes another program's choice and opens that plane only.
+[One synthetic example](blind-measurement-step.md) states how often each 2D experiment
+would point to each structure, checks that another program's choice was approved and
+opens that plane only.
 
 ## Number of carbon lines
 

@@ -282,14 +282,19 @@ async def inspect_bo_review(client: httpx.AsyncClient, receipt: dict) -> dict:
 
 async def _read_link(client: httpx.AsyncClient, link: _LinkedReview) -> dict:
     cid, pid = _identifier(link.campaign_id), _identifier(link.receipt_id)
-    row = _CommittedReview.model_validate(await _get(client, f"campaigns/{cid}/reviews/{pid}"))
+    raw = await _get(client, f"campaigns/{cid}/reviews/{pid}")
+    try:
+        row = _CommittedReview.model_validate(raw)
+    except ValidationError:
+        row = None
     if (
-        row.campaign_id != cid
+        row is None
+        or row.campaign_id != cid
         or row.proposal_id != pid
         or row.review_sha256 != link.review_sha256
         or row.review_receipt != link
     ):
-        raise ValueError("Planner link differs from the retained review receipt")
+        raise ValueError("Planner review is not committed or differs from the supplied receipt")
     return row.review_receipt.model_dump()
 
 

@@ -1,0 +1,7 @@
+{
+  "HRMS": "{\"reading\":\"mass_F1\",\"salt\":\"24a841da1702b499679d9ad1e5f552e0\",\"status\":\"acquired\"}",
+  "FTIR": "{\"reading\":\"acid_oh_band\",\"salt\":\"48326baff4d736f91d4513723c6e73e1\",\"status\":\"acquired\"}",
+  "Raman": "{\"reading\":\"acid_ring\",\"salt\":\"59f7c98563a5185cb294c84fd70f3a3a\",\"status\":\"acquired\"}",
+  "C13_NMR": "{\"reading\":\"acid_isomer\",\"salt\":\"2a811a581e3cc7ecd518b2c1b8f54b93\",\"status\":\"acquired\"}",
+  "answer": "{\"hypothesis\":\"acid_isomer\",\"salt\":\"8df2dffa2170220f887b2d9f74bb0bb9\"}"
+}
