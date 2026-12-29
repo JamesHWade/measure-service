@@ -1,10 +1,12 @@
 """One synthetic blind choice: state the odds, check the approval, open one entry."""
 
+import asyncio
 import hashlib
 import json
 import runpy
 import sys
 import threading
+from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from uuid import UUID
@@ -230,6 +232,61 @@ def test_a_second_approved_choice_never_opens_another_entry(
     raman = Case(ftir.folder.parent / "second", planner, batch, "Raman", b"{}")
     raman.refused(monkeypatch, capsys, "already has an outcome for another choice")
     assert path.read_bytes() == saved
+
+
+def test_a_concurrent_second_choice_is_refused_before_reading_the_sealed_file(
+    ftir, planner, batch, monkeypatch, capsys
+):
+    for name, data in (
+        ("offer", ftir.offer),
+        ("choice", ftir.choice),
+        ("review", dump(ftir.review)),
+        ("receipt", dump(ftir.receipt)),
+    ):
+        (ftir.folder / f"{name}.json").write_bytes(data)
+
+    entered, release = threading.Event(), threading.Event()
+    original_open = STEP["open_entry"]
+
+    def paused_open(offer, chosen, sealed_bytes):
+        entered.set()
+        assert release.wait(timeout=5)
+        return original_open(offer, chosen, sealed_bytes)
+
+    monkeypatch.setitem(STEP["reveal"].__globals__, "open_entry", paused_open)
+    result: dict[str, object] = {}
+
+    def run_first():
+        args = Namespace(
+            offer=ftir.folder / "offer.json",
+            choice=ftir.folder / "choice.json",
+            sealed=ftir.sealed,
+            folder=ftir.outcomes,
+            review=ftir.folder / "review.json",
+            receipt=ftir.folder / "receipt.json",
+            planner_url=planner["url"],
+        )
+        try:
+            result["path"] = asyncio.run(STEP["reveal_from"](args, "member"))
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target=run_first)
+    worker.start()
+    try:
+        assert entered.wait(timeout=5)
+        raman = Case(ftir.folder.parent / "second", planner, batch, "Raman", b"{}")
+        raman.refused(monkeypatch, capsys, "already has a reveal in progress")
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert "error" not in result
+    path = result["path"]
+    assert path == ftir.outcomes / f"{digest(batch)}.json"
+    assert json.loads(path.read_bytes())["experiment"] == "FTIR"
+    assert list(ftir.outcomes.iterdir()) == [path]
 
 
 def test_an_approved_none_opens_nothing(tmp_path, planner, batch, monkeypatch, capsys):

@@ -22,6 +22,8 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +254,34 @@ def save_once(result: dict[str, Any], target: Path) -> None:
         os.unlink(draft)
 
 
+@contextmanager
+def reserve_offer(folder: Path, offer_sha256: str, choice_sha256: str) -> Iterator[None]:
+    """Serialize reveal for one offer so a concurrent second choice never reads the sealed file."""
+    target = folder / f"{offer_sha256}.json"
+    claim = folder / f".{offer_sha256}.claim"
+    created_dir = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(claim, flags, 0o600)
+    except FileExistsError:
+        if saved_outcome(target, choice_sha256):
+            yield
+            return
+        raise ValueError("This offer already has a reveal in progress") from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(choice_sha256)
+        yield
+    finally:
+        claim.unlink(missing_ok=True)
+        if created_dir and not target.exists():
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+
+
 async def reveal(
     client: httpx.AsyncClient,
     offer_path: Path,
@@ -271,20 +301,25 @@ async def reveal(
     chosen = choice["experiment"]
     if chosen == "none":
         return None
+    choice_sha256 = sha256(choice_bytes)
     target = folder / f"{choice['offer_sha256']}.json"
-    # Look for an earlier outcome first, so that a second choice never opens another entry.
-    if not saved_outcome(target, sha256(choice_bytes)):
-        result = {
-            "version": OUTCOME,
-            "synthetic": True,
-            "offer_sha256": choice["offer_sha256"],
-            "choice_sha256": sha256(choice_bytes),
-            "review_sha256": receipt["review_sha256"],
-            "receipt_id": receipt["receipt_id"],
-            "experiment": chosen,
-            **open_entry(offer, chosen, sealed_path.read_bytes()),
-        }
-        save_once(result, target)
+    if saved_outcome(target, choice_sha256):
+        return target
+    # Reserve the offer across the existing-outcome check, sealed read and save so a
+    # concurrent competing choice is refused before reading the sealed file.
+    with reserve_offer(folder, choice["offer_sha256"], choice_sha256):
+        if not saved_outcome(target, choice_sha256):
+            result = {
+                "version": OUTCOME,
+                "synthetic": True,
+                "offer_sha256": choice["offer_sha256"],
+                "choice_sha256": choice_sha256,
+                "review_sha256": receipt["review_sha256"],
+                "receipt_id": receipt["receipt_id"],
+                "experiment": chosen,
+                **open_entry(offer, chosen, sealed_path.read_bytes()),
+            }
+            save_once(result, target)
     return target
 
 
