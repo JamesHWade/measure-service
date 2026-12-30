@@ -4,6 +4,8 @@ Use the current campaign view to see what a planner proposes and what was
 reported. To answer *why did we request review before the correction?*, use
 the decision saved at that time. Current results alone cannot answer it.
 
+[Compare the original decision and the correction in Suppose](decision-replay-walkthrough.md).
+
 ## Show history in a linked investigation
 
 When someone opens History, the host lists decisions for the linked
