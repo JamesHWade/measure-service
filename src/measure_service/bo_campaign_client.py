@@ -1,4 +1,4 @@
-"""Inspect the current public BO-MCP REST view without making planner decisions."""
+"""Inspect BO-MCP campaigns, review links and historical decisions separately."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ import ipaddress
 import json
 import re
 import ssl
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .bounded_json import preflight_json
+from .decision_client import MAX_DECISION_BYTES, DecisionReceipt, collect_decision_evidence
 from .snapshot_client import Digest
 from .storage import canonical
 
@@ -96,22 +97,41 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
     return fields
 
 
-async def _get(client: httpx.AsyncClient, path: str) -> object:
+class BOReadRefused(ValueError):
+    """An unsuccessful GET. A 404 can also mean the resource is private."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        super().__init__(f"BO-MCP read refused (HTTP {status_code})")
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    params: dict | None = None,
+    max_bytes: int = _MAX_BYTES,
+) -> object:
     async with client.stream(
-        "GET", path, headers={"Accept-Encoding": "identity"}, follow_redirects=False, auth=None
+        "GET",
+        path,
+        params=params,
+        headers={"Accept-Encoding": "identity"},
+        follow_redirects=False,
+        auth=None,
     ) as response:
         if response.status_code != 200:
-            raise ValueError(f"BO-MCP read refused (HTTP {response.status_code})")
+            raise BOReadRefused(response.status_code)
         if response.headers.get("content-encoding", "identity") != "identity":
             raise ValueError("Expected an uncompressed BO-MCP response")
         data = bytearray()
         async for part in response.aiter_bytes():
-            if len(data) + len(part) > _MAX_BYTES:
+            if len(data) + len(part) > max_bytes:
                 raise ValueError("BO-MCP response exceeds byte limit")
             data.extend(part)
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
-        preflight_json(value, "BO-MCP response", max_bytes=_MAX_BYTES, fail=ValueError)
+        preflight_json(value, "BO-MCP response", max_bytes=max_bytes, fail=ValueError)
         return value
     except (ValueError, RecursionError):
         raise ValueError("Invalid or ambiguous BO-MCP JSON") from None
@@ -163,6 +183,46 @@ def _check_client(client: httpx.AsyncClient) -> None:
     keys = client.headers.get_list("X-API-Key")
     if len(keys) != 1 or not keys[0].strip():
         raise ValueError("Configure one X-API-Key on the BO-MCP client")
+
+
+async def collect_bo_decision_evidence(
+    client: httpx.AsyncClient, measurements: Any, receipt: dict
+) -> dict:
+    """Resolve one retained receipt through a member GET and an independent MCP session.
+
+    Configure the API root and key on a trusted client. A planner without
+    decision history cannot supply this record through campaign or review reads.
+    """
+    _check_client(client)
+    expected = DecisionReceipt.model_validate(receipt)
+
+    async def read_decision(scope: dict) -> dict:
+        campaign = _identifier(scope["campaign_id"])
+        decision = scope["decision_id"]
+        # A decision ID is a single opaque path segment, unlike a campaign UUID.
+        if decision in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._~-]+", decision):
+            raise ValueError("Expected a URL-safe decision ID")
+        path = (
+            f"campaigns/{campaign}/measurement-decisions/{decision}"
+            f"/revisions/{scope['decision_revision']}"
+        )
+        query = ("planner", "campaign_revision", "intent_revision", "action_id")
+        try:
+            raw = await _get(
+                client, path, params={k: scope[k] for k in query}, max_bytes=MAX_DECISION_BYTES
+            )
+        except (httpx.HTTPError, httpx.InvalidURL):
+            raise ValueError("BO-MCP transport failed") from None
+        if not isinstance(raw, dict) or raw.get("version") != "measurement-decision/2":
+            raise ValueError("Unsupported BO-MCP decision history")
+        return raw
+
+    return await collect_decision_evidence(
+        read_decision,
+        measurements,
+        scope=expected.scope,
+        decision_sha256=expected.decision_sha256,
+    )
 
 
 async def inspect_bo_campaign(client: httpx.AsyncClient, campaign_id: str) -> dict:

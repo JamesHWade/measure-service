@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
 from measurement_replay import client_session, evidence_reference, session, setup
 
-from measure_service.decision_client import DecisionScope, collect_decision_evidence
+from measure_service.decision_client import DecisionReceipt, collect_decision_evidence
 from measure_service.snapshot_client import collect_observation_snapshot
 from measure_service.storage import canonical, sha256
 
@@ -53,14 +53,19 @@ async def inspect(directory, locator, correction):
                 raise ValueError("The planner declined the read")
             return result.structuredContent
 
+        receipt = DecisionReceipt.model_validate(locator)
         original = await collect_decision_evidence(
             read_decision,
             measurements,
-            scope=DecisionScope.model_validate(locator["scope"]),
-            decision_sha256=locator["decision_sha256"],
+            scope=receipt.scope,
+            decision_sha256=receipt.decision_sha256,
         )
-        updated = await collect_observation_snapshot(measurements, correction)
+        return await history_report(measurements, original, correction)
 
+
+async def history_report(measurements, original, correction):
+    """Check the separately retained correction without changing the decision."""
+    updated = await collect_observation_snapshot(measurements, correction)
     old, new = [view["observations"][0] for view in (original, updated)]
     identity = ("contract_id", "experiment_id", "attempt_id", "attempt_revision")
     if any(old[k] != new[k] for k in identity):
@@ -68,6 +73,11 @@ async def inspect(directory, locator, correction):
 
     if new["observation"]["evidence"]["observation_origin"] != original["decision"]["origin"]:
         raise ValueError("The correction changed the evidence origin")
+
+    for record in (old, new):
+        evidence = record["observation"]["evidence"]
+        if evidence["required_analytes_without_declared_evidence"] != ["C"]:
+            raise ValueError("Expected C to be missing from both observations")
 
     for name in ("experiments", "attempts"):
         if original[name][0]["input_sha256"] != updated[name][0]["input_sha256"]:
@@ -95,10 +105,8 @@ async def inspect(directory, locator, correction):
     }
 
 
-async def run(directory):
-    plan = directory / "planner.json"
-    receipt = directory / "receipt.json"
-    store = directory / "measure.sqlite3"
+async def prepare_history(directory, publish):
+    """Publish the v2 decision and retain its receipt before recording the correction."""
 
     def retain(decision, experiment, attempt):
         decision["version"] = "measurement-decision/2"
@@ -112,14 +120,24 @@ async def run(directory):
                 "attempt_input_sha256": attempt["input_sha256"],
             }
         ]
-        plan.write_text(canonical({"decision": decision, "pending": []}), encoding="utf-8")
-        receipt.write_text(
-            canonical({"scope": decision["scope"], "decision_sha256": sha256(decision)}),
-            encoding="utf-8",
-        )
+        receipt = publish(decision)
+        (directory / "receipt.json").write_text(canonical(receipt), encoding="utf-8")
 
     async with session(str(directory), ["methods", "experiments", "observations"]) as call:
         _, _, corrected = await setup(call, on_decision=retain)
+    return evidence_reference(corrected)
+
+
+async def run(directory):
+    plan = directory / "planner.json"
+    receipt = directory / "receipt.json"
+    store = directory / "measure.sqlite3"
+
+    def publish(decision):
+        plan.write_text(canonical({"decision": decision, "pending": []}), encoding="utf-8")
+        return {"scope": decision["scope"], "decision_sha256": sha256(decision)}
+
+    correction = await prepare_history(directory, publish)
 
     def contents():
         return tuple(file.read_bytes() for file in (plan, receipt, store))
@@ -128,7 +146,7 @@ async def run(directory):
     reports = []
     for _ in range(2):
         locator = json.loads(receipt.read_text(encoding="utf-8"))
-        reports.append(await inspect(directory, locator, evidence_reference(corrected)))
+        reports.append(await inspect(directory, locator, correction))
         if contents() != before:
             raise RuntimeError("A read changed the stored planner, receipt or measurement data")
     if reports[0] != reports[1]:
