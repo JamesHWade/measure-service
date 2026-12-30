@@ -12,14 +12,18 @@ From an installed checkout, run the [history example](../examples/decision_histo
 python examples/decision_history.py
 ```
 
-The [saved output](reference-data/decision-history.json) is one run with
-synthetic IDs. The original method aimed for 8 min and the simulator ran a
-9 min method. B's resolution was 1.6 and C was missing. The planner fixture
-selected review with 12 min left. After reprocessing, B's resolution fell to
-zero, below the minimum of 1.5. The two observations share one attempt.
-The first assessment stays `unknown` and the second is `not_accepted`.
-Both observations are simulator outputs. Neither qualifies as a physical
-measurement.
+In the [saved example](reference-data/decision-history.json), B's resolution
+of 1.6 met the minimum of 1.5. The policy required all three analytes and
+C had no assignment, so the planner fixture requested review with 12 min
+left. After reprocessing, B's resolution fell to zero. C was still missing,
+but B's failure alone ruled out acceptance. The first assessment stays
+`unknown` and the second is `not_accepted`.
+
+Both observations describe the same simulated attempt. The experiment
+called for 8 min and the simulator ran for 9 min. That met the 10 min
+limit and missed the 5 min preference. The [observation contract](observation-evidence.md)
+assesses duration separately from analytical acceptance. Neither observation
+qualifies as a physical measurement.
 
 Setup writes a temporary measurement registry and saves a synthetic planner
 response plus a separate receipt before recording the correction. Each of
@@ -71,6 +75,81 @@ missing member, different origin or changed digest ends the inspection. There
 is no substitution of newer evidence. The decision is limited to 64,000 bytes
 of canonical JSON and each measurement reply to 65,536 bytes.
 
+## Read a decision with a planner member key
+
+Use [collect_bo_decision_evidence](../src/measure_service/bo_campaign_client.py)
+with a planner that retains version 2 decisions. Pass an initialized measurement
+session and the saved receipt, a dictionary with only `scope` and
+`decision_sha256`. Configure the trusted API root and the member's key
+independently.
+
+```python
+import httpx
+from measure_service.bo_campaign_client import collect_bo_decision_evidence
+
+async def recover(api_root, member_key, measurements, receipt):
+    async with httpx.AsyncClient(
+        base_url=api_root, headers={"X-API-Key": member_key}, trust_env=False
+    ) as client:
+        return await collect_bo_decision_evidence(client, measurements, receipt)
+```
+
+The API root must end at `/api/v1/` and use HTTPS except on loopback. The
+client makes one GET to
+`campaigns/{campaign_id}/measurement-decisions/{decision_id}/revisions/{decision_revision}`.
+The campaign ID is a canonical UUID. The decision ID is a single segment
+of ASCII letters, digits or `._~-`, excluding `.` and `..`. The query carries
+`planner`, `campaign_revision`, `intent_revision` and `action_id`. The digest
+stays local.
+
+The planner must return the bare `measurement-decision/2` object in at most
+64,000 uncompressed bytes. The client rejects redirects and duplicate JSON
+fields. It passes the response to `collect_decision_evidence`, which verifies
+the scope and digest before asking the measurement service for records.
+Read a later correction separately with its own snapshot reference.
+
+A non-200 response raises `BOReadRefused` with the HTTP status. A 404 alone
+cannot distinguish a missing route from a private or absent decision.
+If access fails or the planner lacks history, stop there. Retrying the
+receipt repeats the same GET. The reader never tries current settings,
+intent history or review links as substitutes.
+
+### Verify the authenticated replay on loopback
+
+The default tests use a mock HTTP transport. For the
+[opt-in check](../examples/qualify_bo_decision.py), use a separate planner
+checkout with an installed `.venv/bin/python` and a `scripts/decision_history.py`
+helper that supports `seed DIR`, `serve DIR --fd FD` and `state DIR`. A planner
+with only the public campaign routes below cannot run this check.
+On macOS or Linux, with the measurement service installed and the compatible
+planner in `../planner`, run
+
+```sh
+export MEASURE_BO_HISTORY_ROOT="$(cd ../planner && pwd)"
+python examples/qualify_bo_decision.py --output-dir replay
+```
+
+Setup creates disposable stores and accounts. It saves the original decision
+under the new campaign ID and revisions, checks its digest and keeps a
+separate receipt before recording the correction. The planner serves only
+on `127.0.0.1`. Each pass starts fresh planner and measurement processes.
+A member must recover the same report twice. A second account must receive
+403 or 404, while an invalid key must receive 401. The check also changes
+the requested intent revision and the retained digest independently. Both
+reads must fail.
+
+The command compares the planner's campaign, suggestions, results, drafts,
+budget and decision digests with the state after setup. One suggestion and
+one draft stay pending. Six evaluations remain unused. That allowance is
+separate from the 12 min in the decision. The measurement database and
+receipt must stay byte-identical.
+
+The new directory contains only `receipt.json` and `decision-history.json`.
+The latter has the offline report's shape. Omit `--output-dir` to print the
+checks and report without keeping files. This exercise tests a local planner
+with a synthetic decision and a local stdio measurement identity. It does
+not establish hosted access, evidence delivery or instrument execution.
+
 ## Inspect a current BO-MCP campaign
 
 Use a trusted deployment of the [public BO-MCP REST API](https://github.com/AccelerationConsortium/bo-mcp/tree/main/packages/bo-mcp-api).
@@ -84,7 +163,9 @@ python examples/inspect_bo_campaign.py \
 ```
 
 The [command](../examples/inspect_bo_campaign.py) prints the current iteration,
-counts, batch size and `historical_decision_supported: false`. It uses HTTPS
+counts, batch size and `historical_decision_supported: false`. That flag
+describes the current-state routes. The command does not probe for a
+separate decision endpoint. It uses HTTPS
 (HTTP is allowed on loopback), sends one API key, ignores environment proxy
 settings and refuses redirects. It omits settings, identifiers and individual
 values from the summary.
