@@ -4,6 +4,61 @@ Use the current campaign view to see what a planner proposes and what was
 reported. To answer *why did we request review before the correction?*, use
 the decision saved at that time. Current results alone cannot answer it.
 
+## Show history in a linked investigation
+
+When someone opens History, the host lists decisions for the linked
+campaign. Selecting a row retrieves the original choice, reason and evidence.
+The [local adapter](../src/measure_service/decision_history.py) looks for a
+correction in the same registry. The person reviewing the investigation
+doesn't need a receipt ID, an exported report or the location of the store.
+
+The host keeps the campaign link and receipts outside the browser. For each
+request, run the installed Python with `-I -m measure_service.decision_history`.
+Pass the absolute registry directory in `MEASURE_MCP_DATA_DIR`, the trusted
+API root ending in `/api/v1/` in `MEASURE_BO_API_ROOT` and the current
+member's key in `MEASURE_BO_API_KEY`. Keep these settings private to that
+session. Never take them from an investigation file or a browser request.
+The registry uses the local stdio identity. Only use a store the visitor
+is authorized to read in full.
+
+Send one UTF-8 JSON object (at most 16,384 bytes) on stdin, close the stream
+and read one JSON object from stdout. Both operations require the linked
+campaign UUID in `campaign_id`.
+
+| Request | What the host receives |
+| --- | --- |
+| `op: "list"`, `cursor` omitted, null or the previous page's opaque string | One member GET to `campaigns/{campaign_id}/measurement-decisions` returns `measurement-decision-index/1`, the campaign ID, up to 20 `items` and `next_cursor` (null at the end). Each item contains a receipt and previews of the choice and reason. |
+| `op: "read"`, `receipt` with the selected scope and digest | A fresh [exact revision read](#read-a-decision-with-a-planner-member-key) returns `measurement-history/1` with the verified `report` and `correction_status`. Use the decision in this report for the explanation. |
+
+Keep the receipt saved at decision time. Check each page against saved
+receipts by campaign, decision ID and revision. Reject any change to the
+scope or digest. The adapter also checks `MEASURE_BO_CAMPAIGN_ID` and
+`MEASURE_HISTORY_RECEIPT` when the host supplies them. A newly listed
+receipt can pin a selection for the next read. It cannot prove what an
+independent caller retained earlier. The adapter stores no session state.
+
+This report covers one chromatography attempt and B's resolution. It
+follows the direct result that supersedes B's original result. Exactly one
+snapshot must cite that successor for the same contract, experiment and
+attempt revision. The reader checks both sets of conditions, evidence origin
+and digests. It never selects a correction by timestamp or value.
+
+| `correction_status` | Contents |
+| --- | --- |
+| `verified` | The [offline report](reference-data/decision-history.json) fields, including the corrected assessment and snapshot. |
+| `none` | The original fields only. The original result has no recorded successor. |
+| `unavailable` | The verified original fields only. The correction was inaccessible, ambiguous or failed verification. |
+
+The response lists `original_missing_analytes` and, for a verified
+correction, `corrected_missing_analytes` alongside the report. Both come
+from the observations. A zero measurement remains distinct from missing
+evidence.
+
+If the original cannot be verified, the only response is an `error` of
+`unavailable` or `mismatch`. Clear any prior live display on failure.
+Retrying checks membership again. No read updates the investigation,
+planner, registry or receipt.
+
 ## Recover the original review offline
 
 From an installed checkout, run the [history example](../examples/decision_history.py).
@@ -133,7 +188,9 @@ Setup creates disposable stores and accounts. It saves the original decision
 under the new campaign ID and revisions, checks its digest and keeps a
 separate receipt before recording the correction. The planner serves only
 on `127.0.0.1`. Each pass starts fresh planner and measurement processes.
-A member must recover the same report twice. A second account must receive
+A member must recover the same report twice. Each pass discovers the
+correction and compares it with the snapshot retained during setup.
+A second account must receive
 403 or 404, while an invalid key must receive 401. The check also changes
 the requested intent revision and the retained digest independently. Both
 reads must fail.
@@ -149,6 +206,30 @@ The latter has the offline report's shape. Omit `--output-dir` to print the
 checks and report without keeping files. This exercise tests a local planner
 with a synthetic decision and a local stdio measurement identity. It does
 not establish hosted access, evidence delivery or instrument execution.
+
+### Launch a local history client
+
+With the same environment, a planner that also supports the index and
+`revoke DIR`, and a checkout with the service installed in `.venv`, run
+
+```sh
+.venv/bin/python examples/qualify_bo_decision.py --client \
+  "$PWD/.venv/bin/python" -I "$PWD/tests/fixtures/decision_history_host.py"
+```
+
+The [test host](../tests/fixtures/decision_history_host.py) opens the list
+and reads the selected decision twice with fresh adapter processes. It
+requests removal of its own membership, then checks that both operations
+fail. The harness compares the same planner records, receipt and registry
+before and after the reads.
+
+To exercise a client, replace the arguments after `--client` with the
+absolute path to its trusted executable and its arguments. The harness
+starts it in a temporary directory with the session settings above,
+`MEASURE_HISTORY_PYTHON` (the installed interpreter), the campaign ID and
+the independently retained receipt. It removes the stores when the client
+exits. Only the test harness accepts a line of `REVOKE` on client stdout
+and replies `REVOKED` on stdin. The adapter has no write operation.
 
 ## Inspect a current BO-MCP campaign
 

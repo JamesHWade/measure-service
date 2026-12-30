@@ -7,14 +7,20 @@ import ipaddress
 import json
 import re
 import ssl
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from .bounded_json import preflight_json
-from .decision_client import MAX_DECISION_BYTES, DecisionReceipt, collect_decision_evidence
+from .decision_client import (
+    MAX_DECISION_BYTES,
+    DecisionMismatch,
+    DecisionReceipt,
+    Id,
+    collect_decision_evidence,
+)
 from .snapshot_client import Digest
 from .storage import canonical
 
@@ -185,6 +191,61 @@ def _check_client(client: httpx.AsyncClient) -> None:
         raise ValueError("Configure one X-API-Key on the BO-MCP client")
 
 
+def _decision_id(value: str) -> str:
+    # A decision ID is a single opaque path segment, unlike a campaign UUID.
+    if value in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._~-]+", value):
+        raise ValueError("Expected a URL-safe decision ID")
+    return value
+
+
+Cursor = Annotated[str, Field(min_length=1, max_length=4096, pattern=r"\S")]
+_CURSOR = TypeAdapter(Cursor)
+
+
+class _Preview(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    receipt: DecisionReceipt
+    choice: Id
+    reason: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+
+
+class _DecisionIndex(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    version: Literal["measurement-decision-index/1"]
+    campaign_id: str
+    items: list[_Preview] = Field(max_length=20)
+    next_cursor: Cursor | None
+
+
+async def list_bo_decisions(
+    client: httpx.AsyncClient, campaign_id: str, cursor: str | None = None
+) -> dict:
+    """Fetch one member-authorized page. Choice and reason are previews only."""
+    _check_client(client)
+    path = f"campaigns/{_identifier(campaign_id)}/measurement-decisions"
+    if cursor is not None:
+        _CURSOR.validate_python(cursor, strict=True)
+    try:
+        raw = await _get(
+            client, path, params=None if cursor is None else {"cursor": cursor}, max_bytes=512_000
+        )
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise ValueError("BO-MCP transport failed") from None
+    page = _DecisionIndex.model_validate(raw)
+    if page.campaign_id != campaign_id or (
+        page.next_cursor is not None and (not page.items or page.next_cursor == cursor)
+    ):
+        raise DecisionMismatch("Unexpected campaign or repeated cursor")
+    seen = set()
+    for item in page.items:
+        scope = item.receipt.scope
+        key = (_decision_id(scope.decision_id), scope.decision_revision)
+        if scope.campaign_id != campaign_id or key in seen:
+            raise DecisionMismatch("Foreign or duplicate decision revision")
+        seen.add(key)
+    return page.model_dump()
+
+
 async def collect_bo_decision_evidence(
     client: httpx.AsyncClient, measurements: Any, receipt: dict
 ) -> dict:
@@ -198,10 +259,7 @@ async def collect_bo_decision_evidence(
 
     async def read_decision(scope: dict) -> dict:
         campaign = _identifier(scope["campaign_id"])
-        decision = scope["decision_id"]
-        # A decision ID is a single opaque path segment, unlike a campaign UUID.
-        if decision in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._~-]+", decision):
-            raise ValueError("Expected a URL-safe decision ID")
+        decision = _decision_id(scope["decision_id"])
         path = (
             f"campaigns/{campaign}/measurement-decisions/{decision}"
             f"/revisions/{scope['decision_revision']}"

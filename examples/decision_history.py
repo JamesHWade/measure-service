@@ -17,6 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from measurement_replay import client_session, evidence_reference, session, setup
 
 from measure_service.decision_client import DecisionReceipt, collect_decision_evidence
+from measure_service.decision_history import correction_fields, original_report
 from measure_service.snapshot_client import collect_observation_snapshot
 from measure_service.storage import canonical, sha256
 
@@ -66,43 +67,12 @@ async def inspect(directory, locator, correction):
 async def history_report(measurements, original, correction):
     """Check the separately retained correction without changing the decision."""
     updated = await collect_observation_snapshot(measurements, correction)
-    old, new = [view["observations"][0] for view in (original, updated)]
-    identity = ("contract_id", "experiment_id", "attempt_id", "attempt_revision")
-    if any(old[k] != new[k] for k in identity):
-        raise ValueError("The correction concerns a different attempt")
-
-    if new["observation"]["evidence"]["observation_origin"] != original["decision"]["origin"]:
-        raise ValueError("The correction changed the evidence origin")
-
-    for record in (old, new):
+    for view in (original, updated):
+        (record,) = view["observations"]
         evidence = record["observation"]["evidence"]
         if evidence["required_analytes_without_declared_evidence"] != ["C"]:
             raise ValueError("Expected C to be missing from both observations")
-
-    for name in ("experiments", "attempts"):
-        if original[name][0]["input_sha256"] != updated[name][0]["input_sha256"]:
-            raise ValueError("The correction changed the settings")
-
-    def resolution_b(record):
-        analytes = record["observation"]["evidence"]["analytes"]
-        return next(item["resolution_result"] for item in analytes if item["analyte_id"] == "B")
-
-    if resolution_b(new)["outcome"]["supersedes_result_id"] != resolution_b(old)["result_id"]:
-        raise ValueError("The correction did not supersede the original value")
-    return {
-        "decision": original["decision"],
-        "decision_sha256": original["decision_sha256"],
-        "original_acceptance": old["observation"]["assessment"]["analytical_acceptance"],
-        "corrected_acceptance": new["observation"]["assessment"]["analytical_acceptance"],
-        "correction": evidence_reference(updated["snapshot"]),
-        "original_result": resolution_b(old)["result_id"],
-        "supersedes_result": resolution_b(new)["outcome"]["supersedes_result_id"],
-        "corrected_result": resolution_b(new)["result_id"],
-        "original_resolution_b": resolution_b(old)["normalized_value"],
-        "corrected_resolution_b": resolution_b(new)["normalized_value"],
-        "intended": original["experiments"][0]["spec"]["intended_conditions"],
-        "actual": original["attempts"][0]["spec"]["actual_conditions"],
-    }
+    return original_report(original) | correction_fields(original, updated)
 
 
 async def prepare_history(directory, publish):

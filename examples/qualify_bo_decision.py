@@ -10,16 +10,18 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
-from decision_history import history_report, prepare_history
+from decision_history import prepare_history
 from measurement_replay import client_session
 
 from measure_service.bo_campaign_client import BOReadRefused, collect_bo_decision_evidence
 from measure_service.decision_client import DecisionMismatch, DecisionReceipt
+from measure_service.decision_history import read_history
 from measure_service.storage import canonical, sha256
 
 
@@ -70,7 +72,40 @@ async def check_receipt(member, receipt):
     raise RuntimeError("Accepted a changed decision digest")
 
 
-async def run(root, directory):
+def launch_client(argv, directory, base, key, receipt, revoke):
+    """Hand a trusted local host its session configuration, never a browser or a file."""
+    client_dir = directory / "client"
+    client_dir.mkdir()
+    env = {
+        k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ
+    }
+    env.update(
+        MEASURE_HISTORY_PYTHON=sys.executable,
+        MEASURE_MCP_DATA_DIR=str(directory),
+        MEASURE_BO_API_ROOT=base,
+        MEASURE_BO_API_KEY=key,
+        MEASURE_BO_CAMPAIGN_ID=receipt["scope"]["campaign_id"],
+        MEASURE_HISTORY_RECEIPT=canonical(receipt),
+    )
+    with subprocess.Popen(
+        argv, cwd=client_dir, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as child:
+        try:
+            for line in child.stdout:
+                # Only the disposable test host can request this explicit membership change.
+                if line.rstrip("\n") == "REVOKE":
+                    revoke()
+                    print("REVOKED", file=child.stdin, flush=True)
+                else:
+                    print(line, end="", flush=True)
+            if child.wait() != 0:
+                raise RuntimeError("The local history client failed")
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+async def run(root, directory, client_command=None):
     planner = directory / "planner"
     receipt = directory / "receipt.json"
     store = directory / "measure.sqlite3"
@@ -113,6 +148,30 @@ async def run(root, directory):
     ((_, budget, used, status),) = before["budget"]
     if (pending, drafts, budget, used, status) != (1, 1, 6, 0, "active"):
         raise RuntimeError("Expected one pending suggestion, one draft and six unused evaluations")
+
+    def check_state():
+        if (
+            canonical(invoke("state")) != canonical(before)
+            or (receipt.read_bytes(), store.read_bytes()) != retained
+        ):
+            raise RuntimeError(
+                "Inspection or restart changed planner state, receipt or measurements"
+            )
+
+    if client_command:
+
+        def revoke():
+            check_state()
+            subprocess.run(command("revoke"), cwd=directory, env=env, check=True, timeout=90)
+            check_state()
+
+        with serve(command("serve"), env) as base:
+            launch_client(
+                client_command, directory, base, keys["member"], json.loads(retained[0]), revoke
+            )
+        check_state()
+        return
+
     reports, denials = [], []
     for _ in range(2):
         locator = json.loads(receipt.read_bytes())
@@ -131,19 +190,20 @@ async def run(root, directory):
                     str(directory), ["methods", "experiments", "observations"]
                 ) as measurements,
             ):
-                original = await collect_bo_decision_evidence(member, measurements, locator)
-                reports.append(await history_report(measurements, original, correction))
+                history = await read_history(member, measurements, locator)
+                if (
+                    history["correction_status"] != "verified"
+                    or history["report"]["correction"] != correction
+                    or history["original_missing_analytes"] != ["C"]
+                    or history["corrected_missing_analytes"] != ["C"]
+                ):
+                    raise RuntimeError("Failed to recover the linked correction")
+                reports.append(history["report"])
                 # The second account must authenticate, unlike an unknown key.
                 await refused(invalid, locator, {401})
                 denials.append(await refused(outsider, locator, {403, 404}))
                 await check_receipt(member, locator)
-        if (
-            canonical(invoke("state")) != canonical(before)
-            or (receipt.read_bytes(), store.read_bytes()) != retained
-        ):
-            raise RuntimeError(
-                "Inspection or restart changed planner state, receipt or measurements"
-            )
+        check_state()
     if canonical(reports[0]) != canonical(reports[1]):
         raise RuntimeError("Decision or correction changed after restart")
     return {
@@ -158,8 +218,14 @@ async def run(root, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, help="New directory for the receipt and report")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--output-dir", type=Path, help="New directory for the receipt and report")
+    mode.add_argument(
+        "--client", nargs=argparse.REMAINDER, help="Launch a local host with its arguments"
+    )
     args = parser.parse_args()
+    if args.client is not None and (not args.client or not Path(args.client[0]).is_absolute()):
+        parser.error("Supply an absolute executable path after --client")
     if not os.environ.get("MEASURE_BO_HISTORY_ROOT"):
         parser.error("Set MEASURE_BO_HISTORY_ROOT to a planner checkout with decision history")
     root = Path(os.environ["MEASURE_BO_HISTORY_ROOT"]).resolve()
@@ -169,7 +235,10 @@ def main():
         parser.error("Install the planner in its own .venv before running this check")
     with tempfile.TemporaryDirectory(prefix="bo-decision-") as path:
         directory = Path(path).resolve()
-        result = asyncio.run(run(root, directory))
+        os.environ["MEASURE_MCP_DATA_DIR"] = str(directory)
+        result = asyncio.run(run(root, directory, args.client))
+        if args.client:
+            return
         if args.output_dir:
             args.output_dir.mkdir()
             (args.output_dir / "receipt.json").write_bytes(
