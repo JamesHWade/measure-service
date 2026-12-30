@@ -6,6 +6,61 @@ the decision saved at that time. Current results alone cannot answer it.
 
 [Compare the original decision and the correction in Suppose](decision-replay-walkthrough.md).
 
+## Show history in a linked investigation
+
+When someone opens History, the host lists decisions for the linked
+campaign. Selecting a row retrieves the original choice, reason and evidence.
+The [local adapter](../src/measure_service/decision_history.py) looks for a
+correction in the same registry. The person reviewing the investigation
+doesn't need a receipt ID, an exported report or the location of the store.
+
+The host keeps the campaign link and receipts outside the browser. For each
+request, run the installed Python with `-I -m measure_service.decision_history`.
+Pass the absolute registry directory in `MEASURE_MCP_DATA_DIR`, the trusted
+API root ending in `/api/v1/` in `MEASURE_BO_API_ROOT` and the current
+member's key in `MEASURE_BO_API_KEY`. Keep these settings private to that
+session. Never take them from an investigation file or a browser request.
+The registry uses the local stdio identity. Only use a store the visitor
+is authorized to read in full.
+
+Send one UTF-8 JSON object (at most 16,384 bytes) on stdin, close the stream
+and read one JSON object from stdout. Both operations require the linked
+campaign UUID in `campaign_id`.
+
+| Request | What the host receives |
+| --- | --- |
+| `op: "list"`, `cursor` omitted, null or the previous page's opaque string | One member GET to `campaigns/{campaign_id}/measurement-decisions` returns `measurement-decision-index/1`, the campaign ID, up to 20 `items` and `next_cursor` (null at the end). Each item contains a receipt and previews of the choice and reason. |
+| `op: "read"`, `receipt` with the selected scope and digest | A fresh [exact revision read](#read-a-decision-with-a-planner-member-key) returns `measurement-history/1` with the verified `report` and `correction_status`. Use the decision in this report for the explanation. |
+
+Keep the receipt saved at decision time. Check each page against saved
+receipts by campaign, decision ID and revision. Reject any change to the
+scope or digest. The adapter also checks `MEASURE_BO_CAMPAIGN_ID` and
+`MEASURE_HISTORY_RECEIPT` when the host supplies them. A newly listed
+receipt can pin a selection for the next read. It cannot prove what an
+independent caller retained earlier. The adapter stores no session state.
+
+This report covers one chromatography attempt and B's resolution. It
+follows the direct result that supersedes B's original result. Exactly one
+snapshot must cite that successor for the same contract, experiment and
+attempt revision. The reader checks both sets of conditions, evidence origin
+and digests. It never selects a correction by timestamp or value.
+
+| `correction_status` | Contents |
+| --- | --- |
+| `verified` | The [offline report](reference-data/decision-history.json) fields, including the corrected assessment and snapshot. |
+| `none` | The original fields only. The original result has no recorded successor. |
+| `unavailable` | The verified original fields only. The correction was inaccessible, ambiguous or failed verification. |
+
+The response lists `original_missing_analytes` and, for a verified
+correction, `corrected_missing_analytes` alongside the report. Both come
+from the observations. A zero measurement remains distinct from missing
+evidence.
+
+If the original cannot be verified, the only response is an `error` of
+`unavailable` or `mismatch`. Clear any prior live display on failure.
+Retrying checks membership again. No read updates the investigation,
+planner, registry or receipt.
+
 ## Recover the original review offline
 
 From an installed checkout, run the [history example](../examples/decision_history.py).
@@ -14,14 +69,18 @@ From an installed checkout, run the [history example](../examples/decision_histo
 python examples/decision_history.py
 ```
 
-The [saved output](reference-data/decision-history.json) is one run with
-synthetic IDs. The original method aimed for 8 min and the simulator ran a
-9 min method. B's resolution was 1.6 and C was missing. The planner fixture
-selected review with 12 min left. After reprocessing, B's resolution fell to
-zero, below the minimum of 1.5. The two observations share one attempt.
-The first assessment stays `unknown` and the second is `not_accepted`.
-Both observations are simulator outputs. Neither qualifies as a physical
-measurement.
+In the [saved example](reference-data/decision-history.json), B's resolution
+of 1.6 met the minimum of 1.5. The policy required all three analytes and
+C had no assignment, so the planner fixture requested review with 12 min
+left. After reprocessing, B's resolution fell to zero. C was still missing,
+but B's failure alone ruled out acceptance. The first assessment stays
+`unknown` and the second is `not_accepted`.
+
+Both observations describe the same simulated attempt. The experiment
+called for 8 min and the simulator ran for 9 min. That met the 10 min
+limit and missed the 5 min preference. The [observation contract](observation-evidence.md)
+assesses duration separately from analytical acceptance. Neither observation
+qualifies as a physical measurement.
 
 Setup writes a temporary measurement registry and saves a synthetic planner
 response plus a separate receipt before recording the correction. Each of
@@ -73,6 +132,107 @@ missing member, different origin or changed digest ends the inspection. There
 is no substitution of newer evidence. The decision is limited to 64,000 bytes
 of canonical JSON and each measurement reply to 65,536 bytes.
 
+## Read a decision with a planner member key
+
+Use [collect_bo_decision_evidence](../src/measure_service/bo_campaign_client.py)
+with a planner that retains version 2 decisions. Pass an initialized measurement
+session and the saved receipt, a dictionary with only `scope` and
+`decision_sha256`. Configure the trusted API root and the member's key
+independently.
+
+```python
+import httpx
+from measure_service.bo_campaign_client import collect_bo_decision_evidence
+
+async def recover(api_root, member_key, measurements, receipt):
+    async with httpx.AsyncClient(
+        base_url=api_root, headers={"X-API-Key": member_key}, trust_env=False
+    ) as client:
+        return await collect_bo_decision_evidence(client, measurements, receipt)
+```
+
+The API root must end at `/api/v1/` and use HTTPS except on loopback. The
+client makes one GET to
+`campaigns/{campaign_id}/measurement-decisions/{decision_id}/revisions/{decision_revision}`.
+The campaign ID is a canonical UUID. The decision ID is a single segment
+of ASCII letters, digits or `._~-`, excluding `.` and `..`. The query carries
+`planner`, `campaign_revision`, `intent_revision` and `action_id`. The digest
+stays local.
+
+The planner must return the bare `measurement-decision/2` object in at most
+64,000 uncompressed bytes. The client rejects redirects and duplicate JSON
+fields. It passes the response to `collect_decision_evidence`, which verifies
+the scope and digest before asking the measurement service for records.
+Read a later correction separately with its own snapshot reference.
+
+A non-200 response raises `BOReadRefused` with the HTTP status. A 404 alone
+cannot distinguish a missing route from a private or absent decision.
+If access fails or the planner lacks history, stop there. Retrying the
+receipt repeats the same GET. The reader never tries current settings,
+intent history or review links as substitutes.
+
+### Verify the authenticated replay on loopback
+
+The default tests use a mock HTTP transport. For the
+[opt-in check](../examples/qualify_bo_decision.py), use a separate planner
+checkout with an installed `.venv/bin/python` and a `scripts/decision_history.py`
+helper that supports `seed DIR`, `serve DIR --fd FD` and `state DIR`. A planner
+with only the public campaign routes below cannot run this check.
+On macOS or Linux, with the measurement service installed and the compatible
+planner in `../planner`, run
+
+```sh
+export MEASURE_BO_HISTORY_ROOT="$(cd ../planner && pwd)"
+python examples/qualify_bo_decision.py --output-dir replay
+```
+
+Setup creates disposable stores and accounts. It saves the original decision
+under the new campaign ID and revisions, checks its digest and keeps a
+separate receipt before recording the correction. The planner serves only
+on `127.0.0.1`. Each pass starts fresh planner and measurement processes.
+A member must recover the same report twice. Each pass discovers the
+correction and compares it with the snapshot retained during setup.
+A second account must receive
+403 or 404, while an invalid key must receive 401. The check also changes
+the requested intent revision and the retained digest independently. Both
+reads must fail.
+
+The command compares the planner's campaign, suggestions, results, drafts,
+budget and decision digests with the state after setup. One suggestion and
+one draft stay pending. Six evaluations remain unused. That allowance is
+separate from the 12 min in the decision. The measurement database and
+receipt must stay byte-identical.
+
+The new directory contains only `receipt.json` and `decision-history.json`.
+The latter has the offline report's shape. Omit `--output-dir` to print the
+checks and report without keeping files. This exercise tests a local planner
+with a synthetic decision and a local stdio measurement identity. It does
+not establish hosted access, evidence delivery or instrument execution.
+
+### Launch a local history client
+
+With the same environment, a planner that also supports the index and
+`revoke DIR`, and a checkout with the service installed in `.venv`, run
+
+```sh
+.venv/bin/python examples/qualify_bo_decision.py --client \
+  "$PWD/.venv/bin/python" -I "$PWD/tests/fixtures/decision_history_host.py"
+```
+
+The [test host](../tests/fixtures/decision_history_host.py) opens the list
+and reads the selected decision twice with fresh adapter processes. It
+requests removal of its own membership, then checks that both operations
+fail. The harness compares the same planner records, receipt and registry
+before and after the reads.
+
+To exercise a client, replace the arguments after `--client` with the
+absolute path to its trusted executable and its arguments. The harness
+starts it in a temporary directory with the session settings above,
+`MEASURE_HISTORY_PYTHON` (the installed interpreter), the campaign ID and
+the independently retained receipt. It removes the stores when the client
+exits. Only the test harness accepts a line of `REVOKE` on client stdout
+and replies `REVOKED` on stdin. The adapter has no write operation.
+
 ## Inspect a current BO-MCP campaign
 
 Use a trusted deployment of the [public BO-MCP REST API](https://github.com/AccelerationConsortium/bo-mcp/tree/main/packages/bo-mcp-api).
@@ -86,7 +246,9 @@ python examples/inspect_bo_campaign.py \
 ```
 
 The [command](../examples/inspect_bo_campaign.py) prints the current iteration,
-counts, batch size and `historical_decision_supported: false`. It uses HTTPS
+counts, batch size and `historical_decision_supported: false`. That flag
+describes the current-state routes. The command does not probe for a
+separate decision endpoint. It uses HTTPS
 (HTTP is allowed on loopback), sends one API key, ignores environment proxy
 settings and refuses redirects. It omits settings, identifiers and individual
 values from the summary.

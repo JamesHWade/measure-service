@@ -1,26 +1,42 @@
 # Why did the planner ask for review?
 
-The corrected result fails the chromatography method's acceptance rule.
-Why did the planner originally ask for review? Open the decision saved
-before the correction to see what the planner knew.
+In Suppose, reopen the linked investigation, choose **History** and select
+the decision. Suppose checks your access and shows the original choice
+alongside any verified correction. You don't need to find a report or a
+receipt. The host [links the investigation to the campaign](planner-inspection.md#show-history-in-a-linked-investigation).
 
-You can try the [bundled example](reference-data/decision-history.json)
-in Suppose without a planner. To test access and inspect a fresh report,
-you also need a compatible local planner, the measurement client from
-[#209](https://github.com/JamesHWade/measure-service/pull/209) and a
-version of Suppose with **Open report** under **Decision history**.
+In the simulated chromatography case, the planner chose **Review the
+evidence**. B's resolution was 1.6, above the 1.5 minimum. The method
+required all three analytes and C had no assignment, so acceptance was
+**Unknown**.
 
-## Open the record
+Reprocessing the same attempt changed B's resolution to zero. C was still
+missing, but B alone ruled out acceptance. The corrected assessment is
+**Not accepted**. The original choice and its reason stay visible.
+Open **Evidence references** to see which result the correction replaced.
 
-In Suppose, open **Record → Decision history**. With no files selected,
-the panel says “No decision to inspect yet.”
+If the correction can't be verified, you can still inspect the original.
+**Refresh history** checks access again. If access is denied, Suppose
+clears the live view.
 
-- For the bundled example, select **Try the simulated chromatography case**
-  and skip to [Compare the correction](#compare-the-correction).
-- For a new run, select **Open report**. The panel asks for a report and
-  a separate receipt. Follow the steps below to create them.
+## Review one decision offline
 
-## Recover the decision
+Choose **Save investigation for offline review** while viewing the decision.
+Open that file with **Reopen a saved record** and select **History**.
+If you see the live list, choose **View saved offline copy**. The copy
+can detect accidental edits. It can't establish current access or prove
+that someone didn't replace both the decision and its enclosed receipt.
+
+## Try the example without a linked investigation
+
+Open **Record → Inspect a local decision report**. Choose **Try the
+simulated chromatography case** to see the [bundled example](reference-data/decision-history.json),
+then [compare the correction](#compare-the-correction).
+
+The remaining steps are for testing a fresh local run and its verification
+checks. They use a separate report and receipt.
+
+## Create a fresh local report
 
 Use a planner checkout with its own installed environment and a
 `scripts/decision_history.py` helper that supports `seed`, `serve` and
@@ -41,19 +57,16 @@ A member recovered the same report twice.
 
 ## Open the report and receipt
 
-Choose `decision-history.json` and the separate `receipt.json` from
-`replay`. Select **Open report**. Suppose checks the saved decision against
-the receipt offline. The planner chose **Review the evidence**. B's
-resolution was 1.6. The method required all three analytes and C had no
-assignment, so acceptance was **Unknown**.
+In **Record → Inspect a local decision report**, choose
+`decision-history.json` and the separate `receipt.json` from `replay`.
+Select **Open report**. Suppose checks the saved decision against the
+receipt offline. The first view shows the choice before the correction.
 
 ## Compare the correction
 
-Select **Compare correction**. Reprocessing the same attempt changed B's
-resolution to zero. That falls below the 1.5 minimum in this example.
-The corrected assessment is **Not accepted**. The original column still
-shows **Unknown**. The report quotes the original reason and omits individual
-assignments after correction.
+Select **Compare correction**. Check that B changed from 1.6 to zero and
+that **Unknown** stays visible beside **Not accepted**. The local report
+quotes the original reason and omits individual assignments after correction.
 
 Expand **Planned and actual**. The simulator ran for 9 minutes
 against an 8-minute plan. The decision recorded 12 minutes left. There

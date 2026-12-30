@@ -15,6 +15,7 @@ from .bounded_json import preflight_json
 from .snapshot_client import Digest, ObservationReference, collect_observation_snapshot
 from .storage import sha256
 
+MAX_DECISION_BYTES = 64_000
 Id = Annotated[str, Field(min_length=1, max_length=256, pattern=r"\S")]
 Revision = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
@@ -35,6 +36,17 @@ class DecisionScope(_Record):
     action_id: Id
     decision_id: Id
     decision_revision: Revision
+
+
+class DecisionReceipt(_Record):
+    """Retain this separately from the planner response before inspecting history."""
+
+    scope: DecisionScope
+    decision_sha256: Digest
+
+
+class DecisionMismatch(ValueError):
+    """The returned decision differs from the independently retained receipt."""
 
 
 class DecisionInput(_Record):
@@ -99,10 +111,12 @@ async def collect_decision_evidence(
     ):
         raise ValueError("Expected a retained decision digest")
     raw = await read_decision(scope.model_dump())
-    preflight_json(raw, "planner decision", max_bytes=64_000, fail=ValueError)
+    preflight_json(raw, "planner decision", max_bytes=MAX_DECISION_BYTES, fail=ValueError)
     decision = MeasurementDecision.model_validate(raw)
     if decision.scope != scope or sha256(raw) != decision_sha256:
-        raise ValueError("Planner response differs from the retained scope or decision digest")
+        raise DecisionMismatch(
+            "Planner response differs from the retained scope or decision digest"
+        )
     records = await collect_observation_snapshot(measurements, decision.evidence.model_dump())
     inputs = {item.observation_id: item for item in decision.inputs}
     for item, design, attempt in zip(
