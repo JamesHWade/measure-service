@@ -45,6 +45,7 @@ _PEAK_OPTIONAL_FIELDS = (
     "saturated",
     "cluster_id",
     "fit_model_name",
+    "fit_r_squared",
 )
 _TRACE_FIELDS = (
     "analysis_id",
@@ -470,6 +471,7 @@ def _peak_heading(field: str, axis_unit: Any, signal_unit: Any) -> str:
         "saturated": "Saturated",
         "cluster_id": "Cluster ID",
         "fit_model_name": "Fit model",
+        "fit_r_squared": "Fit R²",
         "area_basis": "Area basis",
     }
     return headings[field]
@@ -500,6 +502,14 @@ def _has_interior_peak_overlap(peaks: list[dict[str, Any]]) -> bool:
 def _html(bundle: dict[str, Any], svg: bytes) -> bytes:
     identifiers, digests = _metadata(bundle)
     availability = bundle["availability"]
+    area_notice = (
+        "Peak areas and fit diagnostics come from the stored analysis. This report does not "
+        "refit peaks or assign compounds. No purity or concentration inference is made."
+        if availability["deconvolution"] == "fitted_components"
+        else "Peak area is the stored signal-area value. Chemical assignment, calibration, "
+        "deconvolution, and physical qualification are unavailable in this report; no purity "
+        "or concentration inference is made."
+    )
     identifier_rows = "\n".join(
         f'<tr><th scope="row">{_e(name)}</th><td>{_e(value)}</td></tr>'
         for name, value in identifiers
@@ -593,7 +603,7 @@ th {{ background: #f1f5f6; }} figure {{ margin: 1.5rem 0; }} figure svg {{ width
 <h2>Trace and method</h2><div class="table-scroll metadata-table-region" role="region" aria-label="Trace and method" tabindex="0"><table class="metadata-table"><tbody>{identifier_rows}</tbody></table></div>
 <h2>Availability</h2><div class="table-scroll metadata-table-region" role="region" aria-label="Availability" tabindex="0"><table class="metadata-table"><tbody>{availability_rows}</tbody></table></div>
 <h2>Stored result metadata</h2><div class="table-scroll metadata-table-region" role="region" aria-label="Stored result metadata" tabindex="0"><table class="metadata-table"><tbody>{result_rows}</tbody></table></div>
-<p class="notice">Peak area is the stored signal-area value. Chemical assignment, calibration, deconvolution, and physical qualification are unavailable in this report; no purity or concentration inference is made.</p>
+<p class="notice">{area_notice}</p>
 <details><summary>Provenance digests and backend metadata</summary>
 <h2>Provenance digests</h2><div class="table-scroll metadata-table-region" role="region" aria-label="Provenance digests" tabindex="0"><table class="metadata-table"><tbody>{digest_rows}</tbody></table></div>
 <h2>Complete stored provenance</h2><pre class="provenance-json">{provenance_json}</pre>

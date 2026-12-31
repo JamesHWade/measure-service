@@ -43,7 +43,7 @@ settings; plot or inspect the result before relying on it.
 
 `measurement_analyze_chromatogram` supports no baseline correction or asymmetric
 least squares (ALS), followed by no smoothing or Gaussian smoothing. Peak
-selection uses height, prominence and minimum distance. Peak areas use
+selection uses height, prominence and minimum distance. Observed areas use
 trapezoidal integration with the selected local, global or no-baseline rule.
 The stored result contains peaks and the processed trace.
 
@@ -58,8 +58,8 @@ ALS and Gaussian smoothing use sample indices. `smoothing_sigma` is in sample
 points; `min_distance` is in the declared axis unit. On irregular grids, the
 physical width of index-based preprocessing varies and the service returns a
 warning. Integration uses the elution axis. Inspect the trace, peak boundaries
-and baseline assumptions before interpreting areas. The tool does not resolve
-coeluting components or assign chemical identities.
+and baseline assumptions before interpreting areas. A fit cannot establish
+chemical identity.
 
 ## Peak quantitation
 
@@ -86,11 +86,23 @@ By default the area between two touching peaks is cut at the valley, which
 moves area from the smaller peak to its neighbour. For two Gaussian peaks with
 areas 1.0 and 0.3 at resolution 1.0, the cut gives the small peak less than 0.2.
 
-Set `overlap` to `gaussian`, or to `emg` for tailing peaks, to fit every
-detected peak together and report the area of each fitted component. Correct the
-baseline first. `diagnostics.overlap_fit_r_squared` describes the fit to the
-whole trace. A good value does not show that the number of peaks is right, and a
-peak that detection missed stays missing.
+Set `overlap` to `gaussian`, or to `emg` for tailing peaks, to fit detected
+peaks together. Correct the baseline first. For a joint fit,
+`diagnostics.overlap_fit_r_squared` describes the fit to the whole trace.
+A good fit cannot establish that the peak count is right.
+
+Set `cluster_deconvolution` to `true` to fit groups of peaks independently.
+Check each row's `cluster_id`, `fit_model_name`, `fit_r_squared` and
+`area_basis`. Peaks in the same cluster share its fit quality. There is no
+single trace fit in this mode, so `diagnostics.overlap_fit_r_squared` is null.
+`diagnostics.fitted_peak_count` counts individual fitted peaks.
+
+For example, a three-sample cluster can be too sparse to fit beside a
+well-sampled peak. The first peak keeps its `observed_signal` area within
+its bounds, a warning and null fit quality. The second keeps its
+`fitted_component` area over the measured axis, including tails beyond
+its bounds. Both areas have units of signal times axis, such as mAU·min.
+Check that the area bases are comparable before calibration.
 
 ## Relative SEC
 

@@ -844,7 +844,8 @@ project_peak_rows <- function(value) {
     "snr_mad",
     "saturated",
     "cluster_id",
-    "fit_model_name"
+    "fit_model_name",
+    "fit_r_squared"
   )
   peaks <- as.data.frame(value)
   if (nrow(peaks) == 0L) {
@@ -2099,22 +2100,20 @@ analyze <- function(input) {
     # Multistart fits draw random starting points.
     set.seed(1L)
     out <- recipes::bake(recipes::prep(rec), new_data = NULL)
-    # measure integrates a fitted component between the detected bounds, which
-    # cuts off the tail under a neighbour. That tail is what the fit recovers.
-    if (isTRUE(fitted_overlap) && !is.null(out$.peaks[[1]]$fit_model)) {
-      fitted <- out$.peaks[[1]]
-      fitted$area <- vapply(
-        seq_len(nrow(fitted)),
-        function(i) {
-          measure::peak_model_area(
-            fitted$fit_model[[i]],
-            fitted$fit_params[[i]],
-            x_range = range(x)
-          )
-        },
-        numeric(1)
-      )
-      out$.peaks <- list(fitted)
+    # measure chooses the basis for each peak, including skipped clusters.
+    # Extend only fitted components past their bounds to recover their tails.
+    if (fitted_overlap) {
+      rows <- out$.peaks[[1]]
+      fitted <- which(rows[["area_basis"]] == "fitted_component")
+      axis_range <- range(x)
+      for (i in fitted) {
+        rows$area[i] <- measure::peak_model_area(
+          rows$fit_model[[i]],
+          rows$fit_params[[i]],
+          x_range = axis_range
+        )
+      }
+      out$.peaks <- list(rows)
     }
     peaks <- project_peak_rows(out$.peaks[[1]])
     if (!isTRUE(fitted_overlap) && peak_ranges_overlap(peaks)) {
@@ -2139,18 +2138,31 @@ analyze <- function(input) {
       r_version = as.character(getRversion())
     )
     if (isTRUE(fitted_overlap)) {
-      r_squared <- as_num(out$.peaks[[1]]$fit_r_squared)
+      # Per-cluster quality travels with the paged peak rows. Only a joint
+      # fit has a single R-squared for the trace.
+      joint <- !isTRUE(method$cluster_deconvolution) &&
+        length(fitted) > 0L &&
+        !is.null(peaks$fit_r_squared)
       result$diagnostics <- list(
         overlap_model = method$overlap,
-        overlap_fit_r_squared = if (length(r_squared) > 0L) {
-          r_squared[[1L]]
+        fitted_peak_count = length(fitted),
+        overlap_fit_r_squared = if (joint) {
+          peaks$fit_r_squared[[1L]]
         } else {
           NA_real_
         }
       )
       result$notes[[1L]] <- paste(
-        "Peak areas are whole fitted components over the measured axis, so they can extend past the listed bounds.",
-        "A good fit does not prove that the number of peaks is right."
+        c(
+          if (length(fitted) < result$peak_count) {
+            "Unfitted peaks retain observed signal areas within their bounds using the specified baseline and trapezoidal integration."
+          },
+          if (length(fitted) > 0L) {
+            "Fitted component areas cover the measured axis and can extend past the listed bounds. A good fit does not prove that the number of peaks is right."
+          },
+          if (!result$peak_count) "No peaks were detected."
+        ),
+        collapse = " "
       )
     }
     return(result)

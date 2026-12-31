@@ -3,15 +3,16 @@
 The chromatogram worker keeps the peak rows returned by the installed
 `measure` backend, then projects them to a fixed service record:
 `peak_id`, `location`, `height`, `left_base`, `right_base`, and `area`, with
-`area_basis` and `prominence` when those fields are present. Extra backend
+`area_basis`, `prominence`, system suitability metrics and
+[fit diagnostics](analysis.md#touching-peaks) when present. Extra backend
 columns are ignored. A nonempty backend table missing any required field
 fails the analysis; an empty peak table is valid.
 
-The worker checks finite recorded integration ranges after peak integration.
+For valley integration, the worker checks finite recorded integration ranges.
 If two ranges overlap over an interval with nonzero width, the analysis stores
 one backend warning. Ranges that only meet at a shared boundary do not trigger
-it. The check reports the bounds returned by the backend; the service does not
-change boundaries or recalculate areas. For overlapping ranges, shared signal
+it. This check preserves the bounds and areas returned by the backend.
+For overlapping ranges, shared signal
 may contribute to more than one stored area.
 
 Existing analyses keep their original peak rows, areas, warnings, provenance
