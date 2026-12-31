@@ -40,7 +40,9 @@ No new package, campaign runtime or optimizer is needed.
 | Whether to spend an injection, and when to stop | BO-MCP | Campaign planning and budgets | Accepting an externally proposed method as a candidate |
 
 The structure search itself is a study script here. Move it only when a second
-technique needs the same code.
+technique needs the same code. Its JAX copy of the retention and width
+equations stays with it. `measure` owns those calculations, and the study checks
+its copy against them. It is not a service method and is not packaged as one.
 
 ## The LC problem
 

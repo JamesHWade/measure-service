@@ -132,9 +132,12 @@ worlds are smooth, so this does not show that extrapolation is safe.
 
 ## Which search components helped?
 
-Each row changes one thing in the flexible 1× search, which uses SciPy's
+Every row is compared with the flexible 1× search, which uses SciPy's
 differential evolution. A component needed to save 0.25 min or gain 0.10 in
-accepted share.
+accepted share. Rows marked "Same" also use exact gradients, so they change two
+things. So does the warm start: it refines the best fixed program with
+restarted L-BFGS-B, not with differential evolution. That row cannot say
+whether a warm start helps on its own.
 
 | Change | Median saved, min (95% interval) | Change in accepted share | Kept |
 | --- | ---: | ---: | --- |
@@ -145,7 +148,7 @@ accepted share.
 | Same, no screening of starts | −0.30 (−0.45 to −0.12) | +0.03 | No |
 | Same, starts screened on the best fit | −0.17 (−0.34 to −0.06) | +0.01 | No |
 | Same, successive halving | −0.20 (−0.31 to −0.13) | +0.04 | No |
-| Warm start from the best fixed program | −0.20 (−0.28 to −0.16) | +0.04 | No |
+| Warm start from the best fixed program, then L-BFGS-B | −0.20 (−0.28 to −0.16) | +0.04 | No |
 | Allow composition to fall | 0.00 (−0.02 to 0.07) | 0.00 | No |
 
 None earned its place at this size: 13 parameters and a simulator that scores a
