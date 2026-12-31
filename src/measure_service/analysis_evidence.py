@@ -72,6 +72,7 @@ _PEAK_OPTIONAL_NUMERIC_FIELDS = (
     "selectivity",
     "snr",
     "snr_mad",
+    "fit_r_squared",
 )
 _PEAK_OPTIONAL_FIELDS = frozenset(
     {
@@ -224,7 +225,7 @@ def build_evidence(record: dict, dataset: dict, digest: str) -> dict[str, Any]:
         },
         "point_count": len(points),
         "peak_count": len(normalized_peaks),
-        "availability": dict(_AVAILABILITY),
+        "availability": _availability(result),
         "points": points,
         "peaks": normalized_peaks,
     }
@@ -312,7 +313,7 @@ def validate_evidence(bundle: dict) -> None:
     )
     peak_count = _strict_integer(bundle["peak_count"], "peak_count", minimum=0, maximum=MAX_PEAKS)
     _validate_result_metadata(bundle["result"], peak_count)
-    if bundle["availability"] != _AVAILABILITY:
+    if bundle["availability"] != _availability(bundle["result"]):
         raise ValueError("availability declarations do not match this profile")
 
     points = bundle["points"]
@@ -381,7 +382,7 @@ def _validate_manifest(manifest: dict) -> None:
     _validate_result_metadata(manifest["result"], peak_count)
     if manifest["analysis"]["trace_id"] != manifest["trace"]["trace_id"]:
         raise ValueError("analysis and trace identities do not match")
-    if manifest["availability"] != _AVAILABILITY:
+    if manifest["availability"] != _availability(manifest["result"]):
         raise ValueError("availability declarations do not match this profile")
     if not _is_sha256(manifest["evidence_sha256"]):
         raise ValueError("manifest evidence digest must be a lowercase SHA-256 value")
@@ -411,6 +412,21 @@ def _validate_analysis(analysis: dict) -> None:
         raise ValueError("analysis method digest does not match the portable method")
     if not _is_sha256(analysis["stored_result_sha256"]):
         raise ValueError("stored_result_sha256 must be a lowercase SHA-256 value")
+
+
+def _availability(result: dict) -> dict:
+    # Older records have no fitted count. Keep their original declarations and digests.
+    diagnostics = result.get("diagnostics")
+    if isinstance(diagnostics, dict) and "fitted_peak_count" in diagnostics:
+        count = _strict_integer(
+            diagnostics["fitted_peak_count"],
+            "fitted_peak_count",
+            minimum=0,
+            maximum=result["peak_count"],
+        )
+        if count:
+            return {**_AVAILABILITY, "deconvolution": "fitted_components"}
+    return dict(_AVAILABILITY)
 
 
 def _validate_result_metadata(result: dict, peak_count: int) -> None:

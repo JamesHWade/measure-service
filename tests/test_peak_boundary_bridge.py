@@ -516,3 +516,90 @@ def test_chromatogram_client_schema_has_no_executable_source_field() -> None:
 def test_html_overlap_requires_positive_width(bounds, overlaps):
     peaks = [{"left_base": left, "right_base": right} for left, right in bounds]
     assert evidence_report._has_interior_peak_overlap(peaks) is overlaps
+
+
+@pytest.mark.r_backend
+@pytest.mark.parametrize(
+    "signal,areas,qualities",
+    [
+        # A three-sample cluster beside a fitted peak. Cutting the model at the
+        # detected bounds would give 5.3103 instead of the whole-axis 5.3360.
+        (
+            [0, 1, 0, 0.1, 0.2, 0.3, 0.7, 1, 0.9, 0.7, 0.6, 0.5, 0.2, 0.1, 0],
+            [1, 5.336],
+            [None, 0.9501],
+        ),
+        ([0, 1, 0, 1, 0], [1, 1], [None, None]),
+        # The second peak has a longer right tail than the fitted Gaussian.
+        (
+            [
+                math.exp(-0.5 * ((i - 20) / 3) ** 2)
+                + math.exp(-0.5 * ((i - 64) / (3 if i <= 64 else 5)) ** 2)
+                for i in range(91)
+            ],
+            [7.520, 9.992],
+            [1.0, 0.9900],
+        ),
+    ],
+    ids=["sparse-and-fitted", "both-sparse", "two-distinct-fits"],
+)
+def test_cluster_areas_and_quality_survive_stored_evidence(
+    tmp_path, monkeypatch, signal, areas, qualities
+):
+    binary = os.environ.get("MEASURE_MCP_TEST_R")
+    if not binary:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    monkeypatch.setenv("MEASURE_MCP_R", binary)
+    monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path))
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=None))
+    trace, settings = _gaussian_inputs()
+    trace.update(axis=list(range(len(signal))), signal=signal)
+    settings.update(min_prominence=0.01, overlap="gaussian", cluster_deconvolution=True)
+    dataset = server.register_dataset(
+        "local", server.Dataset(title="Synthetic clusters", traces=[trace])
+    )
+    analysis = asyncio.run(
+        server.measurement_analyze_chromatogram(
+            dataset["dataset_id"], trace["trace_id"], server.ChromatogramMethod(**settings), ctx
+        )
+    )
+    count = sum(q is not None for q in qualities)
+    assert analysis["diagnostics"]["fitted_peak_count"] == count
+    assert analysis["diagnostics"]["overlap_fit_r_squared"] is None
+    notes = analysis["notes"][0]
+    assert ("observed signal" in notes) == (count < 2)
+    assert ("measured axis" in notes) == (count > 0)
+    identifier = analysis["analysis_id"]
+    stored = server.measurement_read_analysis_data(identifier, "peaks", ctx)["data"]
+    bundle = server._owned_chromatogram_evidence("local", identifier)
+    evidence = asyncio.run(
+        collect_chromatogram_evidence(_SnapshotClient(bundle), identifier, page_size=1)
+    )
+    assert evidence["peaks"] == stored
+    assert evidence["result"]["warnings"] == analysis["warnings"]
+    assert evidence["availability"]["deconvolution"] == (
+        "fitted_components" if count else "not_performed"
+    )
+    artifacts = evidence_report.render_report(evidence)
+    assert json.loads(artifacts["evidence.json"])["peaks"] == stored
+    assert "Fit R²" in artifacts["report.html"].decode()
+    rows = csv.DictReader(io.StringIO(artifacts["peaks.csv"].decode()))
+    for peak, row, area, quality in zip(stored, rows, areas, qualities, strict=True):
+        assert peak["cluster_id"] == peak["peak_id"] == int(row["cluster_id"])
+        assert peak["area"] == float(row["area"]) == pytest.approx(area, abs=0.005)
+        assert peak["area_basis"] == row["area_basis"]
+        if quality is None:
+            assert peak["area_basis"] == "observed_signal"
+            assert peak["fit_model_name"] is peak["fit_r_squared"] is None
+            assert row["fit_r_squared"] == ""
+            assert any(
+                f"Skipping sparse cluster {peak['cluster_id']}" in w for w in analysis["warnings"]
+            )
+        else:
+            assert peak["area_basis"] == "fitted_component"
+            assert peak["fit_model_name"] == "gaussian"
+            assert (
+                peak["fit_r_squared"]
+                == float(row["fit_r_squared"])
+                == pytest.approx(quality, abs=0.002)
+            )
