@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import os
+import subprocess
+import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -267,8 +269,6 @@ def test_agilent_run_folders_are_read_with_their_detector_digests(tmp_path, monk
     monkeypatch.setenv("MEASURE_MCP_R", binary)
     if not server.run_worker({"operation": "capabilities"}).get("vendor_file_support"):
         pytest.skip("Vendor files need measure readers and chromConverter")
-    import subprocess
-
     folder = subprocess.run(
         [
             binary,
@@ -342,3 +342,102 @@ def test_detector_manifest_checks_all_members_once_per_phase(runs, monkeypatch):
     monkeypatch.setattr(local_files, "MAX_FILE_BYTES", 2)
     with pytest.raises(ValueError, match="byte limit"):
         local_files.read_dataset(request, lambda _: pytest.fail("oversized member reached R"))
+
+
+# Two bands on an ascending axis, as JCAMP-DX infrared text.
+JCAMP = """##TITLE=Synthetic film
+##JCAMP-DX=4.24
+##DATA TYPE=INFRARED SPECTRUM
+##ORIGIN=synthetic
+##OWNER=synthetic
+##XUNITS=1/CM
+##YUNITS=ABSORBANCE
+##XFACTOR=1
+##YFACTOR=0.001
+##FIRSTX=1640
+##LASTX=1672
+##FIRSTY=25
+##NPOINTS=9
+##XYDATA=(X++(Y..Y))
+1640 25 140 900 310 60
+1660 45 480 120 25
+##END=
+"""
+
+
+def _r(script: str, *arguments: str) -> str:
+    return subprocess.run(
+        [os.environ["MEASURE_MCP_R"], "--vanilla", "--slave", "-e", script, "--args", *arguments],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+@pytest.fixture
+def spectra(tmp_path, monkeypatch):
+    binary = os.environ.get("MEASURE_MCP_TEST_R")
+    if not binary:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    monkeypatch.setenv("MEASURE_MCP_R", binary)
+    folder = tmp_path / "spectra"
+    folder.mkdir()
+    monkeypatch.setenv(local_files.IMPORT_DIRS_ENV, json.dumps([str(folder)]))
+    return folder
+
+
+def _needs_shared_format_check():
+    exported = _r('cat("measure_file_format" %in% getNamespaceExports("measure"))')
+    if exported != "TRUE":
+        pytest.skip("The installed measure has no measure_file_format()")
+
+
+def _read_spectrum(name: str):
+    request = local_files.LocalImport(title="film", files=[f"spectra/{name}"], separation="other")
+    return local_files.read_dataset(request, server.run_worker)
+
+
+@pytest.mark.r_backend
+@pytest.mark.parametrize("name", ["film.jdx", "film.jcamp", "film.dx", "FILM.DX"])
+def test_jcamp_text_matches_the_folder_reader_under_every_suffix(spectra, name):
+    if name.lower().endswith(".dx"):
+        _needs_shared_format_check()
+    (spectra / name).write_text(JCAMP)
+    dataset, _, receipts = _read_spectrum(name)
+    folder = json.loads(
+        _r(
+            "record <- measure::measure_read_folder(commandArgs(TRUE)[[1]]);"
+            "curve <- record$curves;"
+            "cat(jsonlite::toJSON(list("
+            "axis = curve$.measures[[1]]$location, signal = curve$.measures[[1]]$value,"
+            "axis_unit = curve$axis_unit, signal_unit = curve$value_unit,"
+            "source_sha256 = record$sources$source_sha256), digits = NA))",
+            str(spectra),
+        )
+    )
+    (trace,) = dataset.traces
+    assert trace.axis == folder["axis"] == [1640 + 4 * step for step in range(9)]
+    assert trace.signal == pytest.approx(folder["signal"], abs=1e-15)
+    assert max(trace.signal) == pytest.approx(0.9)
+    assert [trace.axis_unit] == folder["axis_unit"] == ["1/CM"]
+    assert [trace.signal_unit] == folder["signal_unit"] == ["ABSORBANCE"]
+    digest = hashlib.sha256((spectra / name).read_bytes()).hexdigest()
+    assert [receipts[0]["source_sha256"]] == folder["source_sha256"] == [digest]
+
+
+@pytest.mark.r_backend
+def test_zip_dx_still_goes_to_the_vendor_reader(spectra):
+    with zipfile.ZipFile(spectra / "run.dx", "w") as archive:
+        archive.writestr("injection.acmd", "<x/>")
+    # Either the package is missing or it rejects this stub. Both name it.
+    with pytest.raises(ValueError, match=r"run\.dx: .*chromConverter"):
+        _read_spectrum("run.dx")
+
+
+@pytest.mark.r_backend
+@pytest.mark.parametrize("content", [b"", b"\x01\x00\x02\x00rest"])
+def test_dx_that_is_neither_text_nor_an_agilent_run_says_so(spectra, content):
+    _needs_shared_format_check()
+    (spectra / "bad.dx").write_bytes(content)
+    with pytest.raises(ValueError, match="neither JCAMP-DX text nor an Agilent run"):
+        _read_spectrum("bad.dx")

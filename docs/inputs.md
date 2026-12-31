@@ -26,9 +26,18 @@ injection and each detector channel is one trace.
   and the R package chromConverter, which covers Agilent ChemStation and
   OpenLab, Waters `.arw`, Shimadzu, Chromeleon, Varian and Allotrope files.
   Pass `wavelengths_nm` for diode-array data.
+- **JCAMP-DX spectra** (`.jdx`, `.jcamp` or `.dx`) need neither a layout nor
+  chromConverter. `measure::measure_read_jcamp()` reads infrared and
+  one-dimensional NMR spectra. The axis must increase, so a spectrum stored from
+  high to low wavenumber or shift is refused.
 - **Text exports** need `text`, with the axis column and signal columns by name
   or by position. Preambles and unit rows are skipped. Text inside the data is
   an error, not a gap.
+
+Agilent OpenLab runs also end in `.dx`. The service looks inside the file: a ZIP
+archive goes to the vendor reader and text to the JCAMP-DX reader. This needs a
+`measure` that has `measure_file_format()`. With an older one, every `.dx` file
+goes to the vendor reader.
 
 The dataset keeps each file's name, size and SHA-256 digest. A file that changes
 while it is read is refused. If a unit is missing, supply `axis_unit` or
