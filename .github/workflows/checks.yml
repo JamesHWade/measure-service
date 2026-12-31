@@ -291,6 +291,18 @@ jobs:
           /tmp/measure-sdist/bin/measure-service-client --help
           /tmp/measure-sdist/bin/measure-service-client check
           /tmp/measure-sdist/bin/python "$GITHUB_WORKSPACE/examples/store_recovery.py" --output-dir /tmp/measure-sdist-recovery
+      - name: Check documentation links inside the unpacked source archive
+        run: |
+          unpacked="$(mktemp -d)"
+          tar -xzf dist/*.tar.gz --strip-components 1 -C "$unpacked"
+          cd "$unpacked"
+          /tmp/measure-sdist/bin/python scripts/check_docs.py
+          # The check must read the archive, so losing a linked file has to fail it.
+          rm assets/ecosystem-architecture.png
+          if /tmp/measure-sdist/bin/python scripts/check_docs.py; then
+            echo "The link check passed without a file that README.md links to." >&2
+            exit 1
+          fi
       - name: Build and install a complete offline Python alpha bundle
         run: |
           python -m pip install pip==25.3 setuptools==80.9.0 wheel==0.45.1

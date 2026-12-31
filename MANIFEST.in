@@ -1,4 +1,5 @@
 include AGENTS.md CONTRIBUTING.md
+include assets/ecosystem-architecture.png
 recursive-include docs *.md *.csv *.json *.html *.png *.svg
 recursive-include docs/reference-data/chromatogram-snapshot-example *.zip
 recursive-include examples *.py *.R
