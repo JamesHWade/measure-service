@@ -9,13 +9,48 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from . import dad_plane, dad_report, ms_trace_cli
+from . import dad_component_report, dad_plane, dad_report, ms_trace_cli
+from .dad_analysis import PROFILE as COMPONENT_PROFILE
+from .dad_analysis import DADAnalysisMethod
 from .evidence_client import _call
+
+
+def _add_selection(parser: Any) -> None:
+    """Add the acquisition, region and output options shared by the DAD commands."""
+    parser.add_argument(
+        "bundle", type=Path, metavar="BUNDLE", help="local native measure acquisition directory"
+    )
+    parser.add_argument("--array", required=True, help="declared native DAD array ID")
+    parser.add_argument(
+        "--time-axis",
+        required=True,
+        type=int,
+        choices=(1, 2),
+        help="native axis containing time coordinates (1 or 2)",
+    )
+    parser.add_argument(
+        "--time-range",
+        nargs=2,
+        type=float,
+        metavar=("LOW", "HIGH"),
+        help="inclusive time window in the native time unit",
+    )
+    parser.add_argument(
+        "--wavelength-range",
+        nargs=2,
+        type=float,
+        metavar=("LOW", "HIGH"),
+        help="inclusive wavelength window in the native wavelength unit",
+    )
+    parser.add_argument("--store", required=True, type=Path, help="local service data directory")
+    parser.add_argument("--output", required=True, type=Path, help="new report directory")
+    parser.add_argument("--r", type=Path, help="absolute R executable")
+    parser.add_argument("--r-library", type=Path, help="absolute R library directory")
 
 
 def add_commands(subparsers: Any) -> None:
@@ -23,44 +58,37 @@ def add_commands(subparsers: Any) -> None:
     dad = subparsers.add_parser(
         "dad", help="register a native acquisition and export its DAD plane"
     )
-    dad.add_argument(
-        "bundle", type=Path, metavar="BUNDLE", help="local native measure acquisition directory"
+    _add_selection(dad)
+    components = subparsers.add_parser(
+        "dad-components",
+        help="separate overlapping DAD components and export the fit, spectra and residuals",
     )
-    dad.add_argument("--array", required=True, help="declared native DAD array ID")
-    dad.add_argument(
-        "--time-axis",
-        required=True,
-        type=int,
-        choices=(1, 2),
-        help="native axis containing time coordinates (1 or 2)",
+    _add_selection(components)
+    fields = DADAnalysisMethod.model_fields
+    components.add_argument(
+        "--components",
+        default="auto",
+        choices=("auto", "1", "2", "3", "4"),
+        help="number of components, or auto (default)",
     )
-    dad.add_argument(
-        "--time-range",
-        nargs=2,
-        type=float,
-        metavar=("LOW", "HIGH"),
-        help="inclusive time window in the native time unit",
-    )
-    dad.add_argument(
-        "--wavelength-range",
-        nargs=2,
-        type=float,
-        metavar=("LOW", "HIGH"),
-        help="inclusive wavelength window in the native wavelength unit",
-    )
-    dad.add_argument("--store", required=True, type=Path, help="local service data directory")
-    dad.add_argument("--output", required=True, type=Path, help="new report directory")
-    dad.add_argument("--r", type=Path, help="absolute R executable")
-    dad.add_argument("--r-library", type=Path, help="absolute R library directory")
+    for option, name in (("--fit", "method"), ("--shape", "shape"), ("--baseline", "baseline")):
+        components.add_argument(
+            option,
+            dest=name,
+            default=fields[name].default,
+            choices=get_args(fields[name].annotation),
+            help=f"{name} setting of measurement_analyze_dad (default: %(default)s)",
+        )
 
     replay = subparsers.add_parser(
-        "dad-report", help="render a retained DAD evidence JSON file without starting a service"
+        "dad-report",
+        help="render a retained DAD plane or component JSON file without starting a service",
     )
     replay.add_argument("evidence_json", metavar="EVIDENCE_JSON", type=Path)
     replay.add_argument("--output", required=True, type=Path, help="new report directory")
 
 
-async def _read_plane(
+async def _call_dad_tool(
     *,
     parameters: Any,
     stderr_file: Any,
@@ -69,8 +97,9 @@ async def _read_plane(
     time_axis: int,
     time_range: list[float] | None = None,
     wavelength_range: list[float] | None = None,
+    method: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Register an exact bundle and read one DAD plane over installed stdio."""
+    """Register an exact bundle, then read its plane or separate its components."""
     async with stdio_client(parameters, errlog=stderr_file) as (read, write):
         async with ClientSession(read, write) as client:
             await client.initialize()
@@ -87,20 +116,25 @@ async def _read_plane(
                 request["time_range"] = time_range
             if wavelength_range is not None:
                 request["wavelength_range"] = wavelength_range
-            plane = await _call(
-                client,
-                "measurement_read_dad_plane",
-                request,
-            )
+            if method is None:
+                result = await _call(client, "measurement_read_dad_plane", request)
+            else:
+                request["method"] = method
+                result = await _call(client, "measurement_analyze_dad", request)
+    if method is not None:
+        dad_component_report.validate_dad_components(result)
+        if result["acquisition_id"] != acquisition_id or result["array_id"] != array_id:
+            raise ValueError("DAD component response does not match the requested array")
+        return result
     _validate_plane_response(
-        plane,
+        result,
         acquisition_id=acquisition_id,
         array_id=array_id,
         time_axis=time_axis,
         time_range=time_range,
         wavelength_range=wavelength_range,
     )
-    return plane
+    return result
 
 
 def _validate_plane_response(
@@ -161,6 +195,12 @@ def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
         parser.error("--array must be a non-empty array ID")
     time_range = dad_plane.validate_range(args.time_range, wavelength=False)
     wavelength_range = dad_plane.validate_range(args.wavelength_range, wavelength=True)
+    method = None
+    if args.command == "dad-components":
+        count = args.components if args.components == "auto" else int(args.components)
+        method = DADAnalysisMethod(
+            method=args.method, shape=args.shape, baseline=args.baseline, n_components=count
+        ).model_dump(mode="json")
     try:
         _existing_output(args.output)
         files = ms_trace_cli._read_members(args.bundle)
@@ -179,8 +219,8 @@ def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
                 r_library=r_library,
             )
             try:
-                plane = asyncio.run(
-                    _read_plane(
+                evidence = asyncio.run(
+                    _call_dad_tool(
                         parameters=parameters,
                         stderr_file=stderr_file,
                         files=files,
@@ -188,11 +228,12 @@ def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
                         time_axis=args.time_axis,
                         time_range=time_range,
                         wavelength_range=wavelength_range,
+                        method=method,
                     )
                 )
             finally:
                 stderr_file.close()
-        dad_report.write_dad_report(plane, args.output)
+        _write_report(evidence, args.output)
     except Exception as exc:
         # The MCP transport wraps a tool error in a task group on session exit.
         cause = exc
@@ -202,31 +243,42 @@ def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
         if "4096 observed-point limit" in message:
             message += " Choose a narrower --time-range or --wavelength-range."
         raise ValueError(message) from exc
-    return {
-        "acquisition_id": plane["acquisition_id"],
-        "array_id": plane["array_id"],
-        "evidence_sha256": plane["evidence_sha256"],
-        "output": str(args.output),
+    return _receipt(evidence, args.output)
+
+
+def _write_report(evidence: dict[str, Any], output: Path) -> None:
+    if evidence.get("profile") == COMPONENT_PROFILE:
+        dad_component_report.write_dad_components(evidence, output)
+    else:
+        dad_report.write_dad_report(evidence, output)
+
+
+def _receipt(evidence: dict[str, Any], output: Path) -> dict[str, str]:
+    receipt = {
+        "acquisition_id": evidence["acquisition_id"],
+        "array_id": evidence["array_id"],
+        "evidence_sha256": evidence["evidence_sha256"],
+        "output": str(output),
     }
+    if "status" in evidence:
+        receipt["status"] = evidence["status"]
+    return receipt
 
 
 def _dad_report_workflow(args: argparse.Namespace) -> dict[str, str]:
     _existing_output(args.output)
     evidence = dad_report.read_dad_evidence(args.evidence_json)
-    dad_report.write_dad_report(evidence, args.output)
-    return {
-        "acquisition_id": evidence["acquisition_id"],
-        "array_id": evidence["array_id"],
-        "evidence_sha256": evidence["evidence_sha256"],
-        "output": str(args.output),
-    }
+    _write_report(evidence, args.output)
+    return _receipt(evidence, args.output)
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Run a DAD command and emit a compact JSON receipt."""
     try:
         result = (
-            _dad_workflow(args, parser) if args.command == "dad" else _dad_report_workflow(args)
+            _dad_report_workflow(args)
+            if args.command == "dad-report"
+            else _dad_workflow(args, parser)
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(str(exc) or "DAD workflow failed", file=sys.stderr)

@@ -607,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command in ("xic", "xic-report"):
         return ms_trace_cli.run(args, parser)
-    if args.command in ("dad", "dad-report"):
+    if args.command in ("dad", "dad-components", "dad-report"):
         return dad_cli.run(args, parser)
     if args.command == "config":
         paths = _runtime_paths(args, parser)

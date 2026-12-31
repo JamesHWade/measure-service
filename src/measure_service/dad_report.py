@@ -566,7 +566,10 @@ def write_dad_report(
 
 
 def read_dad_evidence(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Read and validate ``evidence.json`` without an MCP or R session."""
+    """Read a saved ``evidence.json`` object without an MCP or R session.
+
+    The report writers check its profile, fields and digest.
+    """
 
     candidate = Path(path)
     if candidate.is_dir():
@@ -583,7 +586,6 @@ def read_dad_evidence(path: str | os.PathLike[str]) -> dict[str, Any]:
         raise ValueError("DAD evidence JSON could not be read") from error
     if not isinstance(value, Mapping):
         raise ValueError("DAD evidence JSON must contain an object")
-    _validate_plane(value)
     return dict(value)
 
 

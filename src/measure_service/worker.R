@@ -533,6 +533,39 @@ native_dad_unit <- function(units, index, field) {
   unname(units[[index]])
 }
 
+# A deconvolution does not need units, so an undeclared one stays missing.
+native_dad_labels <- function(acquisition, selection) {
+  arrays <- acquisition$arrays
+  position <- match(selection$array_id, arrays$array_id)
+  units <- attr(arrays$.measures[[position]], "dim_units", exact = TRUE)
+  stream <- match(arrays$stream_id[[position]], acquisition$streams$stream_id)
+  list(
+    injection_id = native_nullable(acquisition$streams$injection_id[stream]),
+    time_unit = native_nullable(units[selection$time_axis]),
+    wavelength_unit = native_nullable(units[3L - selection$time_axis]),
+    value_unit = native_nullable(acquisition$streams$value_unit[stream])
+  )
+}
+
+# Compare the fit with the data at the wavelength where each component is
+# strongest, and at the one with the largest residuals. The data here already
+# have any requested baseline removed.
+native_dad_fits <- function(result) {
+  strongest <- match(result$components$max_wavelength, result$wavelengths)
+  worst <- which.max(colSums(result$residuals^2))
+  shown <- sort(unique(c(strongest, worst)))
+  lapply(shown, function(j) {
+    fitted <- unname(result$reconstruction[, j])
+    residual <- unname(result$residuals[, j])
+    list(
+      wavelength = result$wavelengths[[j]],
+      observed = I(fitted + residual),
+      fitted = I(fitted),
+      residual = I(residual)
+    )
+  })
+}
+
 native_dad_plane <- function(acquisition, selection) {
   arrays <- acquisition$arrays
   array_position <- match(selection$array_id, arrays$array_id)
@@ -1413,7 +1446,12 @@ analyze <- function(input) {
             setdiff(names(res$components), "params"),
             drop = FALSE
           ]
+          labels <- native_dad_labels(acquisition, selection)
           out <- list(
+            injection_id = labels$injection_id,
+            time_unit = labels$time_unit,
+            wavelength_unit = labels$wavelength_unit,
+            value_unit = labels$value_unit,
             status = res$status,
             n_components = as.integer(res$n_components),
             r_squared = res$r_squared,
@@ -1443,6 +1481,11 @@ analyze <- function(input) {
               function(i) {
                 I(as.numeric(res$spectral_cosine[i, ]))
               }
+            ),
+            wavelength_fits = native_dad_fits(res),
+            residual_rms = list(
+              by_time = I(unname(sqrt(rowMeans(res$residuals^2)))),
+              by_wavelength = I(unname(sqrt(colMeans(res$residuals^2))))
             ),
             warnings = I(as.character(res$warnings)),
             caveat = res$caveat,
