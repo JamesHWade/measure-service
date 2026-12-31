@@ -27,6 +27,9 @@ from .storage import canonical
 IMPORT_DIRS_ENV = "MEASURE_MCP_IMPORT_DIRS"
 SOURCE_KIND = "local_files"
 SOURCE_PROFILE = "measure-local-files/1"
+# Spectra are often stored from high to low wavenumber or chemical shift. Traces
+# increase, so both columns are reversed together and the source record says so.
+REVERSED_AXIS = "reversed"
 MAX_IMPORT_DIRS = 10
 MAX_LISTED = 200
 MAX_SCANNED = 20_000
@@ -261,6 +264,10 @@ def list_files(folder: str | None, pattern: str | None, limit: int) -> dict[str,
     }
 
 
+def _decreases(axis: list[float]) -> bool:
+    return len(axis) > 1 and all(b < a for a, b in zip(axis, axis[1:]))
+
+
 def _sha256(path: Path) -> str:
     if path.stat().st_size > MAX_FILE_BYTES:
         raise ValueError("A local file exceeds the byte limit")
@@ -336,6 +343,9 @@ def read_dataset(
             axis, signal = curve["axis"], curve["signal"]
             if any(value is None for value in signal):
                 raise ValueError(f"{name} has missing readings in {channel!r}")
+            is_reversed = _decreases(axis)
+            if is_reversed:
+                axis, signal = axis[::-1], signal[::-1]
             trace_id = f"{injection}/{channel}"
             traces.append(
                 {
@@ -352,7 +362,10 @@ def read_dataset(
                 }
             )
             file_name = name if source == path else f"{name}/{source.relative_to(path)}"
-            origins.append({"trace_id": trace_id, "file": file_name, "source_sha256": digest})
+            origin = {"trace_id": trace_id, "file": file_name, "source_sha256": digest}
+            if is_reversed:
+                origin["axis_order"] = REVERSED_AXIS
+            origins.append(origin)
             receipts.append(
                 {
                     "trace_id": trace_id,
@@ -360,6 +373,7 @@ def read_dataset(
                     "source_sha256": digest,
                     "point_count": len(axis),
                     "axis_range": [axis[0], axis[-1]] if axis else None,
+                    "axis_order": REVERSED_AXIS if is_reversed else "as_stored",
                     "signal_range": [min(signal), max(signal)] if signal else None,
                     "axis_unit": axis_unit,
                     "signal_unit": signal_unit,

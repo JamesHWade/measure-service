@@ -28,8 +28,7 @@ injection and each detector channel is one trace.
   Pass `wavelengths_nm` for diode-array data.
 - **JCAMP-DX spectra** (`.jdx`, `.jcamp` or `.dx`) need neither a layout nor
   chromConverter. `measure::measure_read_jcamp()` reads infrared and
-  one-dimensional NMR spectra. The axis must increase, so a spectrum stored from
-  high to low wavenumber or shift is refused.
+  one-dimensional NMR spectra.
 - **Text exports** need `text`, with the axis column and signal columns by name
   or by position. Preambles and unit rows are skipped. Text inside the data is
   an error, not a gap.
@@ -39,7 +38,12 @@ archive goes to the vendor reader and text to the JCAMP-DX reader. This needs a
 `measure` that has `measure_file_format()`. With an older one, every `.dx` file
 goes to the vendor reader.
 
-The dataset keeps each file's name, size and SHA-256 digest. A file that changes
+Stored axes increase. If a file runs from high to low, as many infrared and NMR
+spectra do, the service reverses the axis and signal together and changes no
+values. The response then gives `axis_order` as `reversed`, and the source record
+keeps it. An axis that changes direction or repeats a value is refused.
+
+The dataset keeps each file's name and SHA-256 digest. A file that changes
 while it is read is refused. If a unit is missing, supply `axis_unit` or
 `signal_unit`. A unit that disagrees with the file is an error.
 
@@ -60,8 +64,9 @@ Delimited tools accept comma, tab or semicolon; the caller selects the
 delimiter. They do not guess columns, units, detector type or group identity.
 Extra unmapped columns are ignored. Extra row fields, missing selected numeric
 values, duplicate headers and unmapped row groups are rejected. Rows within
-each trace must already be in increasing axis order. No sorting, interpolation,
-imputation or resampling occurs during registration.
+each trace must already be in increasing axis order; only
+[file imports](#instrument-files-in-approved-folders) reverse a decreasing axis.
+No sorting, interpolation, imputation or resampling occurs during registration.
 
 ## Native acquisition bundles
 

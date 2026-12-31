@@ -30,6 +30,7 @@ from .batch_models import (
 from .batch_models import (
     SCHEMA_VERSION as BATCH_SCHEMA_VERSION,
 )
+from .local_files import REVERSED_AXIS
 from .local_files import SOURCE_KIND as LOCAL_SOURCE_KIND
 from .local_files import SOURCE_PROFILE as LOCAL_SOURCE_PROFILE
 from .recipe_steps import SOURCE_KIND as RECIPE_SOURCE_KIND
@@ -630,7 +631,12 @@ def _local_files_mapping(
         _fail("local file mapping has an invalid traces list")
     seen: set[str] = set()
     for entry in entries:
-        entry = _exact(entry, {"trace_id", "file", "source_sha256"}, "local file entry")
+        fields = {"trace_id", "file", "source_sha256"}
+        if type(entry) is dict and "axis_order" in entry:
+            fields.add("axis_order")
+            if entry["axis_order"] != REVERSED_AXIS:
+                _fail("local file entry has an unsupported axis_order")
+        entry = _exact(entry, fields, "local file entry")
         trace_id = _identifier(entry["trace_id"], "local file trace_id")
         _text(entry["file"], "local file name")
         _sha(entry["source_sha256"], "local file source_sha256")
