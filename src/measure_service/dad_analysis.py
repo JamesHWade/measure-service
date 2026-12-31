@@ -13,7 +13,7 @@ from .analysis_models import StrictModel
 from .analysis_pages import bound_backend_warnings
 from .storage import canonical, sha256
 
-PROFILE = "measure-dad-analysis/1"
+PROFILE = "measure-dad-analysis/2"
 MAX_ANALYSIS_BYTES = 4_000_000
 
 
@@ -114,6 +114,10 @@ def analyze_dad_plane(
         "input_sha256": sha256(files),
         "array_id": array_id,
         "time_axis": time_axis,
+        "injection_id": result["injection_id"],
+        "time_unit": result["time_unit"],
+        "wavelength_unit": result["wavelength_unit"],
+        "value_unit": result["value_unit"],
         "selection": selection,
         "method": method.model_dump(mode="json"),
         "status": result["status"],
@@ -127,6 +131,8 @@ def analyze_dad_plane(
         "profiles": result["profiles"],
         "spectra": result["spectra"],
         "spectral_cosine": result["spectral_cosine"],
+        "wavelength_fits": result["wavelength_fits"],
+        "residual_rms": result["residual_rms"],
         "warnings": bound_backend_warnings(result.get("warnings", [])),
         "caveat": result["caveat"],
         "provenance": provenance,

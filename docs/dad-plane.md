@@ -130,3 +130,43 @@ checks consistency with the saved evidence. For a service client, register the
 ID, array ID and time-axis number. Registration and inspection use the `ms`
 tool group. The plane reader uses `dad`. A single read accepts up to 4,096
 selected points and 2 MB of canonical evidence.
+
+## Check separated components in a report
+
+`dad-components` runs `measurement_analyze_dad` and writes the result as a
+report. It takes the same array, axis and range options as `dad`.
+
+```sh
+measure-service-client dad-components two-responses --array dad-grid \
+  --time-axis 1 --store study-store --output components
+```
+
+Start with the status at the top of `components/report.html`. This example is
+`resolved`, with components at 2 min and 4 min. Then compare the fit with the
+measured signal. The report does this at each component's strongest wavelength
+and at the wavelength the fit describes worst.
+
+To see a bad fit, add `--components 1` and choose a new output directory. The
+status is now `failed`. At 251 nm the fit still looks good. At 270 nm the second
+response is left in the residuals.
+
+![At 270 nm the measured signal peaks at 4 min, but the one-component fit stays flat. The residuals have the same peak.](figures/dad-components.png)
+
+| Option | Choices | Default |
+| --- | --- | --- |
+| `--components` | `auto`, `1` to `4` | `auto` |
+| `--fit` | `parametric`, `mcr_als` | `parametric` |
+| `--shape` | `bemg`, `emg`, `fraser_suzuki`, `bigaussian`, `gaussian` | `bemg` |
+| `--baseline` | `none`, `linear`, `arpls`, `als` | `none` |
+
+With a baseline setting, the measured signal in the report is the corrected
+signal. `components.csv`, `profiles.csv`, `spectra.csv` and `fits.csv` hold the
+plotted numbers. Multiplying the profiles by the spectra gives the fit at every
+wavelength. `dad-report` reopens `components/evidence.json` without R.
+
+The report also estimates how many distinct spectra are present by comparing the
+signal with its noise. This simulation has no noise, and the estimate is 1. With
+0.001 mAU of noise added, the estimate is 2.
+
+The service does not store the result. A good fit does not identify a compound
+or show that a peak is pure.

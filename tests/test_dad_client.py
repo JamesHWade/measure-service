@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_dad_and_correspondence import _synthetic_dad_bundle
 
 from measure_service import client_cli, dad_cli
 from measure_service.ms_trace_cli import _read_members
@@ -272,3 +273,43 @@ def test_dad_command_rejects_malformed_bundle(tmp_path: Path, bad_member: str) -
     assert result.returncode != 0
     assert result.stdout == ""
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.r_backend
+def test_installed_client_separates_components_and_replays_without_r(tmp_path: Path) -> None:
+    r = os.environ.get("MEASURE_MCP_TEST_R")
+    if not r:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    for name, text in _synthetic_dad_bundle().items():
+        (bundle / name).write_bytes(text.encode("utf-8"))
+    runtime = {"MEASURE_MCP_R": r}
+    if library := os.environ.get("R_LIBS_USER"):
+        runtime["R_LIBS_USER"] = library
+    command = ["dad-components", bundle, "--array", "dad-1", "--time-axis", "1"]
+    receipts = {}
+    for name, options in {
+        "resolved": ["--components", "2", "--shape", "gaussian"],
+        "failed": ["--components", "1", "--shape", "gaussian"],
+        "early": ["--time-range", "4", "4.6", "--components", "1"],
+    }.items():
+        places = ["--store", tmp_path / "store", "--output", tmp_path / name]
+        receipts[name] = _command(tmp_path, *command, *options, *places, overrides=runtime)
+    assert receipts["resolved"]["status"] == "resolved"
+    assert receipts["failed"]["status"] == "failed"
+    # A single component misses the second one, which is worst at 300 nm.
+    failed = json.loads((tmp_path / "failed" / "evidence.json").read_text(encoding="utf-8"))
+    assert [fit["wavelength"] for fit in failed["wavelength_fits"]] == [240, 300]
+    early = json.loads((tmp_path / "early" / "evidence.json").read_text(encoding="utf-8"))
+    assert early["selection"] == {"time_range": [4, 4.6], "wavelength_range": None}
+    assert max(early["times"]) <= 4.6
+
+    evidence = tmp_path / "resolved" / "evidence.json"
+    no_r = {"MEASURE_MCP_R": str(tmp_path / "missing-r")}
+    replay = _command(
+        tmp_path, "dad-report", evidence, "--output", tmp_path / "replay", overrides=no_r
+    )
+    assert replay["evidence_sha256"] == receipts["resolved"]["evidence_sha256"]
+    for path in (tmp_path / "resolved").iterdir():
+        assert (tmp_path / "replay" / path.name).read_bytes() == path.read_bytes()

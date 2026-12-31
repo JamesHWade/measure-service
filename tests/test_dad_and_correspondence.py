@@ -199,6 +199,40 @@ def test_dad_deconvolution_resolves_coeluting_components_via_r_worker(tmp_path, 
     apex_times = sorted(comp["apex_time"] for comp in evidence["components"])
     assert abs(apex_times[0] - 4.85) < 0.05
     assert abs(apex_times[1] - 5.12) < 0.05
+    assert (evidence["time_unit"], evidence["wavelength_unit"]) == ("min", "nm")
+    assert evidence["value_unit"] == "mAU"
+
+    # The fits must match the values that were registered, cell by cell.
+    points = list(csv.DictReader(io.StringIO(files["array_points.csv"], newline="")))
+    names = [component["component_id"] for component in evidence["components"]]
+    for fit in evidence["wavelength_fits"]:
+        column = evidence["wavelengths"].index(fit["wavelength"])
+        registered = [
+            float(row["value"]) for row in points if float(row["location_2"]) == fit["wavelength"]
+        ]
+        assert fit["observed"] == pytest.approx(registered, abs=1e-9)
+        assert fit["fitted"] == pytest.approx(
+            [
+                sum(
+                    evidence["profiles"][k][row] * evidence["spectra"][k][column]
+                    for k in range(len(names))
+                )
+                for row in range(len(evidence["times"]))
+            ],
+            abs=1e-9,
+        )
+        assert fit["residual"] == pytest.approx(
+            [a - b for a, b in zip(fit["observed"], fit["fitted"], strict=True)], abs=1e-9
+        )
+        assert evidence["residual_rms"]["by_wavelength"][column] == pytest.approx(
+            math.sqrt(sum(value**2 for value in fit["residual"]) / len(fit["residual"]))
+        )
+    assert {component["max_wavelength"] for component in evidence["components"]} <= {
+        fit["wavelength"] for fit in evidence["wavelength_fits"]
+    }
+    assert math.sqrt(
+        sum(value**2 for value in evidence["residual_rms"]["by_time"]) / len(evidence["times"])
+    ) == pytest.approx(evidence["rmse"])
 
 
 @pytest.mark.r_backend
