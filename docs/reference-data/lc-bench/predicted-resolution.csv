@@ -1,4 +1,4 @@
 "program","probability","nominal_resolution","resolution_q05","resolution_median","resolution_q95","extrapolated_share"
-"three-ramp",0.949,2.4993,1.496,2.2003,2.9365,0.6455
-"ramp-hold",0.9485,2.3814,1.4951,2.1176,2.7985,0.06
+"three-ramp",0.9875,2.7819,1.721,2.4616,3.2575,0.7405
+"ramp-hold",0.9855,2.6055,1.7173,2.3988,3.1137,0.441
 "past-rejection",0.1485,0.8734,0.1326,0.915,1.8236,1

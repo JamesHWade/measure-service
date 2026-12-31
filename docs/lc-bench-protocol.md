@@ -12,20 +12,20 @@ three-ramp gradient. This protocol tests three things:
 2. Is the faster one still faster when it runs?
 3. Was Experiment 124 a good gradient that the model wrongly rejects?
 
-On a new column it needs about 16 hours of instrument time: 1.5 for the clock, 7
-for scouting, 1 for blanks and 6.5 for the comparison. Scouting may need 5 more.
+On a new column it needs 16 to 21 hours of instrument time: 1.5 for the clock, 7
+to 12 for scouting, 1 for blanks and 6.5 for the comparison.
 
 ## The gradients
 
 | Gradient | Time (min) | Acetonitrile (%) | Cycle (min) | Predicted resolution, 5–95% | Chance of 1.5 |
 | --- | --- | --- | --- | --- | --- |
-| Three ramps | 0, 6.29, 6.79, 8.66 | 16.7, 34.9, 80.6, 80.6 | 19.91 | 1.50–2.94 | 95% |
-| Ramp–hold–ramp–hold | 0, 0.62, 4.86, 6.14, 7.83 | 16.6, 28.9, 28.9, 80.3, 80.3 | 19.08 | 1.50–2.80 | 95% |
+| Three ramps | 0, 6.65, 7.31, 9.13 | 15.9, 34.7, 83.9, 83.9 | 20.38 | 1.72–3.26 | 99% |
+| Ramp–hold–ramp–hold | 0, 0.68, 4.98, 7.29, 8.36 | 15.9, 28.5, 28.5, 95.8, 95.8 | 19.61 | 1.72–3.11 | 99% |
 | Experiment 124 | 0, 0.50, 9.25, 12.52 | 8.6, 28.0, 59.6, 78.1 | 23.77 | 0.13–1.82 | 15% |
 
 Three ramps is the best of the study's seven fixed shapes. Those seven together
 got the same search effort as ramp–hold–ramp–hold. The predicted difference is
-0.83 min per cycle. The ranges come from `measure_separation_probability()` and
+0.77 min per cycle. The ranges come from `measure_separation_probability()` and
 include the early peak described below.
 
 Cycle time includes 2 min of flush, 7.25 min of return and re-equilibration, and
@@ -41,16 +41,18 @@ terpyridine. Its measured resolution there was 1.43 to 2.05, against a limit of
 1.5. A bench test of those gradients could have turned on this small peak and not
 on the shape of the gradient.
 
-So this search calibrates the early peak like the seven named compounds, and
-works to a resolution of 1.7 instead of 1.5. We tried those two margins only.
-Counting the calibrated peak, the first study's gradients pass 77% and 82% of
-simulated draws. The new ones pass 91% each.
+So this search calibrates the early peak like the seven named compounds. It also
+works to a resolution of 1.8 instead of 1.5 in all 64 of its draws, and must pass 95% of quadratic draws
+and 90% of Neue–Kuss draws instead of 90% and 80%. We tried margins of 1.5, 1.7
+and 1.8. Counting the calibrated peak, the first study's gradients pass 77% and
+82% of simulated draws. The new ones pass 96% and 98%, and take 0.5 and 0.7 min
+longer.
 
 **It could still be close.** The model expects this peak to be 0.07 min wide at
 these starts. The two nearest archived runs, starting at 15.7% and 16.4%, showed
-0.14 min and measured resolutions of 1.98 and 1.67. Both gradients start alike,
-so the peak can't tell them apart. The blank decides whether it counts, as
-described [below](#the-comparison).
+0.14 min and measured resolutions of 1.98 and 1.67. At that width, these gradients
+would reach about 1.75. Both start alike, so the peak can't tell them apart. The
+blank decides whether it counts, as described [below](#the-comparison).
 
 ## Before the comparison
 
@@ -91,20 +93,28 @@ dwell time by more than 0.1 min, stop and find out why.**
 
 ### 4. Choose the gradients and freeze them
 
-[Search for both gradients](#commands), then check each one with both retention
-laws, as the study did. Each must pass 90% of quadratic draws and 80% of Neue–Kuss
-draws. If either misses, run the other 13 scouting gradients and search again.
+[Search for both gradients](#commands) at a resolution of 1.8. If any search finds
+nothing, lower the target by 0.1 and search for both again, down to 1.5. Both
+gradients must come from the same target.
 
-**17 runs may not be enough.** We rehearsed this step on the archive, three
-searches for each gradient, taking the hold-up time as 0.50 min:
+Then check each one with both retention laws, as the study did. Each must pass 95%
+of quadratic draws and 90% of Neue–Kuss draws. If either misses, run the other 13
+scouting gradients and search again.
 
-| Scouting runs | Quadratic draws passed | Neue–Kuss draws passed | Accepted | Judged by the 30-run model |
-| --- | --- | --- | --- | --- |
-| 17 | 94–97% | 61–65% | 0 of 6 | 76–83% |
-| 30 | 94–96% | 96–98% | 6 of 6 | 94–96% |
+**Expect to need all 30 runs, and possibly the lower target.** We rehearsed this
+step on the archive, three searches for each gradient, taking the hold-up time as
+0.50 min:
 
-With 17 runs the search trusted its own model too much, and the second law caught
-it.
+| Scouting runs | Target | Found | Quadratic draws passed | Neue–Kuss draws passed | Accepted |
+| --- | --- | --- | --- | --- | --- |
+| 17 | 1.8 | 6 of 6 | 97–98% | 67–70% | 0 of 6 |
+| 30 | 1.8 | 0 of 6 | – | – | – |
+| 30 | 1.7 | 6 of 6 | 96–98% | 97–99% | 6 of 6 |
+
+With 17 runs the search trusted its own model too much. Those gradients pass only
+88–92% of quadratic draws from the 30-run model, and the second law caught it.
+With 30 runs, a few of the 64 draws have a very wide early peak, and no search
+reached 1.8 on all of them. We added the lower target after seeing that.
 
 Commit the new `protocol.json`, predictions and run order before the first
 scored injection. Fix the integration settings then too.
@@ -190,7 +200,9 @@ python study.py search $BENCH/search.json $WORK
 python study.py verify $BENCH/search.json $WORK
 ```
 
-`verified-verification.json` then lists three searches for each gradient. Copy
+If a row in `verified-verification.json` has `"found": false`, lower both numbers
+under `search_rules` in `search.json` by 0.1 and repeat the last two commands.
+Otherwise the file lists three searches for each gradient. Copy
 the shortest one that is `accepted` into `protocol.json`, then predict and plan:
 
 ```sh

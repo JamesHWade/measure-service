@@ -1,8 +1,9 @@
 {
   "study": "lc-bench/1",
   "status": "search settings for two bench gradients; simulation, not evidence",
-  "note": "The unnamed early peak is an eighth compound in the case folder, so the fixed neighbor at 0.92 min is switched off. Margins of 1.5 and 1.7 were tried. The seeds, draws, space and acceptance rates are those of lc-method-discovery/1.",
+  "note": "The unnamed early peak is an eighth compound in the case folder, so the fixed neighbor at 0.92 min is switched off. Search margins of 1.5, 1.7 and 1.8 were tried on the archive. The acceptance rates, draws and units per search are those of lc-fixed-shape/1. The seeds and space are those of lc-method-discovery/1.",
   "choose": "For each arm, the shortest cycle among the repeats that pass both checks.",
+  "fallback": "If any search of either arm finds no program, lower both search_rules by 0.1 and search both arms again. Stop at 1.5 and 1.53.",
   "cases": {
     "anchor": "sample7c",
     "development": {},
@@ -32,13 +33,13 @@
     "gradient_charge": 4.0
   },
   "search_rules": {
-    "min_resolution": 1.7,
-    "search_resolution": 1.734
+    "min_resolution": 1.8,
+    "search_resolution": 1.83
   },
   "budget": {
     "unit": "one program under one parameter set",
-    "units": 160000,
-    "sets": 32,
+    "units": 320000,
+    "sets": 64,
     "simplify_share": 0.2,
     "simplify_tolerance_min": 0.2
   },
@@ -50,8 +51,8 @@
   },
   "acceptance": {
     "draws": 500,
-    "quadratic_rate": 0.9,
-    "neue_kuss_rate": 0.8,
+    "quadratic_rate": 0.95,
+    "neue_kuss_rate": 0.9,
     "true_rate": 0.9
   },
   "arms": {

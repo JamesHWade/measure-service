@@ -14,15 +14,15 @@
   "programs": {
     "three-ramp": {
       "role": "candidate",
-      "source": "lc-bench/1 search, arm fixed, repeat 0",
-      "time": [0, 6.29, 6.79, 8.66],
-      "B": [0.167, 0.349, 0.806, 0.806]
+      "source": "lc-bench/1 search, arm fixed, repeat 1",
+      "time": [0, 6.65, 7.31, 9.13],
+      "B": [0.159, 0.347, 0.839, 0.839]
     },
     "ramp-hold": {
       "role": "candidate",
       "source": "lc-bench/1 search, arm ramp-hold, repeat 1",
-      "time": [0, 0.62, 4.86, 6.14, 7.83],
-      "B": [0.166, 0.289, 0.289, 0.803, 0.803]
+      "time": [0, 0.68, 4.98, 7.29, 8.36],
+      "B": [0.159, 0.285, 0.285, 0.958, 0.958]
     },
     "past-rejection": {
       "role": "model control and drift check",
