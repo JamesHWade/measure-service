@@ -103,29 +103,49 @@ usual R backend. A copied historical result establishes availability of retained
 evidence. Numerical reproduction requires fresh execution and an explicitly
 declared comparison rule.
 
+## Stored quantitations
+
+A snapshot includes every [stored quantitation](chromatogram-batches.md#store-a-result-and-correct-it)
+of the batch, with its calibration, reason and place in the revision history.
+In `references` mode it carries their identities and digests without the
+results.
+
+Import adds them to the new pending batch under new IDs. The receipt's
+`quantitation_map` gives the new ID for each original one. Results, reasons and
+timestamps are unchanged, so an imported result still names the batch and
+datasets it was calculated from. `import_origin` marks it as imported.
+
+Import calculates nothing, and the latest imported revision is the current one.
+To check it in the new store, call `measurement_save_batch_quantitation` with the
+same `method` and name the imported result in `supersedes_quantitation_id`. The
+fresh result becomes the next revision, and both stay readable for comparison.
+
 ## Format and limits
 
-The document profile is `measure-chromatogram-batch-snapshot/1`, schema version
-`1.0`. The ZIP profile is `measure-chromatogram-batch-bundle/1` and contains
+The document profile is `measure-chromatogram-batch-snapshot/1`. Its schema
+version is `1.0`, or `1.1` when the batch has stored quantitations. Version
+`1.1` adds the `quantitations` array and sets
+`availability.calibration_revisions` to `included`. Service versions that only
+know `1.0` refuse a `1.1` archive. The ZIP profile is `measure-chromatogram-batch-bundle/1` and contains
 exactly `manifest.json` and `snapshot.json`. Canonical JSON, strict field sets,
 finite numbers, unique IDs, dataset/source/result/evidence digests and
 cross-record bindings are checked before import. Digests establish content
 identity; they do not authenticate an archive's historical author.
 
 The snapshot limit is 64 MiB, with 256 KiB additional archive overhead. A
-snapshot may contain at most 32 items, datasets and analyses, 256 attempts,
-256 runs, 1,024 control events and 500,000 total raw points across the complete
-dataset closure. Existing per-record limits still apply. Over-budget capture
-rejects instead of truncating. Archive readers bound actual decompressed bytes
-and reject unknown members, duplicate names, encrypted files, unsupported
-compression, symlinks, traversal paths, malformed JSON and integrity failures.
-No files are extracted from the ZIP.
+snapshot may contain at most 32 items, datasets and analyses, 256 attempts, 256
+runs, 1,024 control events, 64 quantitation revisions and 500,000 total raw
+points across the complete dataset closure. Existing per-record limits still
+apply. Over-budget capture rejects instead of truncating. Archive readers bound
+actual decompressed bytes and reject unknown members, duplicate names,
+encrypted files, unsupported compression, symlinks, traversal paths, malformed
+JSON and integrity failures. No files are extracted from the ZIP.
 
 This format covers scalar single-trace chromatogram processing. It does not
-carry linked component correspondences or calibration revisions, restore
-campaign/optimizer or historical operational state, establish physical
-validation, or claim MOCCA2 interoperability. Those limits are explicit in the
-snapshot's availability fields.
+carry linked component correspondences, restore campaign/optimizer or
+historical operational state, establish physical validation, or claim MOCCA2
+interoperability. Those limits are explicit in the snapshot's availability
+fields.
 
 Run the [complete synthetic example](batch-snapshot-example.md) to retain a
 partially completed source batch, import its evidence, and compare explicit

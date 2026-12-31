@@ -15,6 +15,7 @@ def capture_document(
     """Read one owner/revision-consistent snapshot; caller serializes and validates it."""
     from . import batch_snapshot as codec
     from .import_origins import get_import_origin
+    from .quantitation_store import capture_quantitations
 
     owner = batches._owner(owner)
     batch_id = batches._identifier(batch_id, "batch_id")
@@ -252,6 +253,21 @@ def capture_document(
                         raise ValueError("Stored control event identity is inconsistent")
                     value = value | {"event_sha256": stored["digest"]}
                 document[key].append(account(value))
+        quantitations = [
+            account(
+                {name: record[name] for name in codec.QUANTITATION_FIELDS - {"result_sha256"}}
+                | {
+                    "result": record["result"] if mode == "self_contained" else None,
+                    "result_sha256": record["result"]["result_sha256"],
+                }
+            )
+            for record in capture_quantitations(con, owner, batch_id)
+        ]
+        # Batches without stored quantitations keep the format that older versions read.
+        if quantitations:
+            document["schema_version"] = codec.QUANTITATION_SCHEMA_VERSION
+            document["quantitations"] = quantitations
+            document["availability"]["calibration_revisions"] = "included"
         return document
 
 

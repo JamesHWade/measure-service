@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from .batch_quantitation import BatchQuantitationMethod, quantify_batch
 from .batches import _batch_row, _identifier, _key, _owner
+from .import_origins import get_quantitation_origin
 from .storage import canonical, now, registry_connection, registry_mutation, sha256
 
 PROFILE = "measure-stored-batch-quantitation/1"
@@ -87,11 +88,13 @@ def _record(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     if len(row["result"].encode("utf-8")) > MAX_RESULT_BYTES:
         raise ValueError("Stored quantitation exceeds its byte limit")
     result = json.loads(row["result"])
+    # An imported result keeps the batch ID it was calculated from.
+    origin = get_quantitation_origin(con, row["owner"], row["batch_id"], row["id"])
     body = {name: value for name, value in result.items() if name != "result_sha256"}
     if (
         sha256(body) != row["result_sha256"]
         or result["result_sha256"] != row["result_sha256"]
-        or result["batch_id"] != row["batch_id"]
+        or (origin is None and result["batch_id"] != row["batch_id"])
         or result["method"]["analyte"] != row["analyte"]
     ):
         raise ValueError("Stored quantitation does not match its digest")
@@ -108,8 +111,28 @@ def _record(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "superseded_by_quantitation_id": None if successor is None else successor["id"],
         "reason": row["reason"],
         "created_at": row["created_at"],
+        "import_origin": origin,
         "result": result,
     }
+
+
+def _insert(con: sqlite3.Connection, owner: str, batch_id: str, record: dict[str, Any]) -> None:
+    result = record["result"]
+    con.execute(
+        f"INSERT INTO {TABLE} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            record["quantitation_id"],
+            owner,
+            batch_id,
+            result["method"]["analyte"],
+            record["revision"],
+            record["supersedes_quantitation_id"],
+            record["reason"],
+            canonical(result),
+            result["result_sha256"],
+            record["created_at"],
+        ),
+    )
 
 
 def _replayed(owner: str, key: str, request: dict[str, Any]) -> str | None:
@@ -159,28 +182,21 @@ def save_quantitation(
     with registry_connection() as con:
         _next_revision(con, *lineage)
     result = quantify_batch(owner, batch_id, method, retained=True, worker=worker)
-    serialized = canonical(result)
-    if len(serialized.encode("utf-8")) > MAX_RESULT_BYTES:
+    if len(canonical(result).encode("utf-8")) > MAX_RESULT_BYTES:
         raise ValueError("The quantitation result is too large to store")
 
     def write(con: sqlite3.Connection) -> dict[str, Any]:
         revision = _next_revision(con, *lineage)
         quantitation_id = str(uuid.uuid4())
-        con.execute(
-            f"INSERT INTO {TABLE} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                quantitation_id,
-                owner,
-                batch_id,
-                method.analyte,
-                revision,
-                supersedes_quantitation_id,
-                reason,
-                serialized,
-                result["result_sha256"],
-                now(),
-            ),
-        )
+        record = {
+            "quantitation_id": quantitation_id,
+            "revision": revision,
+            "supersedes_quantitation_id": supersedes_quantitation_id,
+            "reason": reason,
+            "created_at": now(),
+            "result": result,
+        }
+        _insert(con, owner, batch_id, record)
         return {"quantitation_id": quantitation_id}
 
     return get_quantitation(owner, registry_mutation(owner, key, request, write)["quantitation_id"])
@@ -232,3 +248,37 @@ def list_quantitations(
         "offset": offset,
         "next_offset": offset + limit if offset + limit < count else None,
     }
+
+
+def capture_quantitations(
+    con: sqlite3.Connection, owner: str, batch_id: str
+) -> list[dict[str, Any]]:
+    """Read every revision of a batch for its archive, in the caller's transaction."""
+    if not _available(con):
+        return []
+    scope = f"FROM {TABLE} WHERE owner=? AND batch_id=?"
+    count, largest = con.execute(
+        f"SELECT COUNT(*), MAX(length(CAST(result AS BLOB))) {scope}", (owner, batch_id)
+    ).fetchone()
+    if count > MAX_REVISIONS or (largest or 0) > MAX_RESULT_BYTES:
+        raise ValueError("Stored quantitations exceed the portable snapshot limits")
+    rows = con.execute(f"SELECT * {scope} ORDER BY analyte, revision", (owner, batch_id)).fetchall()
+    return [_record(con, row) for row in rows]
+
+
+def import_quantitations(
+    con: sqlite3.Connection,
+    owner: str,
+    batch_id: str,
+    entries: Sequence[dict[str, Any]],
+    local_ids: dict[str, str],
+) -> None:
+    """Store archived revisions unchanged under new IDs, in the caller's transaction."""
+    # A revision refers to the one it replaces, so that one must go in first.
+    for entry in sorted(entries, key=lambda x: x["revision"]):
+        replaced = entry["supersedes_quantitation_id"]
+        local = {
+            "quantitation_id": local_ids[entry["quantitation_id"]],
+            "supersedes_quantitation_id": None if replaced is None else local_ids[replaced],
+        }
+        _insert(con, owner, batch_id, entry | local)

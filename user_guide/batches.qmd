@@ -58,7 +58,7 @@ Export a quiescent batch at an exact revision with [`measurement_export_chromato
 - **Metadata-reference mode** (compact references and digests), or
 - **Self-contained source-asset mode** (bundles the retained source inputs alongside historical analysis outputs).
 
-Page the immutable export bytes via [`measurement_read_chromatogram_batch_export`](../reference/mcp/measurement_read_chromatogram_batch_export.qmd) (base64 byte pages keyed by `snapshot_sha256`). Importing a snapshot into a new local store creates new local dataset IDs, preserves historical analysis copies, and stages a fresh pending batch. Inspect the import mapping with [`measurement_get_analytical_import`](../reference/mcp/measurement_get_analytical_import.qmd).
+Page the immutable export bytes via [`measurement_read_chromatogram_batch_export`](../reference/mcp/measurement_read_chromatogram_batch_export.qmd) (base64 byte pages keyed by `snapshot_sha256`). Importing a snapshot into a new local store creates new local dataset IDs, preserves historical analysis copies and stored quantitation revisions, and stages a fresh pending batch. Inspect the import mapping with [`measurement_get_analytical_import`](../reference/mcp/measurement_get_analytical_import.qmd).
 
 ::: {.callout-note title="Import is not fresh execution"}
 Importing a batch snapshot preserves historical evidence and provenance without executing new numerical calculations or importing historical execution authority.

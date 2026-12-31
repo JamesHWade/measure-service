@@ -20,12 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import analysis_runtime, batches, import_origins
+from . import analysis_runtime, batches, import_origins, quantitation_store
 from .batch_models import BatchSpec
 from .storage import canonical, now
 
 SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
 SNAPSHOT_SCHEMA_VERSION = "1.0"
+QUANTITATION_SCHEMA_VERSION = "1.1"
 RESTORE_PROFILE = import_origins.RESTORE_PROFILE
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = MAX_SNAPSHOT_BYTES + 256 * 1024
@@ -46,6 +47,8 @@ class _RestorePlan:
     datasets: tuple[dict[str, Any], ...]
     analyses: tuple[dict[str, Any], ...]
     batch_spec: BatchSpec
+    quantitations: tuple[dict[str, Any], ...]
+    quantitation_map: dict[str, str]
 
 
 def _text(value: Any, label: str, *, maximum: int = 200) -> str:
@@ -112,7 +115,7 @@ def _prepare_plan(
 ) -> _RestorePlan:
     if snapshot.get("profile") != SNAPSHOT_PROFILE:
         raise ValueError("Unsupported chromatogram batch snapshot profile")
-    if snapshot.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+    if snapshot.get("schema_version") not in (SNAPSHOT_SCHEMA_VERSION, QUANTITATION_SCHEMA_VERSION):
         raise ValueError("Unsupported chromatogram batch snapshot schema version")
     if snapshot.get("mode") != "self_contained":
         raise ValueError("Only self-contained snapshots can be restored")
@@ -190,6 +193,7 @@ def _prepare_plan(
         )
     except Exception as exc:
         raise ValueError("Snapshot batch declaration cannot create a pending batch") from exc
+    quantitations = tuple(snapshot.get("quantitations", ()))
     return _RestorePlan(
         snapshot_bytes=snapshot_bytes,
         archive_bytes=archive_bytes,
@@ -201,6 +205,8 @@ def _prepare_plan(
         datasets=datasets,
         analyses=analyses,
         batch_spec=batch_spec,
+        quantitations=quantitations,
+        quantitation_map={x["quantitation_id"]: str(uuid.uuid4()) for x in quantitations},
     )
 
 
@@ -363,6 +369,14 @@ def _restore_transaction(plan: _RestorePlan, destination: Path) -> dict[str, Any
             },
             "no_execution_performed": True,
         }
+        if plan.quantitations:
+            quantitation_store.import_quantitations(
+                con, "local", new_batch_id, plan.quantitations, plan.quantitation_map
+            )
+            receipt |= {
+                "schema_version": QUANTITATION_SCHEMA_VERSION,
+                "quantitation_map": plan.quantitation_map,
+            }
         import_origins.record_import(con, "local", receipt, origins)
         con.commit()
         return receipt

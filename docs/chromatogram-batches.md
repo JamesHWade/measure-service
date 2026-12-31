@@ -302,8 +302,10 @@ needs R. A batch holds at most 64 revisions across its analytes.
 
 `revision` is assigned by the service. `calibration_revision` is still the label
 the caller gives in `method`, and the service does not check it. Storing a
-result does not review or approve it. Batch snapshots and archives do not
-include stored quantitations yet, so export the ones you need to share.
+result does not review or approve it.
+
+[Batch archives](batch-snapshots.md#stored-quantitations) carry every stored
+revision to a new store.
 
 ### Export the table and calibration
 

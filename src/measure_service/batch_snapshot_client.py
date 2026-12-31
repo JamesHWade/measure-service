@@ -48,7 +48,7 @@ async def collect_batch_snapshot(
     if (
         set(manifest) != fields
         or manifest.get("profile") != "measure-chromatogram-batch-snapshot/1"
-        or manifest.get("schema_version") != "1.0"
+        or manifest.get("schema_version") not in ("1.0", "1.1")
         or manifest.get("mode") != mode
         or manifest.get("batch_id") != batch_id
         or type(manifest.get("batch_revision")) is not int

@@ -38,6 +38,9 @@ from .storage import canonical, sha256
 
 SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
 SNAPSHOT_SCHEMA_VERSION = "1.0"
+# Version 1.1 is 1.0 plus the batch's stored quantitations. A batch without any
+# is still written as 1.0.
+QUANTITATION_SCHEMA_VERSION = "1.1"
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = MAX_SNAPSHOT_BYTES + 256 * 1024
 MAX_JSON_DEPTH = 64
@@ -47,6 +50,9 @@ MAX_SNAPSHOT_ANALYSES = MAX_BATCH_ITEMS
 MAX_SNAPSHOT_ATTEMPTS = 256
 MAX_SNAPSHOT_RUNS = 256
 MAX_SNAPSHOT_CONTROLS = 1_024
+MAX_SNAPSHOT_QUANTITATIONS = 64
+MAX_QUANTITATION_BYTES = 1_000_000
+MAX_REASON_CHARACTERS = 2_000
 MAX_STRING_BYTES = 4_000_000
 MAX_DATASET_BYTES = 4_000_000
 MAX_ANALYSIS_RESULT_BYTES = 16 * 1024 * 1024
@@ -249,6 +255,24 @@ _ORIGIN_FIELDS = {
     "imported_at",
     "original_record_sha256",
     "preserved_content_sha256",
+}
+QUANTITATION_FIELDS = {
+    "quantitation_id",
+    "analyte",
+    "revision",
+    "supersedes_quantitation_id",
+    "reason",
+    "created_at",
+    "import_origin",
+    "result",
+    "result_sha256",
+}
+_QUANTITATION_ORIGIN_FIELDS = {
+    "import_id",
+    "snapshot_sha256",
+    "source_batch_id",
+    "source_quantitation_id",
+    "imported_at",
 }
 _PROVENANCE_FIELDS = {
     "input_sha256",
@@ -1772,15 +1796,120 @@ def _validate_success_bindings(
             _fail("non-completed item has a successful attempt")
 
 
+def _validate_quantitation_origin(origin: Any, datasets: dict[str, dict[str, Any]]) -> None:
+    _exact(origin, _QUANTITATION_ORIGIN_FIELDS, "quantitation import origin")
+    for key in ("import_id", "source_batch_id", "source_quantitation_id"):
+        _identifier(origin[key], f"quantitation import origin {key}")
+    _sha(origin["snapshot_sha256"], "quantitation import origin snapshot_sha256")
+    _timestamp(origin["imported_at"], "quantitation import origin imported_at")
+    shared = ("import_id", "snapshot_sha256", "source_batch_id", "imported_at")
+    for dataset in datasets.values():
+        imported = dataset["import_origin"]
+        if imported is None or any(imported[key] != origin[key] for key in shared):
+            _fail("quantitation import origin is not bound to its batch import")
+
+
+def _validate_quantitation_result(
+    entry: dict[str, Any], batch: dict[str, Any], items: dict[int, dict[str, Any]]
+) -> None:
+    """Bind one self-contained result to its record and to the batch's frozen inputs."""
+    from .batch_quantitation_report import validate_batch_quantitation
+
+    result = entry["result"]
+    if type(result) is not dict:
+        _fail("self-contained snapshots must include quantitation results")
+    _bounded_json(result, "quantitation result", MAX_QUANTITATION_BYTES, object_only=True)
+    validate_batch_quantitation(result)
+    if (
+        result["result_sha256"] != entry["result_sha256"]
+        or result["method"]["analyte"] != entry["analyte"]
+        or result["retained"] is not True
+    ):
+        _fail("quantitation result does not match its record")
+    if _canonical_bytes(result["integration"]) != _canonical_bytes(batch["method"]):
+        _fail("quantitation integration does not match the batch method")
+    rows = {row["ordinal"]: row for row in result["injections"]}
+    if set(rows) != set(items):
+        _fail("quantitation rows do not cover the batch items")
+    # An imported result keeps the IDs it was calculated from, so only its content is compared.
+    local = entry["import_origin"] is None
+    if local and (
+        result["batch_id"] != batch["batch_id"]
+        or result["provenance"].get("batch_manifest_sha256") != batch["manifest_sha256"]
+    ):
+        _fail("quantitation result belongs to another batch")
+    for ordinal, item in items.items():
+        row, trace = rows[ordinal], item["trace"]
+        expected = {
+            "role": item["role"],
+            "trace_id": item["trace_id"],
+            "sample_id": trace["sample_id"],
+            "injection_id": trace["injection_id"],
+            "dataset_sha256": item["input_sha256"],
+            "source_sha256": item["source_sha256"],
+        }
+        if local:
+            expected["dataset_id"] = item["dataset_id"]
+            # The batch may have been quantified before the item was analyzed.
+            if row.get("analysis_id") not in (None, item["analysis_id"]):
+                _fail("quantitation row names another analysis")
+        if any(row.get(name) != value for name, value in expected.items()):
+            _fail("quantitation row does not match its batch item")
+
+
+def _validate_quantitations(
+    values: Any,
+    mode: str,
+    batch: dict[str, Any],
+    items: dict[int, dict[str, Any]],
+    datasets: dict[str, dict[str, Any]],
+) -> None:
+    if type(values) is not list or not 1 <= len(values) <= MAX_SNAPSHOT_QUANTITATIONS:
+        _fail("snapshot quantitations exceed their bound")
+    identifiers: set[str] = set()
+    history: dict[str, dict[int, dict[str, Any]]] = {}
+    for raw in values:
+        entry = _exact(raw, QUANTITATION_FIELDS, "snapshot quantitation")
+        identifier = _identifier(entry["quantitation_id"], "quantitation_id")
+        analyte = _char_text(entry["analyte"], "quantitation analyte", maximum=200)
+        revision = _integer(entry["revision"], "quantitation revision", minimum=1)
+        revisions = history.setdefault(analyte, {})
+        if identifier in identifiers or revision in revisions:
+            _fail("snapshot quantitations must be unique")
+        identifiers.add(identifier)
+        revisions[revision] = entry
+        _timestamp(entry["created_at"], "quantitation created_at")
+        _sha(entry["result_sha256"], "quantitation result_sha256")
+        if entry["import_origin"] is not None:
+            _validate_quantitation_origin(entry["import_origin"], datasets)
+        if mode == "self_contained":
+            _validate_quantitation_result(entry, batch, items)
+        elif entry["result"] is not None:
+            _fail("reference snapshots must omit quantitation results")
+    for revisions in history.values():
+        for revision in range(1, len(revisions) + 1):
+            if revision not in revisions:
+                _fail("quantitation revisions must be complete")
+            entry, replaced = revisions[revision], None
+            if revision == 1:
+                if entry["reason"] is not None:
+                    _fail("a first quantitation cannot give a correction reason")
+            else:
+                replaced = revisions[revision - 1]["quantitation_id"]
+                _char_text(entry["reason"], "quantitation reason", maximum=MAX_REASON_CHARACTERS)
+            if entry["supersedes_quantitation_id"] != replaced:
+                _fail("quantitation revision does not follow the one before it")
+
+
 def validate_snapshot(document: dict[str, Any]) -> None:
     """Validate a complete portable snapshot document without I/O."""
     if type(document) is not dict:
         _fail("snapshot must be a JSON object")
     _strict_tree(document)
-    _exact(document, _TOP_FIELDS, "snapshot")
-    if (
-        document["profile"] != SNAPSHOT_PROFILE
-        or document["schema_version"] != SNAPSHOT_SCHEMA_VERSION
+    quantified = document.get("schema_version") == QUANTITATION_SCHEMA_VERSION
+    _exact(document, _TOP_FIELDS | ({"quantitations"} if quantified else set()), "snapshot")
+    if document["profile"] != SNAPSHOT_PROFILE or (
+        not quantified and document["schema_version"] != SNAPSHOT_SCHEMA_VERSION
     ):
         _fail("unsupported snapshot profile or schema version")
     mode = document["mode"]
@@ -1844,7 +1973,11 @@ def validate_snapshot(document: dict[str, Any]) -> None:
         document["analyses"], mode, batch_id, batch_info["method"], items, datasets, snapshot_sha
     )
     _validate_success_bindings(items, attempts_by_ordinal, analyses)
-    if document["availability"] != AVAILABILITY:
+    if quantified:
+        _validate_quantitations(document["quantitations"], mode, batch, items, datasets)
+    if document["availability"] != AVAILABILITY | (
+        {"calibration_revisions": "included"} if quantified else {}
+    ):
         _fail("snapshot availability declarations are unsupported")
     if batch["counts"]["running"] != 0:
         _fail("snapshot cannot contain running items")
@@ -1875,7 +2008,7 @@ def snapshot_manifest(data: bytes) -> dict[str, Any]:
     document = decode_snapshot(data)
     return {
         "profile": SNAPSHOT_PROFILE,
-        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "schema_version": document["schema_version"],
         "mode": document["mode"],
         "snapshot_sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),

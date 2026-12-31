@@ -58,6 +58,12 @@ _RECEIPT_REQUIRED = {
     "limits",
     "no_execution_performed",
 }
+# Receipt version 1.1 adds the map of imported batch quantitations.
+_RECEIPT_MAPS = {
+    "1.0": ("dataset_map", "analysis_map"),
+    "1.1": ("dataset_map", "analysis_map", "quantitation_map"),
+}
+_MAP_BOUNDS = {"dataset_map": 32, "analysis_map": 32, "quantitation_map": 64}
 _LIMIT_FIELDS = {"max_snapshot_bytes", "max_archive_bytes"}
 _EXPECTED_LIMITS = {
     "max_snapshot_bytes": 64 * 1024 * 1024,
@@ -203,6 +209,16 @@ def _validate_receipt_memberships(
     }
     if actual != expected:
         raise ValueError("Stored import receipt memberships do not match its maps")
+    if "quantitation_map" in receipt:
+        stored = {
+            row[0]
+            for row in con.execute(
+                "SELECT id FROM batch_quantitations WHERE owner=? AND batch_id=?",
+                (owner, receipt["new_batch_id"]),
+            )
+        }
+        if not set(receipt["quantitation_map"].values()) <= stored:
+            raise ValueError("Imported quantitations are missing from their batch")
 
 
 def _validate_descriptor(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -224,24 +240,31 @@ def _validate_descriptor(value: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _validate_receipt(value: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(value, Mapping) or set(value) != _RECEIPT_REQUIRED:
+    if not isinstance(value, Mapping) or not _RECEIPT_REQUIRED <= set(value):
         raise ValueError("Import receipt has an unexpected shape")
     receipt = dict(value)
-    if receipt["profile"] != RESTORE_PROFILE or receipt["schema_version"] != "1.0":
+    maps = (
+        _RECEIPT_MAPS.get(receipt["schema_version"])
+        if isinstance(receipt["schema_version"], str)
+        else None
+    )
+    if receipt["profile"] != RESTORE_PROFILE or maps is None:
         raise ValueError("Unsupported batch-restore receipt profile")
+    if set(receipt) != _RECEIPT_REQUIRED | set(maps):
+        raise ValueError("Import receipt has an unexpected shape")
     for key in ("snapshot_sha256",):
         _sha(receipt[key], key)
     for key in ("source_batch_id", "new_batch_id", "import_id", "restored_at"):
         _text(receipt[key], key, maximum=100 if key == "restored_at" else 200)
     if receipt["no_execution_performed"] is not True:
         raise ValueError("Import receipt must declare no_execution_performed")
-    for key in ("dataset_map", "analysis_map"):
+    for key in maps:
         mapping = receipt[key]
         if not isinstance(mapping, dict):
             raise ValueError(f"{key} must be a JSON object")
-        if key == "dataset_map" and not mapping:
-            raise ValueError("dataset_map must contain at least one record")
-        if len(mapping) > 32:
+        if key != "analysis_map" and not mapping:
+            raise ValueError(f"{key} must contain at least one record")
+        if len(mapping) > _MAP_BOUNDS[key]:
             raise ValueError(f"{key} exceeds the snapshot record bound")
         local_ids = set()
         for source, local in mapping.items():
@@ -768,6 +791,28 @@ def get_import_receipt(
     return receipt
 
 
+def get_quantitation_origin(
+    con: sqlite3.Connection, owner: str, batch_id: str, quantitation_id: str
+) -> dict[str, Any] | None:
+    """Say which archived quantitation a stored one was imported from, if any."""
+    if not _component_exists(con):
+        return None
+    for (import_id,) in con.execute(
+        "SELECT id FROM analytical_imports WHERE owner=? AND new_batch_id=?", (owner, batch_id)
+    ).fetchall():
+        receipt = get_import_receipt(con, owner, import_id)
+        for source_id, local_id in receipt.get("quantitation_map", {}).items():
+            if local_id == quantitation_id:
+                return {
+                    "import_id": import_id,
+                    "snapshot_sha256": receipt["snapshot_sha256"],
+                    "source_batch_id": receipt["source_batch_id"],
+                    "source_quantitation_id": source_id,
+                    "imported_at": receipt["restored_at"],
+                }
+    return None
+
+
 __all__ = [
     "PROFILE",
     "RESTORE_PROFILE",
@@ -779,5 +824,6 @@ __all__ = [
     "validate_import_schema",
     "get_import_origin",
     "get_import_receipt",
+    "get_quantitation_origin",
     "record_import",
 ]
