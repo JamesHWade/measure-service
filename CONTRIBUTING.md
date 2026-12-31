@@ -54,10 +54,12 @@ Install the wheel in a separate environment, then run tests and examples from
 outside this checkout. Check that both `measure_service` and `measure_methods`
 are in the wheel, along with `measure_service/worker.R`. Run the installed tests
 without installing a separate `measure-methods` distribution. The source archive
-must include both packages as well. The CI distribution job performs these
-checks and exercises the uninstall/force-reinstall upgrade sequence with local
-wheel files and no package index. A successful editable install alone does not
-verify packaging.
+must include both packages as well, plus every local file its documentation
+links to. When you link to a new folder or file type, add it to `MANIFEST.in`.
+The CI distribution job performs these checks, runs the link check inside the
+unpacked archive and exercises the uninstall/force-reinstall upgrade sequence
+with local wheel files and no package index. A successful editable install alone
+does not verify packaging.
 
 ## Documentation standard
 
