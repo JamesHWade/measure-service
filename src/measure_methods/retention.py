@@ -236,15 +236,6 @@ def _log_add(left: float, right: float) -> float:
     return high + math.log1p(math.exp(low - high))
 
 
-def _log_abs_difference(left: float, right: float) -> float:
-    if left == right:
-        return -math.inf
-    high = max(left, right)
-    low = min(left, right)
-    difference = -math.expm1(low - high)
-    return high + math.log(difference) if difference > 0 else -math.inf
-
-
 class _EvaluationBudget:
     __slots__ = ("parameters", "times", "fractions", "max_evaluations", "cache")
 
@@ -518,10 +509,6 @@ def _nonnegative_from_log(name: str, log_value: float) -> float:
     if not math.isfinite(value):
         raise OverflowError(f"{name} is not finite")
     return value
-
-
-def _roundoff_estimate(*values: float) -> float:
-    return 4.0 * max(math.ulp(value) for value in values)
 
 
 def _exact_log_retention_factor(
