@@ -46,6 +46,25 @@ def _command(tmp_path: Path, *arguments: object, check: bool = True, overrides=N
     return result
 
 
+def _r_runtime() -> tuple[str, str]:
+    """Return the R executable and the library that the client must be told about."""
+    r = os.environ.get("MEASURE_MCP_TEST_R", "/opt/homebrew/opt/r/bin/R")
+    if not Path(r).is_file():
+        pytest.skip("the configured R executable is unavailable")
+    run_r = [r, "--vanilla", "--slave", "-e"]
+    library = os.environ.get("MEASURE_MCP_TEST_R_LIBRARY") or os.environ.get("R_LIBS")
+    if library:
+        library = library.split(os.pathsep)[0]
+    else:
+        try:
+            library = subprocess.check_output(
+                [*run_r, 'cat(dirname(find.package("measure")))'], text=True
+            ).strip()
+        except subprocess.CalledProcessError:
+            pytest.skip("the configured R library does not contain measure")
+    return r, library
+
+
 def test_dad_reader_preserves_exact_native_member_bytes(tmp_path: Path) -> None:
     files = _read_members(FIXTURE)
     assert len(files) == 13
@@ -159,20 +178,7 @@ def test_dad_report_rejects_malformed_json(tmp_path: Path) -> None:
     ],
 )
 def test_installed_dad_client_roundtrip_and_r_free_replay(tmp_path: Path, ranges, indices) -> None:
-    r = os.environ.get("MEASURE_MCP_TEST_R", "/opt/homebrew/opt/r/bin/R")
-    if not Path(r).is_file():
-        pytest.skip("the configured R executable is unavailable")
-    run_r = [r, "--vanilla", "--slave", "-e"]
-    library = os.environ.get("MEASURE_MCP_TEST_R_LIBRARY") or os.environ.get("R_LIBS")
-    if library:
-        library = library.split(os.pathsep)[0]
-    else:
-        try:
-            library = subprocess.check_output(
-                [*run_r, 'cat(dirname(find.package("measure")))'], text=True
-            ).strip()
-        except subprocess.CalledProcessError:
-            pytest.skip("the configured R library does not contain measure")
+    r, library = _r_runtime()
     store = tmp_path / "store"
     first = tmp_path / "first"
     second = tmp_path / "second"
@@ -277,16 +283,11 @@ def test_dad_command_rejects_malformed_bundle(tmp_path: Path, bad_member: str) -
 
 @pytest.mark.r_backend
 def test_installed_client_separates_components_and_replays_without_r(tmp_path: Path) -> None:
-    r = os.environ.get("MEASURE_MCP_TEST_R")
-    if not r:
-        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    r, library = _r_runtime()
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     for name, text in _synthetic_dad_bundle().items():
         (bundle / name).write_bytes(text.encode("utf-8"))
-    runtime = {"MEASURE_MCP_R": r}
-    if library := os.environ.get("R_LIBS_USER"):
-        runtime["R_LIBS_USER"] = library
     command = ["dad-components", bundle, "--array", "dad-1", "--time-axis", "1"]
     receipts = {}
     for name, options in {
@@ -295,7 +296,8 @@ def test_installed_client_separates_components_and_replays_without_r(tmp_path: P
         "early": ["--time-range", "4", "4.6", "--components", "1"],
     }.items():
         places = ["--store", tmp_path / "store", "--output", tmp_path / name]
-        receipts[name] = _command(tmp_path, *command, *options, *places, overrides=runtime)
+        runtime = ["--r", r, "--r-library", library]
+        receipts[name] = _command(tmp_path, *command, *options, *places, *runtime)
     assert receipts["resolved"]["status"] == "resolved"
     assert receipts["failed"]["status"] == "failed"
     # A single component misses the second one, which is worst at 300 nm.
