@@ -53,7 +53,8 @@ def random_search(problem, structure, rng):
         )
 
 
-def evolution(problem, structure, rng):
+def evolution(problem, structure, rng, start=None):
+    """``start`` replaces one random member of the first population only."""
     free = structure.free
 
     def call(x):
@@ -65,6 +66,8 @@ def evolution(problem, structure, rng):
         pool = np.array(
             [families.sample(structure, problem.space, rng)[free] for _ in range(8 * len(free))]
         )
+        if start is not None:
+            pool[-1], start = start[free], None
         differential_evolution(
             call,
             Bounds(np.zeros(len(free)), np.ones(len(free))),
@@ -128,19 +131,28 @@ STRATEGIES = {
 }
 
 
-def run(problem: Problem, structure: Structure, strategy: str, rng):
+def run(problem: Problem, structure: Structure, strategy: str, rng, **options):
     try:
-        STRATEGIES[strategy](problem, structure, rng)
+        STRATEGIES[strategy](problem, structure, rng, **options)
     except Spent:
         pass
     return problem.best
 
 
-def grow(problem: Problem, target: Structure, base: Best, rng, spread=0.03):
-    """Start the larger structure at a tuned smaller program, then perturb."""
+def embed(problem: Problem, target: Structure, base: Best) -> np.ndarray:
+    """The best smaller program, written as a program of the larger structure.
+
+    A program near the shortest runtime may not split into enough segments of
+    the shortest allowed length. It is then moved to the closest one that does.
+    """
     u0, small = (base.u, base.structure) if base.u is not None else base.fallback
     d, phi = families.refine(*problem.decode(u0, small), target.segments)
-    seed = families.encode(d, phi, target, problem.space)
+    return families.encode(d, phi, target, problem.space)
+
+
+def grow(problem: Problem, target: Structure, base: Best, rng, spread=0.03):
+    """Start the larger structure at a tuned smaller program, then perturb."""
+    seed = embed(problem, target, base)
     free = target.free
     try:
         u = seed
@@ -198,4 +210,4 @@ def rounded(problem: Problem, best: Best, minute=0.01, fraction=0.001):
     return np.round(times, 6), np.round(phi, 6)
 
 
-__all__ = ["STRATEGIES", "Space", "grow", "rounded", "run", "simplify"]
+__all__ = ["STRATEGIES", "Space", "embed", "grow", "rounded", "run", "simplify"]

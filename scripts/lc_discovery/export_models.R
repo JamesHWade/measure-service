@@ -12,6 +12,7 @@ args <- commandArgs(trailingOnly = TRUE)
 folder <- args[[1]]
 output <- args[[2]]
 cases <- if (length(args) > 2) args[-(1:2)] else sort(list.files(folder))
+cores <- as.integer(Sys.getenv("LC_STUDY_WORKERS", "8"))
 clocks <- data.frame(
   hold_up = c(0.50, 0.45, 0.55, 0.60, 0.65),
   dwell = c(1.00, 1.05, 0.95, 0.90, 0.85)
@@ -95,7 +96,7 @@ result <- list(
   law = "quadratic/1",
   loss = "minutes",
   width_model = "constant-plates/1",
-  cases = setNames(parallel::mclapply(cases, fit_case, mc.cores = 12), cases)
+  cases = setNames(parallel::mclapply(cases, fit_case, mc.cores = cores), cases)
 )
 jsonlite::write_json(
   result,

@@ -3,7 +3,7 @@
     python study.py worlds  DECLARATION WORK [--development]
     Rscript export_models.R WORK/cases WORK/models.json
     python study.py laws    DECLARATION WORK
-    python study.py search  DECLARATION WORK [--development] [--part I/N]
+    python study.py search  DECLARATION WORK [--development] [--part I/N] [--resume]
     python study.py verify  DECLARATION WORK
     python study.py report  DECLARATION WORK OUTPUT
 
@@ -27,13 +27,14 @@ from pathlib import Path
 os.environ.setdefault(
     "XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
 )
+os.environ.setdefault("NPROC", "1")  # XLA sizes its thread pool from this
 
 import families  # noqa: E402
 import numpy as np  # noqa: E402
 import problem as pb  # noqa: E402
 import search as se  # noqa: E402
 import worlds as wd  # noqa: E402
-from families import FAMILIES, FIXED  # noqa: E402
+from families import FAMILIES, FIXED, GROUPS  # noqa: E402
 
 WORKERS = int(os.environ.get("LC_STUDY_WORKERS", "8"))
 
@@ -55,10 +56,17 @@ def space_of(d) -> families.Space:
 
 
 def world_names(d, development: bool):
-    return d["cases"]["development" if development else "verification"]
+    """Drawn worlds by name. Transfer worlds, if declared, follow the others."""
+    if development:
+        return d["cases"]["development"]
+    return d["cases"]["verification"] | d["cases"].get("transfer", {})
 
 
 # worlds ------------------------------------------------------------------
+
+
+def _world(job):
+    return wd.make_world(*job)
 
 
 def make_worlds(d, work: Path, development: bool):
@@ -66,11 +74,15 @@ def make_worlds(d, work: Path, development: bool):
     analytes = sorted({a for _, a in peaks})
     base = [wd.fit_law("jandera", programs, peaks, a, 0.5, 1.0) for a in analytes]
     train = {r: p for r, p in programs.items() if p["split"] == "train"}
-    truths = {}
+    jobs = []
     for name, seed in world_names(d, development).items():
-        truth, rows = wd.make_world(name, seed, base, train, d["world_recipe"])
-        wd.write_case(work / "cases" / name, train, rows)
-        truths[name] = truth
+        wide = not development and name in d["cases"].get("transfer", {})
+        jobs.append((name, seed, base, train, d["transfer_recipe" if wide else "world_recipe"]))
+    truths = {}
+    with ProcessPoolExecutor(WORKERS) as pool:
+        for (name, *_), (truth, rows) in zip(jobs, pool.map(_world, jobs), strict=True):
+            wd.write_case(work / "cases" / name, train, rows)
+            truths[name] = truth
     path = work / "truth.json"
     known = json.loads(path.read_text()) if path.exists() else {}
     path.write_text(json.dumps(known | truths, indent=1))
@@ -151,7 +163,14 @@ def pack(problem, best, removed=0):
 
 def for_arm(d, arm):
     """Apply an arm's declared rule changes to its search and its checks."""
-    changes = d["arms"].get(arm, {}).get("rules")
+    spec = d["arms"].get(arm, {})
+    changes = {k: {**d[k], **spec[k]} for k in ("rules", "acceptance") if k in spec}
+    return {**d, **changes} if changes else d
+
+
+def for_search(d, arm):
+    """Rules a search works to. They may be stricter than the rules that judge it."""
+    changes = d["arms"][arm].get("search_rules", d.get("search_rules"))
     return {**d, "rules": {**d["rules"], **changes}} if changes else d
 
 
@@ -169,11 +188,11 @@ def search_one(args):
         int(hashlib.sha256(f"{case}/{arm}".encode()).hexdigest()[:8], 16),
     ]
     rng = np.random.default_rng(key)
-    d = for_arm(d, arm)
+    d = for_search(for_arm(d, arm), arm)
     base = problem_for(
         d, work, case, total, sets, spec.get("constrained", True), spec.get("coarse", False)
     )
-    names = list(FIXED) if spec["structures"] == "fixed" else [spec["structures"]]
+    names = GROUPS.get(spec["structures"], [spec["structures"]])
     used, calls, best, each = 0.0, 0, pb.Best(), {}
     warm = spec.get("warm_share")
     pool = tune * (warm if warm else 1.0)
@@ -187,7 +206,12 @@ def search_one(args):
             best = found
     if warm:
         part = base.fork(tune - pool)
-        grown = se.grow(part, FAMILIES[names[0]], best, rng)
+        target = FAMILIES[names[0]]
+        if spec.get("warm_refine") == "same":  # the arm's own optimizer, seeded
+            start = se.embed(part, target, best)
+            grown = se.run(part, target, spec["strategy"], rng, start=start)
+        else:
+            grown = se.grow(part, target, best, rng)
         grown.family = names[0]
         used, calls = used + part.used, calls + part.calls
         if grown.minutes < best.minutes:
@@ -211,7 +235,20 @@ def search_one(args):
     }
 
 
-def run_search(d, digest, work: Path, development: bool, part: str, only=None):
+def finished(path, digest):
+    """Complete rows an interrupted search wrote under this declaration."""
+    rows = []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:  # the row being written when it stopped
+            continue
+        if row["declaration"] == digest:
+            rows.append(row)
+    return rows
+
+
+def run_search(d, digest, work: Path, development: bool, part: str, only=None, resume=False):
     models = _models(str(work / "models.json"))["cases"]
     cases = [*world_names(d, development)]
     if not development:
@@ -226,10 +263,16 @@ def run_search(d, digest, work: Path, development: bool, part: str, only=None):
     jobs = jobs[index - 1 :: count]
     kind = "development" if development else "verification"
     path = work / f"search-{kind}-{index}of{count}.jsonl"
+    done = finished(path, digest) if resume else []
+    known = {(r["case"], r["arm"], r["seed"]) for r in done}
+    jobs = [j for j in jobs if (j[2], j[3], j[4]) not in known]
     with ProcessPoolExecutor(WORKERS) as pool, open(path, "w") as stream:
+        for row in done:
+            stream.write(json.dumps(row) + "\n")
         for row in pool.map(search_one, jobs, chunksize=2):
             stream.write(json.dumps({"declaration": digest, **row}) + "\n")
-    print(path.name, len(jobs), "runs")
+            stream.flush()
+    print(path.name, len(done), "kept,", len(jobs), "run")
 
 
 # verification ------------------------------------------------------------
@@ -261,6 +304,14 @@ def _judges(declaration, work, case):
     return out
 
 
+def meets(row, accept) -> bool:
+    return bool(
+        row["quadratic_rate"] >= accept["quadratic_rate"]
+        and row["neue_kuss_rate"] >= accept["neue_kuss_rate"]
+        and row["supported"]
+    )
+
+
 def judge(d, work, case, program):
     """Every check of one decoded program. ``truth`` exists for worlds only."""
     j = _judges(json.dumps(d, sort_keys=True), str(work), case)
@@ -282,11 +333,9 @@ def judge(d, work, case, program):
         "neue_kuss_resolution": float(cross["resolution"][0]),
         "resolution_p10": float(np.quantile(q["resolution"], 0.1)),
     }
-    row["accepted"] = bool(
-        row["quadratic_rate"] >= accept["quadratic_rate"]
-        and row["neue_kuss_rate"] >= accept["neue_kuss_rate"]
-        and row["supported"]
-    )
+    row["accepted"] = meets(row, accept)
+    for name, rule in d.get("acceptance_rules", {}).items():
+        row[f"accepted_{name}"] = meets(row, rule)
     if "truth" in j:
         t = pb.check(dur, phi, j["truth"], j["open"], rules, "jandera")
         row["true_rate"] = float(t["passes"].mean())
@@ -332,6 +381,7 @@ def main():
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--part", default="1/1")
     parser.add_argument("--arms", nargs="*")
+    parser.add_argument("--resume", action="store_true")
     a = parser.parse_args()
     d, digest = load(a.declaration)
     kind = "development" if a.development else "verification"
@@ -340,7 +390,7 @@ def main():
     elif a.stage == "laws":
         fit_laws(a.work)
     elif a.stage == "search":
-        run_search(d, digest, a.work, a.development, a.part, a.arms)
+        run_search(d, digest, a.work, a.development, a.part, a.arms, a.resume)
     else:
         run_verify(d, digest, a.work, kind)
 

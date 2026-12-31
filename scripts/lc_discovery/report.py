@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +89,130 @@ def paired(rows, first, second, rule, rng):
         "accepted_share_gain": float(gain.mean()),
         "accepted_share_interval": interval(gain, np.mean),
     }
+
+
+def false_accept_change(rows, first, second, rule, rng):
+    """Change in the share of runs that release a program that fails.
+
+    Every laboratory counts, because the denominator is runs, not accepted runs.
+    """
+    a, b = by_case(rows, first), by_case(rows, second)
+    bad = lambda runs: np.mean([accepted(v) and not v["true_pass"] for v in runs])  # noqa: E731
+    change = np.array([bad(b[c]) - bad(a[c]) for c in sorted(set(a) & set(b))])
+    draws = rng.choice(change, (rule["bootstrap"], len(change))).mean(axis=1)
+    return {
+        "false_accept_change": float(change.mean()),
+        "false_accept_interval": [float(q) for q in np.quantile(draws, [0.025, 0.975])],
+    }
+
+
+def tails(compared, rule, rng):
+    """What a median hides: the mean, and how often a case changes a lot."""
+    x, large = np.array(list(compared["minutes_saved_by_case"].values())), rule["large_change_min"]
+    if not len(x):
+        return {}
+    pick = rng.choice(x, (rule["bootstrap"], len(x)))
+    interval = lambda stat: [float(q) for q in np.quantile(stat, [0.025, 0.975])]  # noqa: E731
+    return {
+        "mean_minutes_saved": float(x.mean()),
+        "mean_interval": interval(pick.mean(axis=1)),
+        "share_saving_large": float((x >= large).mean()),
+        "share_saving_large_interval": interval((pick >= large).mean(axis=1)),
+        "share_losing_large": float((x <= -large).mean()),
+        "share_losing_large_interval": interval((pick <= -large).mean(axis=1)),
+    }
+
+
+def settle(interval, limit, at_most=False):
+    """``yes`` or ``no`` only when the whole interval is on one side of the limit."""
+    if interval is None:
+        return "unsettled"
+    low, high = interval
+    if at_most:
+        return "yes" if high <= limit else "no" if low > limit else "unsettled"
+    return "yes" if low >= limit else "no" if high < limit else "unsettled"
+
+
+def decide(compared, rule):
+    """The declared rule: a benefit that is settled, and no settled or possible harm."""
+    out = {
+        "faster": settle(compared["median_interval"], rule["cycle_min"]),
+        "solves_more": settle(compared["accepted_share_interval"], rule["accepted_share"]),
+        "as_safe": settle(compared["false_accept_interval"], rule["false_accept_share"], True),
+    }
+    gains = (out["faster"], out["solves_more"])
+    if "yes" in gains and out["as_safe"] == "yes":
+        out["verdict"] = "earns its place"
+    elif gains == ("no", "no") or out["as_safe"] == "no":
+        out["verdict"] = "does not earn its place"
+    else:
+        out["verdict"] = "inconclusive"
+    return out
+
+
+def acceptance_rules(rows, arms, rules):
+    """Every declared acceptance rule on the same programs, counted by truth and world."""
+    out = []
+    for arm in arms:
+        found = [r for r in rows if r["arm"] == arm and r["found"]]
+        good = [r for r in found if r["final"]["true_pass"]]
+        for rule in rules:
+            passed = [r for r in found if r["final"][f"accepted_{rule}"]]
+            wrong = [r for r in passed if not r["final"]["true_pass"]]
+            out.append(
+                {
+                    "arm": arm,
+                    "rule": rule,
+                    "programs": len(found),
+                    "good_programs": len(good),
+                    "accepted": len(passed),
+                    "false_accepts": len(wrong),
+                    "false_accept_worlds": sorted({r["case"] for r in wrong}),
+                    "good_rejected": sum(not r["final"][f"accepted_{rule}"] for r in good),
+                }
+            )
+    return out
+
+
+def shape(program) -> str:
+    """Ramps and holds of a rounded program, for example ``rhrh``."""
+    levels = program["B"]
+    return "".join("h" if a == b else "r" for a, b in zip(levels, levels[1:], strict=False))
+
+
+def shapes(rows, arms):
+    """What each search returned: the family that won and the simplified shape."""
+    out = {}
+    for arm in arms:
+        found = [r["final"] for r in rows if r["arm"] == arm and r["found"]]
+        count = lambda x: dict(Counter(x).most_common())  # noqa: E731
+        out[arm] = {
+            "family": count(p["family"] for p in found),
+            "final_shape": count(shape(p) for p in found),
+        }
+    return out
+
+
+def group_report(rows, d, worlds, rng):
+    """Every table for one group of cases. Groups are never pooled."""
+    rule, arms = d["decision_rule"], list(d["arms"])
+    known = all(r["case"] in worlds for r in rows)
+    out = {
+        "cases": len({r["case"] for r in rows}),
+        "arms": [summary(rows, a, worlds) for a in arms],
+        "comparisons": [],
+        "shapes": shapes(rows, arms),
+    }
+    for a, b in d["comparisons"]:
+        compared = paired(rows, a, b, rule, rng)
+        if known:
+            compared |= false_accept_change(rows, a, b, rule, rng)
+            compared |= decide(compared, rule) | tails(compared, rule, rng)
+        out["comparisons"].append(compared)
+    if known:
+        out["acceptance_rules"] = acceptance_rules(rows, arms, d["acceptance_rules"])
+        out["decision_loss"] = losses(rows, arms, worlds, d["preference"])
+    return out
 
 
 def small_budget(rows, d):
@@ -218,8 +343,14 @@ def main():
     worlds = json.loads((work / "truth.json").read_text())
     models = json.loads((work / "models.json").read_text())["cases"]
     arms = list(dict.fromkeys(r["arm"] for r in rows))
-    table = [summary(rows, a, worlds) for a in arms]
     rng = np.random.default_rng(d["seeds"]["bootstrap"])
+    if "transfer" in d["cases"]:
+        result, table = grouped(rows, d, worlds, models, rng)
+        result = {"declaration": digest, **result}
+        shared(result, rows, d, work, stressed, models, table, output)
+        print(json.dumps(result["decision"], indent=1))
+        return
+    table = [summary(rows, a, worlds) for a in arms]
     comparisons = [
         paired(rows, a, b, d["decision_rule"], rng)
         for a, b in d["comparisons"]
@@ -238,9 +369,35 @@ def main():
         "primary": primary,
         "small_budget": small_budget(rows, d),
         "decision_loss": losses(rows, arms, worlds, d["preference"]),
-        "measure_recheck": measure_recheck(rows, d, work / "rechecked.csv"),
-        "stress": json.loads(Path(stressed).read_text()),
     }
+    shared(result, rows, d, work, stressed, models, table, output)
+    print(json.dumps(primary, indent=1, default=float))
+
+
+def grouped(rows, d, worlds, models, rng):
+    """Primary worlds, transfer worlds and the archived case, kept apart."""
+    names = {"primary": d["cases"]["verification"], "transfer": d["cases"]["transfer"]}
+    result, table = {"worlds": {}, "groups": {}}, []
+    for group, drawn in [*names.items(), ("archived", [d["cases"]["anchor"]])]:
+        able = [c for c in drawn if study.modelable(models[c])]
+        result["worlds"][group] = {
+            "drawn": len(drawn),
+            "searched": len(able),
+            "not_calibrated": [c for c in drawn if c not in able],
+        }
+        result["groups"][group] = group_report(
+            [r for r in rows if r["case"] in able], d, worlds, rng
+        )
+        table += [{"group": group, **x} for x in result["groups"][group]["arms"]]
+    first = result["groups"]["primary"]["comparisons"][0]
+    result["decision"] = {k: v for k, v in first.items() if k != "minutes_saved_by_case"}
+    return result, table
+
+
+def shared(result, rows, d, work, stressed, models, table, output):
+    """Independent checks and the published tables, in the same form for any study."""
+    result["measure_recheck"] = measure_recheck(rows, d, work / "rechecked.csv")
+    result["stress"] = json.loads(Path(stressed).read_text())
     (output / "results.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
     write_csv(output / "arms.csv", table)
     flat = []
@@ -274,7 +431,6 @@ def main():
     ]
     write_csv(output / "nominal-fits.csv", fits, digits=12)
     write_csv(output / "control.csv", result["stress"]["control"])
-    print(json.dumps(primary, indent=1, default=float))
 
 
 if __name__ == "__main__":

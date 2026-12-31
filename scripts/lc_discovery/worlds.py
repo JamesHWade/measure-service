@@ -105,7 +105,11 @@ def fit_law(law, programs, peaks, analyte, t0, dwell):
 def make_world(name: str, seed: int, base: list[dict], programs: dict, recipe: dict):
     """Draw the truth, then the scouting table the models are allowed to see."""
     rng = np.random.default_rng(seed)
-    pick = rng.permutation(len(base))
+    if "analytes" in recipe:  # another panel: how many, and which archived ones to vary
+        low, high = recipe["analytes"]
+        pick = rng.integers(len(base), size=rng.integers(low, high + 1))
+    else:
+        pick = rng.permutation(len(base))
     theta = np.array([base[i]["theta"] for i in pick])
     theta[:, 0] += rng.normal(0, recipe["ln_k0_sd"], len(pick))
     theta[:, 1] *= np.exp(rng.normal(0, recipe["exponent_log_sd"], len(pick)))

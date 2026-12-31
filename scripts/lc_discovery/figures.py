@@ -126,6 +126,49 @@ def optimism(rows, path):
     save(fig, path)
 
 
+ROWS = {  # comparisons drawn for each group of worlds, top to bottom
+    "primary": [
+        ("fixed-7x", "fixed-plus-rhrh-7x", "Seven families to seven plus RHRH"),
+        ("three-ramp-1x", "rhrh-1x", "Three ramps alone to RHRH alone, 1×"),
+        ("fixed-7x", "flexible-7x", "Seven families to flexible"),
+        ("flexible-1x", "flexible-warm-1x", "Flexible to warm-started flexible, 1×"),
+    ],
+    "transfer": [("fixed-7x", "fixed-plus-rhrh-7x", "seven to seven plus RHRH")],
+}
+
+
+def saved_by_case(result, declaration, path, span=2.0):
+    """Minutes saved in each case, the median with its interval, and the limit."""
+    lines = []
+    for group, label in (("primary", ""), ("transfer", "Transfer worlds: ")):
+        compared = {(c["from"], c["to"]): c for c in result["groups"][group]["comparisons"]}
+        for a, b, text in ROWS[group]:
+            lines.append((label + text, compared[a, b], BLUE if group == "primary" else ORANGE))
+    fig, ax = plt.subplots(figsize=(7.2, 0.62 * len(lines) + 1.2))
+    shift = np.random.default_rng(0)  # vertical jitter only
+    for y, (_, c, color) in enumerate(lines):
+        x = np.array(list(c["minutes_saved_by_case"].values()))
+        at = y + 0.18 + shift.uniform(-0.1, 0.1, len(x))
+        inside = np.abs(x) <= span
+        ax.scatter(x[inside], at[inside], s=16, color=color, alpha=0.4, lw=0, zorder=2)
+        for side, mark in ((x > span, ">"), (x < -span, "<")):
+            ax.scatter(np.sign(x[side]) * span, at[side], s=20, color=color, marker=mark, zorder=2)
+        ax.plot(c["median_interval"], [y - 0.2] * 2, color=INK, lw=2, solid_capstyle="round")
+        ax.scatter(c["median_minutes_saved"], y - 0.2, s=46, color=INK, edgecolor="white", zorder=3)
+    limit = declaration["decision_rule"]["cycle_min"]
+    ax.axvline(0, color=GRID, lw=1.2, zorder=0)
+    ax.axvline(limit, color=MUTED, lw=1.5, ls=(0, (4, 2.7)), zorder=0)
+    ax.text(limit + 0.04, -0.62, f"Declared limit, {limit} min", color=MUTED, va="center")
+    ax.set_yticks(range(len(lines)), [text for text, _, _ in lines])
+    ax.set_ylim(len(lines) - 0.45, -0.85)
+    ax.set_xlim(-span - 0.12, span + 0.12)
+    ax.set_xlabel(
+        "Cycle time saved, simulated (min). Dots are cases; triangles lie beyond the axis."
+    )
+    ax.tick_params(length=0)
+    save(fig, path)
+
+
 def save(fig, path):
     fig.savefig(path.with_suffix(".svg"), bbox_inches="tight", metadata={"Date": None})
     fig.savefig(path.with_suffix(".png"), bbox_inches="tight", dpi=170)
@@ -134,7 +177,11 @@ def save(fig, path):
 
 def main():
     source, output = Path(sys.argv[1]), Path(sys.argv[2])
-    rows, _ = read(source)
+    rows, result = read(source)
+    if "groups" in result:
+        declaration = json.loads((source / "declaration.json").read_text())
+        saved_by_case(result, declaration, output / "saved-by-case")
+        return
     by_case(rows, output / "cycle-by-case")
     programs(rows, output / "sample7c-programs")
     optimism(rows, output / "optimism")

@@ -124,7 +124,12 @@ check_case <- function(case) {
   }) |>
     bind_rows()
 }
-result <- parallel::mclapply(unique(programs$case), check_case, mc.cores = 12)
+cores <- as.integer(Sys.getenv("LC_STUDY_WORKERS", "8"))
+result <- parallel::mclapply(
+  unique(programs$case),
+  check_case,
+  mc.cores = cores
+)
 failed <- vapply(result, inherits, logical(1), "try-error")
 if (any(failed)) {
   stop(paste(unlist(result[failed]), collapse = "\n"))
