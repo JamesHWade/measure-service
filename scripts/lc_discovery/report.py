@@ -153,13 +153,57 @@ def claims(name, table, compared, d):
     }
 
 
-def write_csv(path, rows):
+def measure_recheck(rows, d, path):
+    """Compare the study's numbers with the public measure API, by arm."""
+    peaks = {}
+    for x in csv.DictReader(open(path)):
+        peaks.setdefault((x["case"], x["program_id"]), []).append(x)
+    study_rs = {
+        (r["case"], f"{r['arm']}/{r['seed']}"): r["final"]["nominal_resolution"]
+        for r in rows
+        if r["found"]
+    }
+    at, wide = d["rules"]["neighbor_min"], d["rules"]["neighbor_fwhm"]
+    out = {}
+    for (case, program), panel in peaks.items():
+        arm = program.split("/")[0]
+        row = out.setdefault(
+            arm,
+            {
+                "arm": arm,
+                "programs": 0,
+                "largest_resolution_difference": 0.0,
+                "not_eluted": 0,
+                "infeasible": 0,
+                "extrapolated": 0,
+                "outside_hull": 0,
+                "increasing_k": 0,
+            },
+        )
+        row["programs"] += 1
+        row["infeasible"] += panel[0]["feasible"] != "TRUE"
+        for flag in ("extrapolated", "outside_hull", "increasing_k"):
+            row[flag] += any(x[flag] == "TRUE" for x in panel)
+        if any(x["status"] != "eluted" for x in panel):
+            row["not_eluted"] += 1
+            continue
+        t = np.array([float(x["time_min"]) for x in panel] + [at])
+        w = np.array([float(x["fwhm_min"]) for x in panel] + [wide])
+        i, j = np.triu_indices(len(t), 1)
+        lowest = (np.sqrt(2 * np.log(2)) * np.abs(t[i] - t[j]) / (w[i] + w[j])).min()
+        row["largest_resolution_difference"] = max(
+            row["largest_resolution_difference"], abs(lowest - study_rs[case, program])
+        )
+    return list(out.values())
+
+
+def write_csv(path, rows, digits=6):
     keys = list(dict.fromkeys(k for r in rows for k in r))
     with open(path, "w", newline="") as stream:
         out = csv.DictWriter(stream, keys, lineterminator="\n")
         out.writeheader()
         for r in rows:
-            out.writerow({k: round(v, 5) if isinstance(v, float) else v for k, v in r.items()})
+            out.writerow({k: round(v, digits) if isinstance(v, float) else v for k, v in r.items()})
 
 
 def main():
@@ -194,6 +238,7 @@ def main():
         "primary": primary,
         "small_budget": small_budget(rows, d),
         "decision_loss": losses(rows, arms, worlds, d["preference"]),
+        "measure_recheck": measure_recheck(rows, d, work / "rechecked.csv"),
         "stress": json.loads(Path(stressed).read_text()),
     }
     (output / "results.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
@@ -213,6 +258,22 @@ def main():
             )
         )
     write_csv(output / "programs.csv", flat)
+    fits = [
+        {
+            "case": case,
+            "analyte_id": f["analyte_id"],
+            **dict(zip(("ln_k0", "slope", "curvature"), f["theta"], strict=True)),
+            "effective_plates": f["plates"],
+            "retention_sigma_min": f["sigma_min"],
+            "log_width_sigma": f["log_width_sigma"],
+            "observed_runs": f["observed"],
+        }
+        for case, clocks in models.items()
+        if study.modelable(clocks)
+        for f in clocks[0]["fits"]
+    ]
+    write_csv(output / "nominal-fits.csv", fits, digits=12)
+    write_csv(output / "control.csv", result["stress"]["control"])
     print(json.dumps(primary, indent=1, default=float))
 
 

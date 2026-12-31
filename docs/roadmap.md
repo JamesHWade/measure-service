@@ -94,6 +94,11 @@ exist merely because it appears here.
 | Knowledge-guided diagnostics | Scientific failure modes and interpretable model diagnostics | Evidence-backed suggestions with stated assumptions | [#8](https://github.com/JamesHWade/measure-service/issues/8) |
 | Benchmarks and demonstrations | Ground truth, representative mixtures and reference tolerances | Replayable campaign records, baselines and complete failures | [#5](https://github.com/JamesHWade/measure-service/issues/5), [#12](https://github.com/JamesHWade/measure-service/issues/12) |
 
+An [offline study](lc-method-discovery-results.md) tested whether searching over
+gradient structures beats tuning fixed ones. It did not meet its declared limit,
+so no structure search is planned for the service. The
+[design proposal](inverse-measurement-design.md) records what would reopen it.
+
 Native NPZ persistence, mzML exchange and a usable mzML reader are separate
 capabilities. Analytical target-method development and preparative fraction
 collection are also separate claims. The source audit records paper/code
