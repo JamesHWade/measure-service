@@ -857,19 +857,6 @@ def _record_first_backend_call(path: Path, event: dict[str, Any]) -> bool:
     return True
 
 
-def _safe_tree_digest(root: Path) -> str:
-    files = sorted(path for path in root.rglob("*.py") if path.is_file())
-    if not files:
-        raise ValueError("installed BO-MCP source tree is empty")
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-        digest.update(b"\n")
-    return digest.hexdigest()
-
-
 _SIDECAR_METADATA_PROGRAM = r"""
 import hashlib, importlib.metadata, importlib.util, json, platform, sys
 from pathlib import Path
