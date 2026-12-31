@@ -215,8 +215,13 @@ the rule would reject a good method.
 
 - The synthetic worlds resemble Sample7C and share its scouting plan. They do
   not cover temperature, pH, overload, tailing or changes in column chemistry.
-- Hold-up and dwell times are assumed, not measured. The clearance around the
-  0.92 min peak is an assumption too.
+- Hold-up and dwell times are assumed, not measured.
+- **The early peak doesn't stay at 0.92 min.** In six archived runs that started
+  at 17.5% to 19.5% acetonitrile, it sat between 0.91 and 0.96 min. Its measured
+  resolution from terpyridine there was 1.43 to 2.05. The Sample7C programs start
+  in that range, so they may not clear it. Calibrate this peak before running
+  them. The synthetic laboratories have the same fixed peak that the searches
+  assumed, so the comparisons between searches still stand.
 - Three cases reached programs within 0.1 min of the 3.0 min lower limit, so
   no structure could save much there.
 - Three repeats per case show large differences between searches, not small
@@ -226,7 +231,7 @@ the rule would reject a good method.
 
 1. **Measure before searching further.** Run Sample7C with the best fixed and
    the best flexible program, in random order and replicated, after measuring
-   hold-up and dwell time. Freeze the predictions and the acceptance rule first.
+   hold-up and dwell time and calibrating the early peak. Freeze the predictions and the acceptance rule first.
    This tests a predicted 1 min difference and the false rejection problem
    together.
 2. **Fix false rejection and false acceptance in the model.** Estimate the
