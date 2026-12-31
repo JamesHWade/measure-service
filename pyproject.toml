@@ -28,7 +28,6 @@ nmr = [
   "rdkit>=2024.3",
   "numpy>=1.26",
   "scipy>=1.13",
-  "nmrsim>=0.6",
 ]
 nmr-neural = [
   "torch>=2.1",
