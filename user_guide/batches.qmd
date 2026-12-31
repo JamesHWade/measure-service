@@ -37,7 +37,7 @@ python examples/chromatogram_batch.py \
 Each injection returns its peak area, its concentration when that can be reported, and an outcome such as `ok`, `qc_fail`, `blank_interference`, `above_uloq`, or `missing_peak`. A missing peak is never reported as a zero concentration.
 
 ::: {.callout-warning title="What the result doesn't show"}
-The retention window is the only evidence that a peak is the analyte. The standard error covers the calibration fit only. Internal-standard correction is optional and trusts your retention window for that peak too. The tool flags saturated peaks where the installed `measure` can detect them, but still reports them. It doesn't store the result.
+The retention window is the only evidence that a peak is the analyte. The standard error covers the calibration fit only. Internal-standard correction is optional and trusts your retention window for that peak too. The tool flags saturated peaks where the installed `measure` can detect them, but still reports them.
 :::
 
 Run the simulated example from the checkout:
@@ -48,6 +48,8 @@ measure-service-client quantitation-report result.json --output quantitation
 ```
 
 The second command exports the saved result as an HTML report, CSV tables of the results and calibration, and JSON. Injections without a concentration keep their row, with the reason in `outcome`.
+
+To keep a result in the store, use [`measurement_save_batch_quantitation`](../reference/mcp/measurement_save_batch_quantitation.qmd). It repeats the calculation and stores the result with its calibration. To correct a standard later, save again and name the result you're replacing and the reason. Earlier revisions stay readable through [`measurement_get_batch_quantitation`](../reference/mcp/measurement_get_batch_quantitation.qmd).
 
 ## Portable batch snapshots and new-store import
 

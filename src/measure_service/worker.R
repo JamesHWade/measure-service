@@ -1068,8 +1068,7 @@ batch_quantitation <- function(input) {
         "No internal-standard correction is applied; `concentration_se` reflects calibration inverse-regression uncertainty."
       } else {
         "Internal-standard area-ratio normalization is applied; `concentration_se` reflects calibration inverse-regression uncertainty."
-      },
-      "The service does not store this result. The batch inputs are frozen, so the same call can be repeated."
+      }
     ),
     packages = package_versions(),
     installed_r_code_md5 = package_code_fingerprints(),
