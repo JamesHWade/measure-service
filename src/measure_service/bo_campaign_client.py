@@ -128,13 +128,17 @@ async def _get(
     ) as response:
         if response.status_code != 200:
             raise BOReadRefused(response.status_code)
-        if response.headers.get("content-encoding", "identity") != "identity":
-            raise ValueError("Expected an uncompressed BO-MCP response")
-        data = bytearray()
-        async for part in response.aiter_bytes():
-            if len(data) + len(part) > max_bytes:
-                raise ValueError("BO-MCP response exceeds byte limit")
-            data.extend(part)
+        return await _response_json(response, max_bytes)
+
+
+async def _response_json(response: httpx.Response, max_bytes: int) -> object:
+    if response.headers.get("content-encoding", "identity") != "identity":
+        raise ValueError("Expected an uncompressed BO-MCP response")
+    data = bytearray()
+    async for part in response.aiter_bytes():
+        if len(data) + len(part) > max_bytes:
+            raise ValueError("BO-MCP response exceeds byte limit")
+        data.extend(part)
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
         preflight_json(value, "BO-MCP response", max_bytes=max_bytes, fail=ValueError)
@@ -246,6 +250,25 @@ async def list_bo_decisions(
     return page.model_dump()
 
 
+async def _read_bo_decision(client: httpx.AsyncClient, scope: dict) -> dict:
+    campaign = _identifier(scope["campaign_id"])
+    decision = _decision_id(scope["decision_id"])
+    path = (
+        f"campaigns/{campaign}/measurement-decisions/{decision}"
+        f"/revisions/{scope['decision_revision']}"
+    )
+    query = ("planner", "campaign_revision", "intent_revision", "action_id")
+    try:
+        raw = await _get(
+            client, path, params={k: scope[k] for k in query}, max_bytes=MAX_DECISION_BYTES
+        )
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise ValueError("BO-MCP transport failed") from None
+    if not isinstance(raw, dict) or raw.get("version") != "measurement-decision/2":
+        raise ValueError("Unsupported BO-MCP decision history")
+    return raw
+
+
 async def collect_bo_decision_evidence(
     client: httpx.AsyncClient, measurements: Any, receipt: dict
 ) -> dict:
@@ -258,22 +281,7 @@ async def collect_bo_decision_evidence(
     expected = DecisionReceipt.model_validate(receipt)
 
     async def read_decision(scope: dict) -> dict:
-        campaign = _identifier(scope["campaign_id"])
-        decision = _decision_id(scope["decision_id"])
-        path = (
-            f"campaigns/{campaign}/measurement-decisions/{decision}"
-            f"/revisions/{scope['decision_revision']}"
-        )
-        query = ("planner", "campaign_revision", "intent_revision", "action_id")
-        try:
-            raw = await _get(
-                client, path, params={k: scope[k] for k in query}, max_bytes=MAX_DECISION_BYTES
-            )
-        except (httpx.HTTPError, httpx.InvalidURL):
-            raise ValueError("BO-MCP transport failed") from None
-        if not isinstance(raw, dict) or raw.get("version") != "measurement-decision/2":
-            raise ValueError("Unsupported BO-MCP decision history")
-        return raw
+        return await _read_bo_decision(client, scope)
 
     return await collect_decision_evidence(
         read_decision,

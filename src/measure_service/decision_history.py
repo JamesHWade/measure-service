@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .bo_campaign_client import (
     Cursor,
+    _check_client,
     _identifier,
     _unique_fields,
     collect_bo_decision_evidence,
@@ -239,17 +241,18 @@ async def _read_local(client, request, directory):
             return {"error": "mismatch"}
 
 
-def _decode(data):
-    if len(data) > _MAX_REQUEST:
+def _decode(data, max_bytes=_MAX_REQUEST):
+    if len(data) > max_bytes:
         raise ValueError("Oversized request")
     value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
-    preflight_json(value, "history request", max_bytes=_MAX_REQUEST, fail=ValueError)
+    preflight_json(value, "history request", max_bytes=max_bytes, fail=ValueError)
     return value
 
 
-async def _run(raw):
-    request = (_List if raw.get("op") == "list" else _Read).model_validate(raw)
-    campaign = _identifier(request.campaign_id)
+@asynccontextmanager
+async def _session(campaign):
+    """Resolve one linked campaign and its trusted host settings for this request."""
+    _identifier(campaign)
     directory = os.environ["MEASURE_MCP_DATA_DIR"]
     key = os.environ["MEASURE_BO_API_KEY"]
     root = os.environ["MEASURE_BO_API_ROOT"]
@@ -271,6 +274,14 @@ async def _run(raw):
         trust_env=False,
         timeout=10,
     ) as client:
+        _check_client(client)
+        yield client, directory, retained
+
+
+async def _run(raw):
+    request = (_List if raw.get("op") == "list" else _Read).model_validate(raw)
+    campaign = request.campaign_id
+    async with _session(campaign) as (client, directory, retained):
         if isinstance(request, _List):
             page = await list_bo_decisions(client, campaign, request.cursor)
             for item in page["items"]:
@@ -280,10 +291,10 @@ async def _run(raw):
         return await _read_local(client, request, directory)
 
 
-def main():
+def _exchange(run, max_bytes=_MAX_REQUEST):
     try:
-        request = _decode(sys.stdin.buffer.read(_MAX_REQUEST + 1))
-        result = asyncio.run(_run(request))
+        request = _decode(sys.stdin.buffer.read(max_bytes + 1), max_bytes)
+        result = asyncio.run(run(request))
         output = canonical(result)
     except (DecisionMismatch, ValidationError):
         output = canonical({"error": "mismatch"})
@@ -291,6 +302,10 @@ def main():
         # Never pass planner bodies, filesystem paths or transport exceptions to the host.
         output = canonical({"error": "unavailable"})
     sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
+
+
+def main():
+    _exchange(_run)
 
 
 if __name__ == "__main__":
