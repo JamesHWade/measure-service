@@ -24,6 +24,7 @@ def test_elucidator_preserves_blind_ast_isolation():
     assert audit_no_network_or_db_imports() == []
 
 
+@pytest.mark.nmr_backend
 def test_heteroscedastic_epistemic_weighted_1h_mae_downweights_uncertain_atoms():
     pytest.importorskip("scipy")
     obs = [

@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import json
 import math
+import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -601,32 +603,33 @@ def test_boltzmann_r6_noesy_and_stereoisomer_critic_prioritization():
     assert any(p["inchikey_14"] == carv_ik14 for p in carv_props)
 
 
-@pytest.mark.nmr_backend
+@pytest.mark.r_backend
 def test_live_r_measure_export_bundle_imports_into_mcp_atomically(tmp_path, monkeypatch):
     """Cross-repo contract test: real R measure::measure_export_nmr_evidence() -> Python MCP import."""
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    pytest.importorskip("rdkit")
-    pytest.importorskip("scipy")
-    rscript = shutil.which("Rscript")
-    measure_repo = Path(__file__).resolve().parents[2] / "measure"
-    if rscript is None or not (measure_repo / "DESCRIPTION").is_file():
-        pytest.skip("Rscript or sibling measure repo not available in this environment")
+    r_binary = os.environ.get("MEASURE_MCP_TEST_R")
+    if not r_binary:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
 
     bundle_path = tmp_path / "live_ibuprofen_hsqc.json"
-    r_code = (
-        f"pkgload::load_all({str(measure_repo)!r}, quiet = TRUE); "
-        "hsqc_dir <- system.file('extdata', 'ibuprofen-bruker-hsqc', package = 'measure'); "
-        "pl <- measure_read_bruker_2d(hsqc_dir, sample_id = 'ibu', injection_id = 'e1', "
-        "source_id = 'bruker-hsqc', experiment = 'HSQC', sign_convention = 'edited_ch_neg_ch2_pos'); "
-        f"measure_export_nmr_evidence(specimen_id = 'spec-r-ibu', planes_2d = pl, "
-        f"aliquot_id = 'aliquot-r', material_label = 'Ibuprofen Bruker', path = {str(bundle_path)!r})"
+    script = tmp_path / "export_bundle.R"
+    script.write_text(
+        """
+        library(measure)
+        plane <- measure_read_bruker_2d(
+          system.file("extdata", "ibuprofen-bruker-hsqc", package = "measure"),
+          sample_id = "ibu", injection_id = "e1", source_id = "bruker-hsqc",
+          experiment = "HSQC", sign_convention = "edited_ch_neg_ch2_pos"
+        )
+        measure_export_nmr_evidence(
+          specimen_id = "spec-r-ibu", planes_2d = plane, aliquot_id = "aliquot-r",
+          material_label = "Ibuprofen Bruker", path = commandArgs(trailingOnly = TRUE)
+        )
+        """,
+        encoding="utf-8",
     )
-    proc = subprocess.run([rscript, "-e", r_code], capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        pytest.skip(f"Sibling R measure package could not be loaded: {proc.stderr.strip()[:200]}")
+    subprocess.run(
+        [r_binary, "--no-echo", f"--file={script}", "--args", str(bundle_path)], check=True
+    )
 
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "data"))
     connect().close()
