@@ -40,8 +40,11 @@ The installed distribution provides four command-line entrypoints:
 
 Core source modules under `src/`:
 
-- `src/measure_methods/`: Standalone LC gradient integration and design helpers (independent of MCP and storage).
+- `src/measure_methods/`: LC gradient integration, experimental designs, objectives, calibration uncertainty, ideal retention and optional NMR methods. It does not depend on MCP or storage.
 - `src/measure_service/server.py` & `tool_catalog.py`: MCP tools, tool groups, and schema profiles.
-- `src/measure_service/worker.R` & `dad_report.js`: Packaged analytical backend adapter and offline interactive DAD report asset.
+- `src/measure_service/worker.R`: Adapter that runs `measure` and `measure.sec`.
+- `src/measure_service/dad_report.py`, `dad_component_report.py`, `ms_trace_report.py`, `evidence_report.py`: Reports that open offline, built from stored evidence.
 - `src/measure_service/methods.py`, `method_registry.py`, `experiments.py`, `storage.py`: Method contracts, experiment/attempt/outcome registry, and canonical SQLite persistence.
-- `src/measure_service/chromatogram_batches.py`, `observation_*.py`, `retention_*.py`, `campaign_*.py`: Resumable batches, portable snapshots, analytical acceptance, ideal retention, and synthetic BO campaign state machines.
+- `src/measure_service/batches.py`, `batch_*.py`: Resumable batches, quantitation and portable snapshots.
+- `src/measure_service/observations.py`, `retention.py`: Analytical acceptance and ideal retention.
+- `src/measure_service/campaigns.py`, `campaign_*.py`: Synthetic Bayesian optimization campaigns.
