@@ -30,8 +30,8 @@ Check LC gradient timing and solvent use, log intended vs. actual run conditions
 :::
 
 ::: {.g-col-12 .g-col-md-6}
-### [Tool Reference (82 MCP Tools)](reference/mcp/index.qmd)
-Browse all 82 tools across 12 analytical and record-keeping groups with exact input schemas and discovery metadata.
+### [Tool Reference](reference/mcp/index.qmd)
+Browse every MCP tool with its group, input schema and discovery metadata. The server starts with a core set, and you turn on the other groups you need.
 :::
 
 :::
@@ -81,7 +81,7 @@ Scientific calculations stay in reusable analytical packages, while `measure-ser
 | --- | --- |
 | [`measure`](https://jameshwade.github.io/measure/) | Core data structures, signal preprocessing, peak detection/integration, calibration, and analytical method validation |
 | [`measure.sec`](https://jameshwade.github.io/measure.sec/) | Size-exclusion chromatography (SEC/GPC) calibration, molecular-weight moments, and distributions. Future technique packs (`measure.lc`, `measure.ms`, thermal, and spectroscopy) follow the same pattern. |
-| **`measure-service`** | MCP server (82 tools), LC gradient solvent/constraint checks, local SQLite record store, portable batch archives, and Posit Connect hosting |
+| **`measure-service`** | MCP server, LC gradient solvent/constraint checks, local SQLite record store, portable batch archives, and Posit Connect hosting |
 
 See [Overview & Ecosystem](user-guide/overview.qmd) and [Ecosystem Roadmap](user-guide/roadmap.qmd) for where the platform is heading.
 
@@ -89,11 +89,15 @@ See [Overview & Ecosystem](user-guide/overview.qmd) and [Ecosystem Roadmap](user
 
 | Analytical task | Supported today | Current limit |
 | --- | --- | --- |
-| **Chromatogram processing** | ALS baseline correction, Gaussian smoothing, peak detection, and trapezoidal area integration with overlap warnings | No automatic compound identification or overlapping-peak deconvolution |
+| **Chromatogram processing** | ALS baseline correction, Gaussian smoothing, peak detection, and trapezoidal area integration with overlap warnings, plus optional fitting of overlapping clusters | No automatic compound identification |
 | **Peak quantitation** | Linear calibration (`none`, `1/x`, or `1/x²` weighting) from supplied standards | You assign the peak. No automatic dilution factors, LOD/LOQ, or uncertainty. |
-| **Polymer SEC / GPC** | Conventional log-MW calibration, $M_n$/$M_w$/$M_z$/$M_p$/dispersity, distributions, and multi-run comparisons | Relative to supplied standards only (not absolute MALS) |
+| **Polymer SEC / GPC** | Conventional log-MW calibration, $M_n$/$M_w$/$M_z$/$M_p$/dispersity, distributions, and multi-run comparisons | Relative to supplied standards |
+| **SEC-MALS** | Absolute molecular-weight averages and radius of gyration from aligned light-scattering traces | Needs calibration constants and baseline-corrected traces |
 | **LC–DAD inspection** | Pick any retention time and wavelength to inspect the UV spectrum, chromatogram, and exact source row | Up to 4,096 measured points per read (whole run or zoomed region) |
+| **LC–DAD deconvolution** | [Separate up to four overlapping components](user-guide/dad-ms.qmd) by their elution profiles and UV spectra | Tested on synthetic arrays. A clean fit does not prove purity. |
+| **Peak matching across runs** | [Link peaks between runs](user-guide/dad-ms.qmd) by retention time and UV spectrum, with unresolved and missing peaks shown | Scores are not identification |
 | **LC–MS ion chromatograms** | Extract centroid XICs across an $m/z$ window and trace any point back to its scan and raw centroids | Native acquisition bundles up to 4 MB |
+| **NMR structure checks** | Score candidate structures against 1D spectra, measured 2D planes and linked MS or IR evidence | Needs the optional `nmr` Python packages. Raw Bruker data is processed in R first. |
 | **Sample sequences** | Run one fixed method across standards, blanks, QCs, and unknowns with restartable progress and portable archives | Single-trace processing per run, with no instrument control |
 | **LC gradient methods** | Check isocratic and linear gradients for flow/time limits and exact solvent consumption | No column backpressure model or hardware control |
 | **Lab records & optimization** | Track intended vs. actual conditions, non-detects/censored results, ideal retention predictions, and synthetic optimization loops | Reported records and synthetic optimization only, with no physical instrument control |

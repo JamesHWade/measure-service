@@ -92,6 +92,53 @@ select one exact coordinate along that axis. The point limit counts matching
 observations, including those with a missing signal. For an empty selection
 the JSON still records both the bounds and the native point count.
 
+## Separate overlapping components
+
+`measurement_analyze_dad` resolves an array, or one region of it, into one to
+four components. Each has an elution profile and a UV spectrum. Register the
+acquisition with `measurement_register_acquisition`, then call the tool with the
+default method:
+
+```json
+{
+  "acquisition_id": "ID returned by registration",
+  "array_id": "dad-grid",
+  "time_axis": 1,
+  "method": {}
+}
+```
+
+For the two-response example it returns `resolved` with two components:
+
+| Component | Apex | Strongest wavelength | Share of area | Width at half height |
+| --- | --- | --- | --- | --- |
+| C1 | 2 min | 251 nm | 62% | 0.67 min |
+| C2 | 4 min | 270 nm | 38% | 1.08 min |
+
+These match the simulated responses. The simulation has no noise, so expect a
+less certain answer from a real run.
+
+| Status | Meaning |
+| --- | --- |
+| `single_component` | One component explains the region |
+| `resolved` | Two or more components with distinct spectra |
+| `unresolved_collinear` | Components were fitted, but their spectra are too similar to tell apart |
+| `failed` | The fit explains less than 90% of the variance |
+
+The default method fits a peak shape to each profile. Pass
+`{"method": "mcr_als"}` as the method to fit without one. `time_range`, `wavelength_range`, `baseline` and
+`n_components` narrow the problem. Check `r_squared` and `rmse` against the
+detector noise before using an area.
+
+`purity` compares the spectra across the region. It can show that a region
+contains more than one absorbing species. It cannot show that a peak is pure:
+species with the same spectrum, or with no UV absorbance, stay hidden. The share
+of area is not a mass or mole fraction.
+
+The service returns this result without storing it. Keep the response, which
+carries the input and evidence digests, the settings and the package versions.
+The output is limited to 4 MB. The service tests use synthetic arrays.
+
 ## Read a sparse acquisition
 
 The small test acquisition includes an absent coordinate, a missing response

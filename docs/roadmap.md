@@ -1,7 +1,8 @@
 # Roadmap
 
-The first implementation covers scalar-trace analysis and experiment evidence.
-It does not claim feature parity with MoSeS or MOCCA2. The detailed
+The [scope table](../README.md#current-scope) lists what ships today. This page
+covers what remains. The service does not claim feature parity with MoSeS or
+MOCCA2. The detailed
 [capability audit in measure #105](https://github.com/JamesHWade/measure/issues/105)
 maps the manuscript, supplement and source findings to the existing issues.
 Those scientific findings remain the reference. Service work is tracked here;
@@ -83,10 +84,10 @@ exist merely because it appears here.
 | Area | Backend responsibility | Service responsibility | Existing planning |
 | --- | --- | --- | --- |
 | Scalar LC, GC and CE | Peak/batch methods, response calibration and method-specific QC | Import mappings, bounded operations and complete evidence | [#84](https://github.com/JamesHWade/measure/issues/84) |
-| SEC/GPC | Correct calibration, integration, relative/absolute models and detector assumptions | Invoke supported methods and preserve comparability limits | [measure.sec #61](https://github.com/JamesHWade/measure.sec/pull/61) |
-| DAD and MOCCA2 | Baseline/peak processing, spectral deconvolution, purity and concentration methods with reference cases | DAD records, adapters, arrays and interpretable diagnostics | [#88](https://github.com/JamesHWade/measure/issues/88) |
-| LC-MS and GC-MS | Spectral data, extraction, annotation and detector alignment | Optional backend discovery, large artifacts and provenance | [#85](https://github.com/JamesHWade/measure/issues/85), [#99](https://github.com/JamesHWade/measure/issues/99) |
-| Cross-run identity | UV/MS/rank/area matching, correspondence graphs and ambiguous assignments | Versioned assignment evidence and correction history | [#98](https://github.com/JamesHWade/measure/issues/98) |
+| SEC/GPC | Correct calibration, integration, relative/absolute models and detector assumptions | Shipped: relative SEC and [SEC-MALS averages](analysis.md#sec-mals-concentration). Remaining: comparison across the two methods | [measure.sec #61](https://github.com/JamesHWade/measure.sec/pull/61) |
+| DAD and MOCCA2 | Baseline/peak processing, spectral deconvolution, purity and concentration methods with reference cases | Shipped: [array reads, deconvolution and purity checks](dad-plane.md). Remaining: stored results with fitted components beside the raw plane, and qualification on real samples | [#88](https://github.com/JamesHWade/measure/issues/88) |
+| LC-MS and GC-MS | Spectral data, extraction, annotation and detector alignment | Shipped: [centroid XIC with source rows](ms-trace-evidence.md). Remaining: annotation, GC-MS and larger acquisitions | [#85](https://github.com/JamesHWade/measure/issues/85), [#99](https://github.com/JamesHWade/measure/issues/99) |
+| Cross-run identity | UV/MS/rank/area matching, correspondence graphs and ambiguous assignments | Shipped: [matching by retention and UV spectra](peak-correspondence.md). Remaining: MS evidence, stored assignments and correction history | [#98](https://github.com/JamesHWade/measure/issues/98) |
 | Retention models | LSS/QSS/Neue–Kuss, transport/width models, fitting and identifiability checks | Named model profiles, training snapshots and simulator provenance | [#100](https://github.com/JamesHWade/measure/issues/100), [#108](https://github.com/JamesHWade/measure/issues/108) |
 | Chromatography objectives | Resolution, analyte count, runtime, feasibility and method constraints | Versioned extraction rules and objective-to-evidence links | [#92](https://github.com/JamesHWade/measure/issues/92), [#93](https://github.com/JamesHWade/measure/issues/93) |
 | Cost-aware multi-fidelity BO | Qualified simulation and discrepancy diagnostics | Report actual costs and simulator lineage for planner decisions and physical-data refits | [#13](https://github.com/JamesHWade/measure-service/issues/13) |

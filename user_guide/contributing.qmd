@@ -50,7 +50,7 @@ With [Quarto](https://quarto.org/) and `.[docs]` installed:
 .venv/bin/great-docs preview
 ```
 
-Regenerate `docs/tools.md` with `python scripts/render_reference.py --write` whenever MCP tool definitions change. The Great Docs MCP Reference pages introspect all 82 tools automatically from `measure_service.server:mcp` at build time.
+Regenerate `docs/tools.md` with `python scripts/render_reference.py --write` whenever MCP tool definitions change. The Great Docs MCP Reference pages introspect every tool automatically from `measure_service.server:mcp` at build time.
 
 ## Documentation standard
 
