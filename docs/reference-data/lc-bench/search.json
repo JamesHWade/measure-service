@@ -1,0 +1,69 @@
+{
+  "study": "lc-bench/1",
+  "status": "search settings for two bench gradients; simulation, not evidence",
+  "note": "The unnamed early peak is an eighth compound in the case folder, so the fixed neighbor at 0.92 min is switched off. Margins of 1.5 and 1.7 were tried. The seeds, draws, space and acceptance rates are those of lc-method-discovery/1.",
+  "choose": "For each arm, the shortest cycle among the repeats that pass both checks.",
+  "cases": {
+    "anchor": "sample7c",
+    "development": {},
+    "verification": {}
+  },
+  "space": {
+    "fraction": [
+      0.08,
+      1.0
+    ],
+    "runtime_min": [
+      3,
+      20
+    ],
+    "min_segment_min": 0.5,
+    "max_slope_per_min": 1.35
+  },
+  "rules": {
+    "min_resolution": 1.5,
+    "search_resolution": 1.53,
+    "tail_widths": 1.5,
+    "neighbor_min": -100.0,
+    "neighbor_fwhm": 0.075,
+    "overhead_min": 11.25,
+    "penalty": 100.0,
+    "dwell_sd_min": 0.02,
+    "gradient_charge": 4.0
+  },
+  "search_rules": {
+    "min_resolution": 1.7,
+    "search_resolution": 1.734
+  },
+  "budget": {
+    "unit": "one program under one parameter set",
+    "units": 160000,
+    "sets": 32,
+    "simplify_share": 0.2,
+    "simplify_tolerance_min": 0.2
+  },
+  "seeds": {
+    "development_draws": 11,
+    "sealed_draws": 7001,
+    "search": 2026,
+    "repeats": 3
+  },
+  "acceptance": {
+    "draws": 500,
+    "quadratic_rate": 0.9,
+    "neue_kuss_rate": 0.8,
+    "true_rate": 0.9
+  },
+  "arms": {
+    "fixed": {
+      "structures": "fixed",
+      "strategy": "evolution",
+      "budget": 7
+    },
+    "ramp-hold": {
+      "structures": "ramp-hold-ramp-hold",
+      "strategy": "evolution",
+      "budget": 7
+    }
+  }
+}
