@@ -1085,6 +1085,19 @@ local_reader_support <- function() {
     )
 }
 
+# JCAMP-DX text and Agilent OpenLab runs share `.dx`, so measure looks inside.
+# An older measure cannot, and there the extension decides.
+local_file_format <- function(path) {
+  if ("measure_file_format" %in% getNamespaceExports("measure")) {
+    return(measure::measure_file_format(path))
+  }
+  if (tolower(tools::file_ext(path)) %in% c("jdx", "jcamp")) {
+    "jcamp"
+  } else {
+    NA_character_
+  }
+}
+
 read_local_file <- function(path, layout, wavelengths) {
   if (!is.null(layout)) {
     signals <- layout$signal_columns
@@ -1103,7 +1116,7 @@ read_local_file <- function(path, layout, wavelengths) {
     )
     return(record)
   }
-  if (tolower(tools::file_ext(path)) %in% c("jdx", "jcamp")) {
+  if (identical(local_file_format(path), "jcamp")) {
     return(measure::measure_read_jcamp(path, "s", "i", "signal", "c", "f"))
   }
   if (tolower(tools::file_ext(path)) %in% c("csv", "tsv", "txt")) {
