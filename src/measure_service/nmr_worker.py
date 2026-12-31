@@ -54,7 +54,6 @@ def _capabilities() -> dict[str, Any]:
             "rdkit": _package_version("rdkit"),
             "numpy": _package_version("numpy"),
             "scipy": _package_version("scipy"),
-            "nmrsim": _package_version("nmrsim"),
             "torch": _package_version("torch"),
             "ai2-kit": _package_version("ai2-kit"),
         },

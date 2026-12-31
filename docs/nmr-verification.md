@@ -59,7 +59,7 @@ Two forward engine routes are declared explicitly with zero silent fallback:
 
 | Engine | Dependencies | Scope and qualification limits |
 | --- | --- | --- |
-| `physics_fallback` (default) | `rdkit`, `numpy`, `scipy`, `nmrsim` | Zero-weight rule- and 3D-physics-grounded shift estimator for smoke testing, gate certification, and structural checks. Does not claim neural-grade isomer accuracy. Open-world confidence tiers abstain honestly when residuals are wide. |
+| `physics_fallback` (default) | `rdkit`, `numpy`, `scipy` | Zero-weight rule- and 3D-physics-grounded shift estimator for smoke testing, gate certification, and structural checks. Does not claim neural-grade isomer accuracy. Open-world confidence tiers abstain honestly when residuals are wide. |
 | `sota_5fold` | `torch` (`[nmr-neural]`) plus local stripped `weights_only=True` liquid-state NMRNet checkpoints (`doi:10.5281/zenodo.19142375`) | Pure-PyTorch 15-layer 3D SE(3)-equivariant pair-bias transformer (`UniMat` architecture, MIT code, CC-BY-4.0 weights) with zero `unicore`, `sklearn`, or CUDA dependencies. Runs on Apple Silicon MPS, CUDA, and CPU, exposing Boltzmann-averaged shifts and per-resonance 5-fold epistemic uncertainty (`epistemic_std_ppm`). Fails closed without silent fallback when `torch` or checkpoints are absent. |
 
 ## Observed evidence versus simulated predictions
