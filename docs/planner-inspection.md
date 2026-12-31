@@ -61,6 +61,64 @@ If the original cannot be verified, the only response is an `error` of
 Retrying checks membership again. No read updates the investigation,
 planner, registry or receipt.
 
+## Record a reassessment
+
+History stays read-only. A host can also enable the separate
+[recording command](../src/measure_service/decision_record.py). A campaign
+member can then preview a reassessment. Only the current campaign owner can
+record one. The planner appends a decision to History. Recording leaves the
+investigation, measurements, campaign settings, suggestions and budget
+unchanged. It authorizes no experiment.
+
+Run the installed Python with `-I -m measure_service.decision_record` and
+the same three private session settings as History. Send one JSON request
+on stdin and read one reply on stdout. Keep the original receipt, preview
+and confirmed receipt in the trusted host. The browser supplies the choice
+and reason and confirms a particular preview. Never accept a decision
+payload, endpoint, path or credential from the browser or a saved file.
+
+### Prepare a preview
+
+Send `op: "prepare"`, `campaign_id`, the original `receipt`, `choice` and
+`reason` (1–2,000 characters, with some nonblank text). The command
+repeats the authorized History read. It requires a verified direct
+correction and a choice from the original alternatives. A separate GET
+to `campaigns/{campaign_id}/intent` supplies `campaign_revision` and
+`intent.intent_version`. Preparing writes nothing.
+
+The reply contains `version: "measurement-decision-draft/1"`,
+`decision_json` and `decision_sha256`. Display the exact proposed decision
+and who can read it. Retain the original string and digest for confirmation.
+The new decision increments the decision revision by one. It keeps the
+decision and action IDs, planner, policy, origin and alternatives. The
+corrected snapshot replaces the evidence reference and its observation ID
+replaces the original input ID. The experiment and attempt digests stay the
+same. Without a spending receipt, `remaining_min` is null.
+
+### Confirm the reviewed draft
+
+Send `op: "record"`, `campaign_id`, `decision_json` and `decision_sha256`.
+The command checks the campaign, schema, canonical UTF-8 string (at most
+64,000 bytes) and digest. It sends the two reviewed fields in at most one
+POST to `campaigns/{campaign_id}/measurement-decisions`. It never regenerates
+the draft. The host must bind confirmation to its stored preview. A matching
+digest alone cannot establish who reviewed it.
+
+The reply contains `version: "measurement-decision-recorded/1"`, `status`
+and `receipt`. Only the first two outcomes carry a receipt.
+
+| Status | Meaning |
+| --- | --- |
+| `recorded` | The planner created the revision (201) and returned its exact scope and digest. |
+| `already_recorded` | An identical retry returned the same receipt (200), or an exact read verified the submitted decision after an interrupted reply. |
+| `conflict` | The planner rejected a stale campaign, intent, competing decision or nonsequential revision (409), or the requested revision held different content. Refresh History before preparing another preview. |
+| `unknown` | The reply was uncertain and the exact revision could not be verified. Keep the reviewed bytes and check History. Retry only that identical submission. |
+
+As with History, refusals return only `error: "unavailable"` or
+`error: "mismatch"`. A decision receipt establishes what campaign members
+can read. Evidence delivery, optimizer consumption and spending require
+separate records.
+
 ## Recover the original review offline
 
 From an installed checkout, run the [history example](../examples/decision_history.py).
@@ -232,6 +290,30 @@ starts it in a temporary directory with the session settings above,
 the independently retained receipt. It removes the stores when the client
 exits. Only the test harness accepts a line of `REVOKE` on client stdout
 and replies `REVOKED` on stdin. The adapter has no write operation.
+
+### Verify recording and restart on loopback
+
+Use a disposable planner helper that supports `seed DIR --with-owner`,
+the intent revision fields and the owner POST. With the same
+`MEASURE_BO_HISTORY_ROOT` set above, run
+
+```sh
+.venv/bin/python examples/qualify_bo_decision.py --with-owner
+```
+
+The [synthetic client](../examples/record_reassessment.py) prepares two
+previews, checks that a viewer cannot record one, records the owner's choice
+and checks the competing preview for conflict. After restart it resends the
+identical draft and checks both revisions as a viewer. Each command starts
+a fresh adapter. The harness permits one new decision digest and compares
+the remaining planner state, registry and original receipt with setup.
+
+To launch a trusted test client instead, put `--with-owner` before
+`--client`. The harness supplies the owner key in `MEASURE_BO_API_KEY`
+and the second account's key in `MEASURE_BO_VIEWER_KEY`. A line of
+`RESTART` on client stdout restarts the planner. Read `RESTARTED` and the
+new loopback API root on one line from stdin before reconnecting. `REVOKE`
+still removes the viewer. These controls belong only to the test harness.
 
 ## Inspect a current BO-MCP campaign
 

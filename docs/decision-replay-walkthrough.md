@@ -19,6 +19,33 @@ If the correction can't be verified, you can still inspect the original.
 **Refresh history** checks access again. If access is denied, Suppose
 clears the live view.
 
+## Record the next decision
+
+In a linked investigation with recording enabled, open the original decision
+in **History**. Once the correction is verified, the campaign owner can
+record a new choice.
+
+1. Under **Next choice**, select **Revise the method**.
+2. Give a reason, such as “B's corrected resolution is zero. C still has
+   no assignment.”
+3. Choose **Preview decision**. Check the campaign, choice, reason and
+   corrected evidence references. Every campaign member can read them
+   once recorded. **Cancel** leaves History unchanged.
+4. Choose **Confirm and record decision**. Reopen **History** and select
+   each revision.
+
+Revision 1 still explains why the planner requested review at 1.6. Revision 2
+uses the corrected value of zero as its starting evidence. Both describe
+the same simulated run, planned for 8 minutes and completed in 9. Revision 1
+keeps its 12 minutes remaining. Revision 2 leaves that time unknown because
+there is no spending receipt. Recording a choice starts no work and leaves
+the investigation unchanged.
+
+If another decision or campaign change intervenes, check the latest History
+before preparing a new choice. If confirmation is uncertain, check whether
+the reviewed revision already appears. A [host can check or retry the same
+draft](planner-inspection.md#record-a-reassessment) without adding a duplicate.
+
 ## Review one decision offline
 
 Choose **Save investigation for offline review** while viewing the decision.
@@ -92,7 +119,7 @@ assessments.
 
 ## What the receipt covers
 
-This local example covers the read-only part of the planner workflow.
+The local file example covers the read-only part of the planner workflow.
 It uses one synthetic observation. It cannot establish hosted access,
 authorize a run or show a charge.
 

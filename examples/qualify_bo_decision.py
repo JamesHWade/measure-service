@@ -1,6 +1,6 @@
 """Replay one synthetic decision against an installed planner on loopback.
 
-Only the setup command may write planner records. The disposable planner owns
+Only an explicit --with-owner run may add a reassessment. The disposable planner owns
 its seed, authentication and state inspection. No URL or existing store is accepted.
 """
 
@@ -12,7 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import httpx
@@ -72,7 +72,7 @@ async def check_receipt(member, receipt):
     raise RuntimeError("Accepted a changed decision digest")
 
 
-def launch_client(argv, directory, base, key, receipt, revoke):
+def launch_client(argv, directory, base, keys, receipt, revoke, restart):
     """Hand a trusted local host its session configuration, never a browser or a file."""
     client_dir = directory / "client"
     client_dir.mkdir()
@@ -83,10 +83,12 @@ def launch_client(argv, directory, base, key, receipt, revoke):
         MEASURE_HISTORY_PYTHON=sys.executable,
         MEASURE_MCP_DATA_DIR=str(directory),
         MEASURE_BO_API_ROOT=base,
-        MEASURE_BO_API_KEY=key,
+        MEASURE_BO_API_KEY=keys.get("owner", keys["member"]),
         MEASURE_BO_CAMPAIGN_ID=receipt["scope"]["campaign_id"],
         MEASURE_HISTORY_RECEIPT=canonical(receipt),
     )
+    if "owner" in keys:
+        env["MEASURE_BO_VIEWER_KEY"] = keys["member"]
     with subprocess.Popen(
         argv, cwd=client_dir, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as child:
@@ -96,6 +98,8 @@ def launch_client(argv, directory, base, key, receipt, revoke):
                 if line.rstrip("\n") == "REVOKE":
                     revoke()
                     print("REVOKED", file=child.stdin, flush=True)
+                elif line.rstrip("\n") == "RESTART":
+                    print("RESTARTED", restart(), file=child.stdin, flush=True)
                 else:
                     print(line, end="", flush=True)
             if child.wait() != 0:
@@ -105,7 +109,7 @@ def launch_client(argv, directory, base, key, receipt, revoke):
                 child.kill()
 
 
-async def run(root, directory, client_command=None):
+async def run(root, directory, client_command=None, *, with_owner=False):
     planner = directory / "planner"
     receipt = directory / "receipt.json"
     store = directory / "measure.sqlite3"
@@ -119,6 +123,7 @@ async def run(root, directory, client_command=None):
             root / "scripts/decision_history.py",
             operation,
             planner,
+            *(["--with-owner"] if operation == "seed" and with_owner else []),
         ]
 
     def invoke(operation, data=None):
@@ -141,6 +146,8 @@ async def run(root, directory, client_command=None):
 
     correction = await prepare_history(directory, publish)
     keys = json.loads((planner / "keys.json").read_text())
+    if ("owner" in keys) != with_owner:
+        raise RuntimeError("Unexpected disposable planner role")
     before = invoke("state")
     retained = receipt.read_bytes(), store.read_bytes()
     pending = sum(status == "PENDING" for _, status in before["pending"])
@@ -150,8 +157,18 @@ async def run(root, directory, client_command=None):
         raise RuntimeError("Expected one pending suggestion, one draft and six unused evaluations")
 
     def check_state():
+        after = invoke("state")
+        # The only permitted change is appending one reviewed revision. Pin
+        # the new digest too, so a subsequent restart cannot replace it.
         if (
-            canonical(invoke("state")) != canonical(before)
+            with_owner
+            and len(before["decisions"]) == 1
+            and len(after["decisions"]) == 2
+            and before["decisions"][0] in after["decisions"]
+        ):
+            before["decisions"] = after["decisions"]
+        if (
+            canonical(after) != canonical(before)
             or (receipt.read_bytes(), store.read_bytes()) != retained
         ):
             raise RuntimeError(
@@ -165,9 +182,16 @@ async def run(root, directory, client_command=None):
             subprocess.run(command("revoke"), cwd=directory, env=env, check=True, timeout=90)
             check_state()
 
-        with serve(command("serve"), env) as base:
+        with ExitStack() as servers:
+
+            def restart():
+                servers.close()
+                check_state()
+                return servers.enter_context(serve(command("serve"), env))
+
+            base = servers.enter_context(serve(command("serve"), env))
             launch_client(
-                client_command, directory, base, keys["member"], json.loads(retained[0]), revoke
+                client_command, directory, base, keys, json.loads(retained[0]), revoke, restart
             )
         check_state()
         return
@@ -218,6 +242,9 @@ async def run(root, directory, client_command=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--with-owner", action="store_true", help="Allow one synthetic reassessment"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--output-dir", type=Path, help="New directory for the receipt and report")
     mode.add_argument(
@@ -226,6 +253,15 @@ def main():
     args = parser.parse_args()
     if args.client is not None and (not args.client or not Path(args.client[0]).is_absolute()):
         parser.error("Supply an absolute executable path after --client")
+    if args.with_owner:
+        if args.output_dir:
+            parser.error("The offline export covers the original read-only check")
+        if args.client is None:
+            args.client = [
+                sys.executable,
+                "-I",
+                str(Path(__file__).resolve().with_name("record_reassessment.py")),
+            ]
     if not os.environ.get("MEASURE_BO_HISTORY_ROOT"):
         parser.error("Set MEASURE_BO_HISTORY_ROOT to a planner checkout with decision history")
     root = Path(os.environ["MEASURE_BO_HISTORY_ROOT"]).resolve()
@@ -236,7 +272,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bo-decision-") as path:
         directory = Path(path).resolve()
         os.environ["MEASURE_MCP_DATA_DIR"] = str(directory)
-        result = asyncio.run(run(root, directory, args.client))
+        result = asyncio.run(run(root, directory, args.client, with_owner=args.with_owner))
         if args.client:
             return
         if args.output_dir:
