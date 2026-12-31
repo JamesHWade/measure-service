@@ -6,6 +6,7 @@ import asyncio
 import csv
 import hashlib
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -271,3 +272,31 @@ def test_correspondence_resolves_elution_order_swap_with_uv_spectra_via_r_worker
     assert by_obs[("run1", "p2")] == by_obs[("run2", "p1")]
     assert by_obs[("run1", "p1")] != by_obs[("run1", "p2")]
     assert len(out["reference_matches"]) >= 2
+
+
+@pytest.mark.r_backend
+def test_peak_correspondence_guide_describes_what_the_tool_returns(monkeypatch):
+    r_binary = os.environ.get("MEASURE_MCP_TEST_R")
+    if not r_binary:
+        pytest.skip("Set MEASURE_MCP_TEST_R to the qualified R executable")
+    monkeypatch.setenv("MEASURE_MCP_R", r_binary)
+    guide = Path(__file__).resolve().parents[1] / "docs" / "peak-correspondence.md"
+    spec = json.loads(guide.read_text(encoding="utf-8").split("```json\n")[1].split("```")[0])
+
+    def tracks(request):
+        result = correspondence.correspond_peaks(correspondence.CorrespondenceSpec(**request))
+        return {
+            (row["track_id"], row["run_id"]): (row["feature_id"], row["assignment_status"])
+            for row in result["matrix"]
+        }
+
+    with_spectra = tracks(spec)
+    assert with_spectra["TRK-001", "run-1"] == ("P1", "matched")
+    assert with_spectra["TRK-001", "run-2"] == ("P2", "matched")
+    assert with_spectra["TRK-003", "run-2"] == (None, "missing")
+
+    # The guide's warning: retention alone pairs the swapped peaks wrongly.
+    del spec["min_uv_cosine"]
+    for observation in spec["observations"]:
+        del observation["uv_spectrum"]
+    assert tracks(spec)["TRK-001", "run-2"] == ("P1", "matched")

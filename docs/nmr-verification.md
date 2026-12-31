@@ -44,13 +44,14 @@ adapter (`optimizer_backend.py`) and the bundled `measure_methods` package:
 
 ## Optional dependencies and forward engines
 
-Install the optional RDKit/SciPy extra into the service or dedicated sidecar
-environment:
+From a source checkout, install the optional RDKit/SciPy extra into the service
+or dedicated sidecar environment. The tools are in the opt-in `nmr`
+[tool group](tool-catalog.md#tool-groups):
 
 ```sh
-pip install 'measure-service[nmr]'
+python -m pip install '.[nmr]'
 # Optional pure-PyTorch 3D SE(3)-equivariant NMRNet forward engine (MPS/CUDA/CPU)
-pip install 'measure-service[nmr,nmr-neural]'
+python -m pip install '.[nmr,nmr-neural]'
 python scripts/download_nmrnet_weights.py --nuclei H C
 export MEASURE_NMR_CHECKPOINT_DIR="$HOME/.cache/measure-nmr/nmrnet"
 ```

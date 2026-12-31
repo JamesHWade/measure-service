@@ -11,11 +11,11 @@ assigns each registered tool to exactly one stable group. MCP
 | --- | --- |
 | `discovery` | Registry, method and numerical capabilities |
 | `traces` | Scalar trace import, inspection, analysis and peak quantitation |
-| `dad` | Read a native time–wavelength array and its source rows |
+| `dad` | Read a native time–wavelength array and its source rows; separate overlapping components |
 | `ms` | Native acquisitions, centroid XIC extraction and retained scan evidence |
-| `sec` | Relative SEC analysis and comparison |
-| `nmr` | Chemically grounded NMR structure verification, parity and prospective 2D prediction |
-| `batches` | Declared analytical batches, execution, recovery, quantitation and snapshots |
+| `sec` | Relative SEC analysis and comparison; absolute SEC-MALS averages |
+| `nmr` | Structure checks against 1D, 2D and linked MS or IR evidence; bundle import, refinement and reports |
+| `batches` | Declared analytical batches, execution, recovery, quantitation, snapshots and peak matching across runs |
 | `evidence` | Exact source, result-table and analysis evidence pages |
 | `experiments` | Experiment designs, attempts, results and mapped result tables |
 | `methods` | Typed chromatography method declarations |
