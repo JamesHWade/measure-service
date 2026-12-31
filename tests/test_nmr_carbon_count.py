@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.nmr_backend
+
 pytest.importorskip("rdkit")
 pytest.importorskip("scipy")
 

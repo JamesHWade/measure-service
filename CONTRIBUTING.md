@@ -42,6 +42,23 @@ R job uses current R/CRAN dependencies and live `measure` and `measure.sec`
 branches. It logs installed source revisions and checks required SEC
 capabilities; those observations do not impose fixed revision constraints.
 
+The optional NMR calculations need the `nmr` and `nmr-neural` extras. Without
+them those tests skip, so a passing default run does not cover them. Run them
+and check that none were skipped:
+
+```sh
+.venv/bin/python -m pip install -e '.[dev,nmr,nmr-neural]'
+.venv/bin/python -m pytest -q -rs -m nmr_backend --junitxml=nmr-tests.xml
+.venv/bin/python scripts/report_nmr_tests.py nmr-tests.xml
+```
+
+Mark any test that needs RDKit, SciPy or PyTorch with `nmr_backend`; a default
+test fails if one is missing. CI runs these commands on every pull request and
+push to `main`. The neural tests use small synthetic checkpoints on the CPU.
+Accuracy with the published NMRNet weights is a separate check that CI does not
+run. The [NMR guide](docs/nmr-verification.md) covers the download and the
+benchmark commands.
+
 ## Check the distribution
 
 Build both a source archive and a wheel:

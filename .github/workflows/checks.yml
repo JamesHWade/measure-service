@@ -437,6 +437,32 @@ jobs:
       - name: Check the installed local numerical client workflow
         run: measure-service-client check --include-sec --numerical --r "$MEASURE_MCP_R" --r-library "$R_LIBS_USER"
 
+  nmr-integration:
+    name: Optional NMR numerical backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install the declared NMR extras with CPU PyTorch
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install '.[dev,nmr,nmr-neural]'
+          python -m pip check
+      - name: Require the numerical packages
+        run: python -c 'import rdkit, scipy, torch; print("RDKit", rdkit.__version__, "SciPy", scipy.__version__, "PyTorch", torch.__version__)'
+      - name: Run the numerical NMR tests
+        id: nmr-tests
+        run: python -m pytest -q -rs -m nmr_backend --junitxml=nmr-tests.xml
+      - name: Report which NMR tests ran and fail on any skip
+        if: ${{ !cancelled() && steps.nmr-tests.conclusion != 'skipped' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/report_nmr_tests.py nmr-tests.xml | tee -a "$GITHUB_STEP_SUMMARY"
+
   bo-integration:
     name: Public BO-MCP runtime and recovery
     runs-on: ubuntu-latest

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+nmr-tests.xml
 .ruff_cache/
 *.egg-info/
 build/
