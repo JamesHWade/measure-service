@@ -1,0 +1,55 @@
+{
+  "protocol": "lc-bench/1",
+  "status": "planned; no injection has been made",
+  "sample": "Sample7C",
+  "compounds": [
+    "Terpyridine",
+    "2-Bromo-5-chloropyridine",
+    "4-Bromo-2-nitrobenzoic acid",
+    "1-(p-Toluenesulfonyl)pyrrole-2-boronic acid MIDA ester",
+    "3,6-Dimethylcarbazole",
+    "1,3,5-Trimethoxybenzene",
+    "3-Chloro-benzo[B]thiophene-2-carboxylic acid"
+  ],
+  "programs": {
+    "three-ramp": {
+      "role": "candidate",
+      "source": "lc-bench/1 search, arm fixed, repeat 1",
+      "time": [0, 6.65, 7.31, 9.13],
+      "B": [0.159, 0.347, 0.839, 0.839]
+    },
+    "ramp-hold": {
+      "role": "candidate",
+      "source": "lc-bench/1 search, arm ramp-hold, repeat 1",
+      "time": [0, 0.68, 4.98, 7.29, 8.36],
+      "B": [0.159, 0.285, 0.285, 0.958, 0.958]
+    },
+    "past-rejection": {
+      "role": "model control and drift check",
+      "source": "archived Experiment_124, rounded to the pump table",
+      "time": [0, 0.5, 9.25, 12.52],
+      "B": [0.086, 0.28, 0.596, 0.781]
+    }
+  },
+  "pump": {
+    "flow_ml_min": 0.4,
+    "flush_min": 2.0,
+    "return_min": 0.1,
+    "equilibrate_min": 7.15,
+    "autosampler_min": 2.0
+  },
+  "design": {
+    "seed": 20261231,
+    "blocks": 6,
+    "drift_check": "past-rejection",
+    "time_saved": {"from": "three-ramp", "to": "ramp-hold"}
+  },
+  "rule": {
+    "min_resolution": 1.5,
+    "share": 0.9,
+    "confidence": 0.95,
+    "tolerance_factor": 3.0063,
+    "failures_to_reject": 3,
+    "drift_range_min": 0.05
+  }
+}
