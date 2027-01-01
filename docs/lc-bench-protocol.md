@@ -230,6 +230,14 @@ Rscript export_models.R $WORK/cases $WORK/models.json
 Continue with `study.py` as above, then predict with a hold-up time of 0.50 and
 a standard error of 0.05.
 
+The searches may not repeat to the last digit. We froze the gradients, then ran
+these commands again with a later build of `measure`. Its fits differed by about
+1 part in 10⁸. The three ramp–hold–ramp–hold searches came out the same. The
+three-ramp searches gave 20.34, 20.37 and 20.38 min, where they had given 20.38,
+20.44 and 20.63 min. The frozen gradient is the 20.38 min one in both. We kept it
+instead of choosing again after a rerun. That favors the faster gradient by
+0.04 min of the 0.77 min predicted.
+
 ## Files
 
 | File | Contents |
