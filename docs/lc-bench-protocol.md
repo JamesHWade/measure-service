@@ -42,11 +42,11 @@ terpyridine. Its measured resolution there was 1.43 to 2.05, against a limit of
 on the shape of the gradient.
 
 So this search calibrates the early peak like the seven named compounds. It also
-works to a resolution of 1.8 instead of 1.5 in all 64 of its draws, and must pass 95% of quadratic draws
-and 90% of Neue–Kuss draws instead of 90% and 80%. We tried margins of 1.5, 1.7
-and 1.8. Counting the calibrated peak, the first study's gradients pass 77% and
-82% of simulated draws. The new ones pass 96% and 98%, and take 0.5 and 0.7 min
-longer.
+works to a resolution of 1.8 instead of 1.5 in all 64 of its draws. Each gradient
+must then pass 95% of quadratic draws and 90% of Neue–Kuss draws, instead of 90%
+and 80%. We tried margins of 1.5, 1.7 and 1.8. Counting the calibrated peak, the
+first study's gradients pass 77% and 82% of simulated draws. The new ones pass
+96% and 98%, and take 0.5 and 0.7 min longer.
 
 **It could still be close.** The model expects this peak to be 0.07 min wide at
 these starts. The two nearest archived runs, starting at 15.7% and 16.4%, showed
@@ -168,7 +168,9 @@ repeats stayed within 0.02 min.
 ## What it can show
 
 - A pass applies to this sample on this column. It doesn't show that
-  ramp–hold–ramp–hold gradients are better in general.
+  ramp–hold–ramp–hold gradients are better in general. In
+  [88 new simulated cases](lc-fixed-shape-results.md), adding that shape to the
+  seven fixed ones saved a median of 0.00 min.
 - Experiment 124's archived resolution was 2.75, from one run. `measure` gives it
   a 15% chance of reaching 1.5. If it passes six times, the model is too
   pessimistic there. If it doesn't, the archived run may have been lucky.
@@ -202,8 +204,8 @@ python study.py verify $BENCH/search.json $WORK
 
 If a row in `verified-verification.json` has `"found": false`, lower both numbers
 under `search_rules` in `search.json` by 0.1 and repeat the last two commands.
-Otherwise the file lists three searches for each gradient. Copy
-the shortest one that is `accepted` into `protocol.json`, then predict and plan:
+Otherwise the file lists three searches for each gradient. Copy the shortest one
+that is `accepted` into `protocol.json`, then predict and plan:
 
 ```sh
 Rscript predict_bench.R $CASE 0.52 0.004 $BENCH/protocol.json $BENCH
