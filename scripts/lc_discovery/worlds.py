@@ -105,7 +105,7 @@ def fit_law(law, programs, peaks, analyte, t0, dwell):
 def make_world(name: str, seed: int, base: list[dict], programs: dict, recipe: dict):
     """Draw the truth, then the scouting table the models are allowed to see."""
     rng = np.random.default_rng(seed)
-    if "analytes" in recipe:  # another panel: how many, and which archived ones to vary
+    if "analytes" in recipe:  # another panel: how many, and which to vary, repeats allowed
         low, high = recipe["analytes"]
         pick = rng.integers(len(base), size=rng.integers(low, high + 1))
     else:

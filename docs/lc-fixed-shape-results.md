@@ -163,6 +163,11 @@ that both searches solved. Accepted share changed by −0.030 (−0.091 to 0.000
 The result agrees with the primary group, but it rests on few worlds. Only 28%
 of the drawn worlds could be calibrated, so the group leans toward easier ones.
 
+Each transfer world draws its analytes from the seven archived ones with
+replacement, then varies each draw on its own. In 20 of the 22 searched worlds,
+at least two analytes are variants of the same archived one. So these worlds
+change the number of analytes more than the range of chemistry.
+
 In Sample7C, two of three searches with RHRH were accepted, at a median of
 19.0 min. None of three without it were. The pattern was first seen in that
 case, so it is not new evidence.
