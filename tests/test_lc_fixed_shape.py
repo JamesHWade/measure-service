@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import json
+import random
+import statistics
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -18,6 +23,132 @@ RHRH = "ramp-hold-ramp-hold"
 @pytest.fixture(scope="module")
 def declaration() -> dict:
     return json.loads((STUDY / "declaration.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def results() -> dict:
+    return json.loads((STUDY / "results.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def programs() -> list[dict[str, str]]:
+    with (STUDY / "programs.csv").open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_results_belong_to_the_frozen_declaration(results: dict) -> None:
+    digest = hashlib.sha256((STUDY / "declaration.json").read_bytes()).hexdigest()
+    assert results["declaration"] == digest
+    assert results["stress"]["declaration"] == digest
+
+
+def test_every_drawn_world_and_planned_run_is_reported(
+    declaration: dict, results: dict, programs: list[dict[str, str]]
+) -> None:
+    cases = declaration["cases"]
+    groups = {
+        "primary": set(cases["verification"]),
+        "transfer": set(cases["transfer"]),
+        "archived": {cases["anchor"]},
+    }
+    reported = {(row["case"], row["arm"], row["seed"]) for row in programs}
+    planned = set()
+    for group, drawn in groups.items():
+        counted = results["worlds"][group]
+        searched = drawn - set(counted["not_calibrated"])
+        assert (counted["drawn"], counted["searched"]) == (len(drawn), len(searched))
+        planned |= {
+            (case, arm, str(seed))
+            for case in searched
+            for arm in declaration["arms"]
+            for seed in range(declaration["seeds"]["repeats"])
+        }
+    assert len(programs) == len(reported)
+    assert reported == planned
+
+
+def test_primary_decision_follows_from_the_program_table(
+    declaration: dict, results: dict, programs: list[dict[str, str]]
+) -> None:
+    rule, decision = declaration["decision_rule"], results["decision"]
+    old, new = declaration["comparisons"][0]
+    assert (decision["from"], decision["to"]) == (old, new)
+    runs: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    for row in programs:
+        if row["case"] in declaration["cases"]["verification"]:
+            runs[row["arm"], row["case"]].append(row)
+    cases = sorted({case for _, case in runs})
+
+    def cycles(arm: str, case: str) -> list[float]:
+        return [float(r["cycle_min"]) for r in runs[arm, case] if r["accepted"] == "True"]
+
+    def change(count) -> list[float]:
+        return [
+            statistics.mean(map(count, runs[new, case]))
+            - statistics.mean(map(count, runs[old, case]))
+            for case in cases
+        ]
+
+    saved = [
+        statistics.median(cycles(old, case)) - statistics.median(cycles(new, case))
+        for case in cases
+        if min(len(cycles(old, case)), len(cycles(new, case))) >= rule["accepted_repeats"]
+    ]
+    share = change(lambda r: r["accepted"] == "True")
+    harm = change(lambda r: r["accepted"] == "True" and r["true_pass"] == "False")
+    assert len(saved) == decision["cases_compared"]
+    assert statistics.median(saved) == pytest.approx(decision["median_minutes_saved"], abs=1e-4)
+    assert statistics.mean(share) == pytest.approx(decision["accepted_share_gain"])
+    assert statistics.mean(harm) == pytest.approx(decision["false_accept_change"])
+
+    draw = random.Random(1)
+    for values, middle, published in (
+        (saved, statistics.median, decision["median_interval"]),
+        (share, statistics.mean, decision["accepted_share_interval"]),
+        (harm, statistics.mean, decision["false_accept_interval"]),
+    ):
+        again = sorted(middle(draw.choices(values, k=len(values))) for _ in range(4000))
+        assert again[100] == pytest.approx(published[0], abs=0.03)
+        assert again[-101] == pytest.approx(published[1], abs=0.03)
+
+    def side(interval: list[float], limit: float) -> str:
+        low, high = interval
+        return "yes" if low >= limit else "no" if high < limit else "unsettled"
+
+    assert decision["faster"] == side(decision["median_interval"], rule["cycle_min"])
+    assert decision["solves_more"] == side(
+        decision["accepted_share_interval"], rule["accepted_share"]
+    )
+
+
+def test_draw_seed_check_changes_one_seed_and_follows_from_its_table(declaration: dict) -> None:
+    check = json.loads((STUDY / "draw-seed-check.json").read_text())
+    assert check["status"].startswith("post hoc")
+    assert check["seeds"]["frozen"] == declaration["seeds"]["development_draws"]
+    assert check["seeds"]["check"] != check["seeds"]["frozen"]
+    with (STUDY / "draw-seed-check.csv").open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    cycles: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for row in rows:
+        if row["accepted"] == "True":
+            cycles[row["arm"], row["case"]].append(float(row["cycle_min"]))
+    old, new = declaration["comparisons"][0]
+    need = declaration["decision_rule"]["accepted_repeats"]
+    saved = {
+        case: statistics.median(cycles[old, case]) - statistics.median(cycles[new, case])
+        for case in {row["case"] for row in rows}
+        if min(len(cycles[old, case]), len(cycles[new, case])) >= need
+    }
+    assert saved == pytest.approx(check["comparison"]["minutes_saved_by_case"])
+
+
+def test_measure_reproduces_every_rechecked_program(declaration: dict, results: dict) -> None:
+    rechecked = {row["arm"]: row for row in results["measure_recheck"]}
+    checked = declaration["checked"]
+    assert set(rechecked) == {*checked["main"], *checked["also"]}
+    for row in rechecked.values():
+        assert row["not_eluted"] == row["infeasible"] == 0
+        assert row["largest_resolution_difference"] < 1e-9
 
 
 def test_new_worlds_share_no_seed_with_the_first_study(declaration: dict) -> None:

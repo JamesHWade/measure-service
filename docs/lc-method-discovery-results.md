@@ -235,7 +235,8 @@ the rule would reject a good method.
 3. **Predict acceptance as a probability.** A resolution from the best fit is
    not safe to optimize.
 4. **Test one ramp–hold–ramp–hold family** against the current fixed families
-   on new worlds, with a stricter acceptance margin declared first.
+   on new worlds, with a stricter acceptance margin declared first. Done: it
+   [did not earn its place](lc-fixed-shape-results.md).
 5. **Do not add** a differentiable simulator, neural surrogate or structure
    search to the packages on this evidence. Reconsider for a problem with many
    more parameters or a much slower simulator.

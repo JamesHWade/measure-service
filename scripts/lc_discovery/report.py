@@ -215,6 +215,36 @@ def group_report(rows, d, worlds, rng):
     return out
 
 
+def stress_summary(stressed, groups, limit):
+    """Drift and column-model checks by group and search, not program by program."""
+    drift, column = [], []
+    for group, cases in groups.items():
+        mine = [x for x in stressed["programs"] if x["case"] in cases]
+        for arm in dict.fromkeys(x["arm"] for x in mine):
+            kept = [x["drift"] for x in mine if x["arm"] == arm]
+            share = {k: float(np.mean([x[k] >= limit for x in kept])) for k in kept[0]}
+            drift.append(
+                {"group": group, "arm": arm, "programs": len(kept), "still_resolved": share}
+            )
+        checked = [x["column"] for x in mine if "column" in x]
+        change = [x["column_resolution"] - x["equation_resolution"] for x in checked]
+        column.append(
+            {
+                "group": group,
+                "programs": len(checked),
+                "largest_resolution_change": float(np.abs(change).max()),
+                "largest_time_difference_s": max(x["largest_time_difference_s"] for x in checked),
+                "below_limit": sum(x["column_resolution"] < limit for x in checked),
+            }
+        )
+    return {
+        "declaration": stressed["declaration"],
+        "control": stressed["control"],
+        "drift": drift,
+        "column_model": column,
+    }
+
+
 def small_budget(rows, d):
     """All strategies at the budget Bayesian optimization can afford, raw."""
     solved = {r["case"] for r in rows if r["arm"].startswith("bo-")}
@@ -398,6 +428,11 @@ def shared(result, rows, d, work, stressed, models, table, output):
     """Independent checks and the published tables, in the same form for any study."""
     result["measure_recheck"] = measure_recheck(rows, d, work / "rechecked.csv")
     result["stress"] = json.loads(Path(stressed).read_text())
+    if "groups" in result:
+        cases = {"primary": d["cases"]["verification"], "transfer": d["cases"]["transfer"]}
+        cases["archived"] = [d["cases"]["anchor"]]
+        limit = d["rules"]["min_resolution"]
+        result["stress"] = stress_summary(result["stress"], cases, limit)
     (output / "results.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
     write_csv(output / "arms.csv", table)
     flat = []

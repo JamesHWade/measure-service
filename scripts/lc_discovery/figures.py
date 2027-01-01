@@ -128,12 +128,12 @@ def optimism(rows, path):
 
 ROWS = {  # comparisons drawn for each group of worlds, top to bottom
     "primary": [
-        ("fixed-7x", "fixed-plus-rhrh-7x", "Seven families to seven plus RHRH"),
-        ("three-ramp-1x", "rhrh-1x", "Three ramps alone to RHRH alone, 1×"),
-        ("fixed-7x", "flexible-7x", "Seven families to flexible"),
-        ("flexible-1x", "flexible-warm-1x", "Flexible to warm-started flexible, 1×"),
+        ("fixed-7x", "fixed-plus-rhrh-7x", "Add RHRH to the seven families"),
+        ("three-ramp-1x", "rhrh-1x", "RHRH alone instead of three ramps, 1×"),
+        ("fixed-7x", "flexible-7x", "Flexible structure instead of seven families"),
+        ("flexible-1x", "flexible-warm-1x", "Warm start for the flexible structure, 1×"),
     ],
-    "transfer": [("fixed-7x", "fixed-plus-rhrh-7x", "seven to seven plus RHRH")],
+    "transfer": [("fixed-7x", "fixed-plus-rhrh-7x", "add RHRH")],
 }
 
 
@@ -154,7 +154,7 @@ def saved_by_case(result, declaration, path, span=2.0):
         for side, mark in ((x > span, ">"), (x < -span, "<")):
             ax.scatter(np.sign(x[side]) * span, at[side], s=20, color=color, marker=mark, zorder=2)
         ax.plot(c["median_interval"], [y - 0.2] * 2, color=INK, lw=2, solid_capstyle="round")
-        ax.scatter(c["median_minutes_saved"], y - 0.2, s=46, color=INK, edgecolor="white", zorder=3)
+        ax.scatter(c["median_minutes_saved"], y - 0.2, s=26, color=INK, zorder=3)
     limit = declaration["decision_rule"]["cycle_min"]
     ax.axvline(0, color=GRID, lw=1.2, zorder=0)
     ax.axvline(limit, color=MUTED, lw=1.5, ls=(0, (4, 2.7)), zorder=0)
