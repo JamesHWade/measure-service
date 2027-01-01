@@ -157,13 +157,14 @@ def test_link_created_while_reading_is_refused(runs, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["references", "self_contained"])
-def test_batches_of_imported_traces_can_be_exported(runs, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("axis", [[1, 2, 3], [3, 2, 1]])
+def test_batches_of_imported_traces_can_be_exported(runs, tmp_path, monkeypatch, mode, axis):
     monkeypatch.setenv("MEASURE_MCP_DATA_DIR", str(tmp_path / "store"))
     files = ["runs/a.csv", "runs/december/b.csv"]
     paths = [runs / "a.csv", runs / "december" / "b.csv"]
     dataset, source, _ = local_files.read_dataset(
         _request(files=files, separation="LC"),
-        lambda payload: {"runs": [{"curves": [_curve(path)]} for path in paths]},
+        lambda payload: {"runs": [{"curves": [_curve(path, axis=axis)]} for path in paths]},
     )
     receipt = server.register_dataset("owner", dataset, source)
     batch = batches.create_batch(
@@ -184,7 +185,37 @@ def test_batches_of_imported_traces_can_be_exported(runs, tmp_path, monkeypatch,
     document = decode_snapshot(
         batch_capture.capture_snapshot("owner", batch["batch_id"], batch["revision"], mode)
     )
-    assert document["datasets"][0]["source"]["kind"] == "local_files"
+    exported = document["datasets"][0]["source"]
+    assert exported["kind"] == "local_files"
+    order = "reversed" if axis[0] > axis[-1] else None
+    assert [entry.get("axis_order") for entry in exported["mapping"]["traces"]] == [order] * 2
+
+
+def test_a_decreasing_axis_is_reversed_with_its_signal_and_recorded(runs):
+    paths = [runs / "a.csv", runs / "december" / "b.csv"]
+    curves = [_curve(paths[0], axis=[1800, 1750, 1640], signal=[1, 5, 2]), _curve(paths[1])]
+    dataset, source, receipts = local_files.read_dataset(
+        _request(files=["runs/a.csv", "runs/december/b.csv"], separation="other"),
+        lambda payload: {"runs": [{"curves": [curve]} for curve in curves]},
+    )
+    assert dataset.traces[0].axis == [1640, 1750, 1800]
+    assert dataset.traces[0].signal == [2, 5, 1]
+    assert [receipt["axis_order"] for receipt in receipts] == ["reversed", "as_stored"]
+    assert receipts[0]["axis_range"] == [1640, 1800]
+    # An import that was not reversed keeps the record it had before.
+    assert [set(entry) for entry in source["mapping"]["traces"]] == [
+        {"trace_id", "file", "source_sha256", "axis_order"},
+        {"trace_id", "file", "source_sha256"},
+    ]
+    assert json.loads(source["content"])["traces"] == source["mapping"]["traces"]
+
+
+@pytest.mark.parametrize("axis", [[3, 1, 2], [3, 2, 2], [1, 3, 2]])
+def test_an_axis_in_neither_direction_is_still_refused(runs, axis):
+    with pytest.raises(ValueError, match="strictly increasing"):
+        local_files.read_dataset(
+            _request(), lambda payload: {"runs": [{"curves": [_curve(runs / "a.csv", axis=axis)]}]}
+        )
 
 
 def test_injection_ids_stay_unique():
@@ -423,6 +454,21 @@ def test_jcamp_text_matches_the_folder_reader_under_every_suffix(spectra, name):
     assert [trace.signal_unit] == folder["signal_unit"] == ["ABSORBANCE"]
     digest = hashlib.sha256((spectra / name).read_bytes()).hexdigest()
     assert [receipts[0]["source_sha256"]] == folder["source_sha256"] == [digest]
+
+
+@pytest.mark.r_backend
+def test_a_spectrum_stored_from_high_to_low_wavenumber_matches_its_reverse(spectra):
+    (spectra / "up.jdx").write_text(JCAMP)
+    down = JCAMP.replace("FIRSTX=1640", "FIRSTX=1672").replace("LASTX=1672", "LASTX=1640")
+    down = down.replace(
+        "1640 25 140 900 310 60\n1660 45 480 120 25", "1672 25 120 480 45 60\n1652 310 900 140 25"
+    )
+    (spectra / "down.jdx").write_text(down)
+    rising, _, up = _read_spectrum("up.jdx")
+    falling, _, back = _read_spectrum("down.jdx")
+    assert falling.traces[0].axis == rising.traces[0].axis
+    assert falling.traces[0].signal == rising.traces[0].signal
+    assert (up[0]["axis_order"], back[0]["axis_order"]) == ("as_stored", "reversed")
 
 
 @pytest.mark.r_backend
