@@ -32,9 +32,9 @@ No new package, campaign runtime or optimizer is needed.
 
 | Part of the problem | Owner | Exists today | Missing |
 | --- | --- | --- | --- |
-| Retention, width, resolution, solvent and cycle time | `measure` | `measure_retention_fit()`, `measure_predict_separation()`, `measure_gradient_program()` | Prediction for many programs and many parameter draws in one call |
+| Retention, width, resolution, solvent and cycle time | `measure` | `measure_retention_fit()`, `measure_predict_separation()`, `measure_gradient_program()`, and `measure_separation_probability()` for many programs and parameter draws in one call | Nothing for this problem |
 | Which programs an instrument can run | `measure` | `measure_method_space()`, `measure_method_feasibility()`, from [#92](https://github.com/JamesHWade/measure/issues/92) | Nothing for this problem |
-| Whether a predicted panel is acceptable | `measure` objectives, [#93](https://github.com/JamesHWade/measure/issues/93) | Critical resolution for one prediction | Acceptance as a probability over calibrated uncertainty |
+| Whether a predicted panel is acceptable | `measure` objectives, [#93](https://github.com/JamesHWade/measure/issues/93) | Critical resolution for one prediction, and the probability of reaching it over calibrated uncertainty | Errors shared by every draw, such as a wrong retention law |
 | Which model and data support the prediction | `measure-service` | Method declarations, evidence snapshots | A versioned observation model that names its calibration, draws and support limits |
 | What a wrong release or another injection costs | Suppose, [#22](https://github.com/JamesHWade/suppose/issues/22) | Decision cases are planned | The loss that turns acceptance probability into a choice |
 | Whether to spend an injection, and when to stop | BO-MCP | Campaign planning and budgets | Accepting an externally proposed method as a candidate |

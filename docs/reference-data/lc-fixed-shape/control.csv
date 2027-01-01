@@ -1,0 +1,13 @@
+run,gradient_min,measured_resolution,measured_against_neighbor,nominal_resolution,neue_kuss_resolution,quadratic_rate,neue_kuss_rate,supported,accepted
+Experiment_124,12.5157,2.74729,9.853835,0.891658,1.017338,0.144,0.166,False,False
+Experiment_128,11.1285,3.885453,0.596613,0.656277,0.594331,0.0,0.0,False,False
+Experiment_134,9.8429,3.434113,0.262207,0.276421,0.291057,0.0,0.0,True,False
+Experiment_145,14.0442,3.342325,0.035866,0.067001,0.027915,0.0,0.0,True,False
+Experiment_147,13.4551,4.576707,2.063855,2.131527,2.145353,0.998,1.0,False,False
+Experiment_151,9.2735,4.212143,0.035503,0.101067,0.059969,0.0,0.0,False,False
+Experiment_170,9.9853,3.767712,0.598423,0.600385,0.585951,0.0,0.0,True,False
+Experiment_184,13.9768,4.336315,0.667609,0.736577,0.673619,0.0,0.0,False,False
+Experiment_187,9.141,1.428333,1.046774,1.184749,1.1091,0.0,0.0,True,False
+Experiment_188,13.6177,3.097494,0.072818,0.048036,0.079754,0.0,0.0,True,False
+Experiment_195,13.0997,3.856018,1.657992,1.771826,1.747613,0.976,0.988,True,True
+Experiment_196,11.7101,5.32778,2.934654,2.786097,2.904996,1.0,1.0,True,True

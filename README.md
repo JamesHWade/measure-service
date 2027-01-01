@@ -121,6 +121,7 @@ fitting, broader BO policies and instrument adapters are
 - [Retention equations, units and qualification scope](docs/retention-model-qualification.md)
 - [Design proposal: search over method structures](docs/inverse-measurement-design.md)
 - [Offline LC method discovery results](docs/lc-method-discovery-results.md)
+- [Follow-up: one more fixed gradient shape did not help](docs/lc-fixed-shape-results.md)
 - [Reproduce archived retention input qualification](docs/retention-reference-benchmark.md)
 - [MCP tool reference](docs/tools.md)
 - [Architecture and package boundaries](docs/architecture.md)

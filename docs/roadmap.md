@@ -97,7 +97,9 @@ exist merely because it appears here.
 
 An [offline study](lc-method-discovery-results.md) tested whether searching over
 gradient structures beats tuning fixed ones. It did not meet its declared limit,
-so no structure search is planned for the service. The
+so no structure search is planned for the service. A
+[follow-up](lc-fixed-shape-results.md) found that adding the shape it used most
+to the fixed families did not help either. The
 [design proposal](inverse-measurement-design.md) records what would reopen it.
 
 Native NPZ persistence, mzML exchange and a usable mzML reader are separate

@@ -67,8 +67,11 @@ FAMILIES = {
     "three-ramp": _family("rrr"),  # the archive's method shape
     "flexible": _family("rrrrrr"),
     "flexible-any-direction": _family("rrrrrr", monotone=False),
+    # Added after the first study. Keep it last: FIXED depends on the order.
+    "ramp-hold-ramp-hold": _family("rhrh"),
 }
 FIXED = tuple(FAMILIES)[:7]
+GROUPS = {"fixed": FIXED, "fixed-plus-rhrh": (*FIXED, "ramp-hold-ramp-hold")}
 
 
 def decode(u, structure_arrays, space: Space):

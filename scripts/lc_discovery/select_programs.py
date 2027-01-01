@@ -3,7 +3,8 @@
     python select_programs.py DECLARATION WORK
 
 Writes ``stress.json``, ``recheck.csv`` and ``space.json``. The column model
-is slow, so it checks the first repeat of the two main arms in every case.
+is slow, so it checks the first repeat of the main arms in every case. A
+declaration may name its own arms under ``checked``.
 """
 
 import csv
@@ -19,15 +20,17 @@ ALSO = ("open-support", "nominal-only", "coarse-model")
 
 def main():
     d, _ = study.load(sys.argv[1])
+    checked = d.get("checked", {"main": MAIN, "also": ALSO})
+    main_arms, also = tuple(checked["main"]), tuple(checked["also"])
     work = Path(sys.argv[2])
     rows = json.loads((work / "verified-verification.json").read_text())["rows"]
-    chosen = [r for r in rows if r["found"] and r["arm"] in MAIN + ALSO]
+    chosen = [r for r in rows if r["found"] and r["arm"] in main_arms + also]
     items = [
         {
             **{k: r[k] for k in ("case", "arm", "seed")},
             "time": r["final"]["time"],
             "B": r["final"]["B"],
-            "column": r["seed"] == 0 and r["arm"] in MAIN,
+            "column": r["seed"] == 0 and r["arm"] in main_arms,
         }
         for r in chosen
     ]

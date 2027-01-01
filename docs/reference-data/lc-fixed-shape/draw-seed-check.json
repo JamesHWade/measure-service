@@ -1,0 +1,277 @@
+{
+ "status": "post hoc check: only the seed of the search draws differs from the frozen declaration",
+ "seeds": {
+  "frozen": 5011,
+  "check": 11
+ },
+ "draws_by_hold_up_min": {
+  "frozen": {
+   "32": {
+    "0.45": 2,
+    "0.50": 6,
+    "0.55": 7,
+    "0.60": 8,
+    "0.65": 9
+   },
+   "64": {
+    "0.45": 8,
+    "0.50": 18,
+    "0.55": 11,
+    "0.60": 14,
+    "0.65": 13
+   }
+  },
+  "check": {
+   "32": {
+    "0.45": 9,
+    "0.50": 8,
+    "0.55": 5,
+    "0.60": 6,
+    "0.65": 4
+   },
+   "64": {
+    "0.45": 13,
+    "0.50": 12,
+    "0.55": 14,
+    "0.60": 11,
+    "0.65": 14
+   }
+  }
+ },
+ "arms": [
+  {
+   "arm": "fixed-7x",
+   "runs": 264,
+   "found": 231,
+   "accepted": 206,
+   "accepted_share": 0.7803030303030303,
+   "false_accepts": 0,
+   "accepted_in_worlds": 206,
+   "median_cycle_min": 15.78,
+   "median_gradient_min": 4.529999999999999,
+   "median_segments": 3.0,
+   "median_parameters": 5.0,
+   "median_quadratic_rate": 0.982,
+   "median_neue_kuss_rate": 0.994,
+   "median_true_rate": 1.0,
+   "units": 1836584.2424242424,
+   "programs": 28181.321969696968,
+   "seconds": 29.74054125552533
+  },
+  {
+   "arm": "fixed-plus-rhrh-7x",
+   "runs": 264,
+   "found": 231,
+   "accepted": 214,
+   "accepted_share": 0.8106060606060606,
+   "false_accepts": 0,
+   "accepted_in_worlds": 214,
+   "median_cycle_min": 15.74,
+   "median_gradient_min": 4.49,
+   "median_segments": 3.0,
+   "median_parameters": 6.0,
+   "median_quadratic_rate": 0.983,
+   "median_neue_kuss_rate": 0.994,
+   "median_true_rate": 1.0,
+   "units": 1835605.0909090908,
+   "programs": 28177.284090909092,
+   "seconds": 29.29437484358663
+  },
+  {
+   "arm": "fixed-7x-first-margin",
+   "runs": 264,
+   "found": 235,
+   "accepted": 216,
+   "accepted_share": 0.8181818181818182,
+   "false_accepts": 2,
+   "accepted_in_worlds": 216,
+   "median_cycle_min": 15.57,
+   "median_gradient_min": 4.32,
+   "median_segments": 3.0,
+   "median_parameters": 5.0,
+   "median_quadratic_rate": 0.958,
+   "median_neue_kuss_rate": 0.98,
+   "median_true_rate": 1.0,
+   "units": 918950.303030303,
+   "programs": 28186.85606060606,
+   "seconds": 14.89661367009588
+  }
+ ],
+ "comparison": {
+  "from": "fixed-7x",
+  "to": "fixed-plus-rhrh-7x",
+  "cases_compared": 70,
+  "median_minutes_saved": 0.009999999999999787,
+  "median_interval": [
+   0.0,
+   0.05999999999999961
+  ],
+  "minutes_saved_by_case": {
+   "shape-002": 0.6699999999999982,
+   "shape-004": 0.0,
+   "shape-011": -0.08999999999999986,
+   "shape-012": -0.010000000000001563,
+   "shape-014": 0.47000000000000064,
+   "shape-015": 0.6400000000000006,
+   "shape-016": 0.02999999999999936,
+   "shape-017": 0.0,
+   "shape-019": 0.009999999999999787,
+   "shape-020": -0.019999999999999574,
+   "shape-021": 0.0,
+   "shape-024": 0.0,
+   "shape-026": 0.0799999999999983,
+   "shape-029": -0.02499999999999858,
+   "shape-030": 1.4100000000000001,
+   "shape-035": -0.129999999999999,
+   "shape-036": 5.079999999999998,
+   "shape-038": 0.015000000000000568,
+   "shape-040": 0.0,
+   "shape-044": 0.2900000000000009,
+   "shape-045": 0.0,
+   "shape-046": 0.0,
+   "shape-051": 0.09999999999999964,
+   "shape-057": 0.009999999999999787,
+   "shape-059": 0.0,
+   "shape-060": -0.00999999999999801,
+   "shape-061": 0.010000000000001563,
+   "shape-062": 1.8300000000000018,
+   "shape-070": 0.08999999999999986,
+   "shape-077": 0.21000000000000085,
+   "shape-079": 0.0,
+   "shape-082": 0.00999999999999801,
+   "shape-084": 0.009999999999999787,
+   "shape-085": 0.41999999999999993,
+   "shape-093": 0.00999999999999801,
+   "shape-094": -0.25,
+   "shape-095": 0.05000000000000071,
+   "shape-099": 0.14999999999999858,
+   "shape-101": 0.5900000000000016,
+   "shape-102": 0.14000000000000057,
+   "shape-104": -0.019999999999999574,
+   "shape-107": 0.4399999999999995,
+   "shape-115": 0.14000000000000057,
+   "shape-120": 2.9499999999999993,
+   "shape-121": 0.0,
+   "shape-125": 0.0,
+   "shape-126": -0.0400000000000027,
+   "shape-128": 0.0,
+   "shape-129": 0.009999999999999787,
+   "shape-131": 0.0,
+   "shape-136": -0.08000000000000185,
+   "shape-137": 0.43000000000000327,
+   "shape-138": 0.3099999999999987,
+   "shape-139": 0.0,
+   "shape-141": -0.03500000000000014,
+   "shape-142": 0.0,
+   "shape-143": 0.15000000000000036,
+   "shape-145": 0.009999999999999787,
+   "shape-147": -0.005000000000002558,
+   "shape-152": 0.009999999999999787,
+   "shape-160": -0.010000000000001563,
+   "shape-161": 0.17999999999999972,
+   "shape-162": 0.005000000000000782,
+   "shape-165": 0.3000000000000007,
+   "shape-167": 0.0,
+   "shape-170": 0.10999999999999943,
+   "shape-176": -0.0799999999999983,
+   "shape-177": 1.5699999999999967,
+   "shape-178": 0.40000000000000036,
+   "shape-180": 1.5700000000000003
+  },
+  "accepted_share_gain": 0.030303030303030307,
+  "accepted_share_interval": [
+   -1.261617073437678e-18,
+   0.06439393939393939
+  ],
+  "false_accept_change": 0.0,
+  "false_accept_interval": [
+   0.0,
+   0.0
+  ],
+  "faster": "no",
+  "solves_more": "no",
+  "as_safe": "yes",
+  "verdict": "does not earn its place",
+  "mean_minutes_saved": 0.28721428571428564,
+  "mean_interval": [
+   0.1268553571428571,
+   0.4902910714285714
+  ],
+  "share_saving_large": 0.08571428571428572,
+  "share_saving_large_interval": [
+   0.02857142857142857,
+   0.15714285714285714
+  ],
+  "share_losing_large": 0.0,
+  "share_losing_large_interval": [
+   0.0,
+   0.0
+  ]
+ },
+ "acceptance_rules": [
+  {
+   "arm": "fixed-7x",
+   "rule": "first_rule",
+   "programs": 231,
+   "good_programs": 229,
+   "accepted": 231,
+   "false_accepts": 2,
+   "false_accept_worlds": [
+    "shape-083"
+   ],
+   "good_rejected": 0
+  },
+  {
+   "arm": "fixed-7x",
+   "rule": "strict_rule",
+   "programs": 231,
+   "good_programs": 229,
+   "accepted": 206,
+   "false_accepts": 0,
+   "false_accept_worlds": [],
+   "good_rejected": 23
+  },
+  {
+   "arm": "fixed-plus-rhrh-7x",
+   "rule": "first_rule",
+   "programs": 231,
+   "good_programs": 231,
+   "accepted": 231,
+   "false_accepts": 0,
+   "false_accept_worlds": [],
+   "good_rejected": 0
+  },
+  {
+   "arm": "fixed-plus-rhrh-7x",
+   "rule": "strict_rule",
+   "programs": 231,
+   "good_programs": 231,
+   "accepted": 214,
+   "false_accepts": 0,
+   "false_accept_worlds": [],
+   "good_rejected": 17
+  },
+  {
+   "arm": "fixed-7x-first-margin",
+   "rule": "first_rule",
+   "programs": 235,
+   "good_programs": 230,
+   "accepted": 216,
+   "false_accepts": 2,
+   "false_accept_worlds": [
+    "shape-029"
+   ],
+   "good_rejected": 16
+  },
+  {
+   "arm": "fixed-7x-first-margin",
+   "rule": "strict_rule",
+   "programs": 235,
+   "good_programs": 230,
+   "accepted": 135,
+   "false_accepts": 0,
+   "false_accept_worlds": [],
+   "good_rejected": 95
+  }
+ ]
+}
