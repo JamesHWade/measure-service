@@ -218,6 +218,10 @@ median of 15.8 min. That is another observation made after the fact.
 
 - The worlds resemble one sample and share its scouting plan. They do not cover
   temperature, pH, overload, tailing or changes in column chemistry.
+- Searches and worlds share an unnamed early peak that stays at 0.92 min. In the
+  Sample7C archive that peak [moves](lc-method-discovery-results.md#limits). The
+  comparisons between searches still stand, but the Sample7C programs may not
+  clear it.
 - A world enters only if it can be calibrated. The result says nothing about the
   92 primary worlds that could not.
 - Searches solved different sets of worlds, so cycle times compare the 63 worlds
@@ -242,7 +246,8 @@ keeping its finished rows.
    those worlds alone.
 2. **Work on the model, not the pass rate.** Estimate the column clock with the
    retention parameters, and compare models on held-out scouting runs. That
-   targets the error that no pass rate caught.
+   targets the error that no pass rate caught. `measure_retention_clock_fit()`
+   now does the first part, if the scouting runs can determine the clock.
 3. **Give each case its own search draws**, or repeat a study over several draw
    seeds.
 4. **Measure.** The open question from the first study is still whether the
