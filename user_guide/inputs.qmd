@@ -2,7 +2,7 @@
 title: "Traces & Native Acquisitions"
 ---
 
-A local `measure-service` can read instrument files from folders its operator lists in `MEASURE_MCP_IMPORT_DIRS`. In the repository, `docs/inputs.md` lists the supported files and the rules for reading them. Every service also accepts inputs directly in MCP tool arguments. It never opens a path outside the approved folders or fetches a remote URL.
+A local `measure-service` can read instrument files from folders its operator lists in `MEASURE_MCP_IMPORT_DIRS`. The [input format guide](https://github.com/JamesHWade/measure-service/blob/main/docs/inputs.md) lists the supported files and the rules for reading them. Every service also accepts inputs directly in MCP tool arguments. It never opens a path outside the approved folders or fetches a remote URL.
 
 ## Ingestion tools at a glance
 

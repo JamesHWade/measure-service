@@ -16,7 +16,7 @@ Analytical trace tools delegate numerical processing to the installed [`measure`
 4. **Area integration:** Trapezoidal integration with `local`, `global`, or `none` baseline rules, plus explicit overlap diagnostics when neighboring peak boundaries touch or overlap.
 
 ::: {.callout-warning title="Index space vs. axis space"}
-ALS baseline correction and Gaussian smoothing operate on **sample indices** (`smoothing_sigma` is in sample points), while `min_distance` and trapezoidal integration operate on the **declared elution axis**. On irregular grids, index-based preprocessing varies in physical width and the service emits an irregular-grid warning. See `docs/peak-settings.md` and `docs/peak-boundaries.md` for the reproducible ALS sampling-sensitivity study and overlap-warning contract.
+ALS baseline correction and Gaussian smoothing operate on **sample indices** (`smoothing_sigma` is in sample points), while `min_distance` and trapezoidal integration operate on the **declared elution axis**. On irregular grids, index-based preprocessing varies in physical width and the service emits an irregular-grid warning. See [peak settings](https://github.com/JamesHWade/measure-service/blob/main/docs/peak-settings.md) for the reproducible ALS sampling-sensitivity study and [peak boundaries](https://github.com/JamesHWade/measure-service/blob/main/docs/peak-boundaries.md) for the overlap-warning contract.
 :::
 
 ### Paging evidence and local reports

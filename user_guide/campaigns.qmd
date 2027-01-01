@@ -35,5 +35,5 @@ Campaign execution is fully auditable across restarts and failures:
 ![Matched five-arm target and noise-prior ablation study endpoints](../assets/figures/ablation-success.png){.diagram-frame}
 
 ::: {.callout-note title="Current scope of campaigns"}
-The tested campaign stack covers single-fidelity matched synthetic protocols (including ablation studies and sequential qualification in `docs/synthetic-campaigns.md`, `docs/synthetic-ablations.md`, and `docs/campaign-runtime.md`). Broader caller-defined spaces, multi-fidelity physical-data refits, and instrument execution remain roadmap work.
+The tested campaign stack covers single-fidelity matched synthetic protocols (including ablation studies and sequential qualification; see [matched campaigns](https://github.com/JamesHWade/measure-service/blob/main/docs/synthetic-campaigns.md), [ablation studies](https://github.com/JamesHWade/measure-service/blob/main/docs/synthetic-ablations.md) and the [campaign runtime](https://github.com/JamesHWade/measure-service/blob/main/docs/campaign-runtime.md)). Broader caller-defined spaces, multi-fidelity physical-data refits, and instrument execution remain roadmap work.
 :::

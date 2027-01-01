@@ -10,6 +10,8 @@ from jsonschema import validate
 
 from measure_service.server import mcp
 
+REPOSITORY_FILES = "https://github.com/JamesHWade/measure-service/blob/main/"
+
 
 def _strip_code_blocks(text: str) -> str:
     return re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
@@ -34,6 +36,12 @@ def check() -> None:
         prose = _strip_code_blocks(text)
         for destination in re.findall(r"\[[^\]]*\]\(([^\s)]+)\)", prose):
             url = urlsplit(destination)
+            if destination.startswith(REPOSITORY_FILES):
+                path = urlsplit(destination.removeprefix(REPOSITORY_FILES)).path
+                if not (root / unquote(path)).is_file():
+                    raise SystemExit(f"Broken link in {document.relative_to(root)}: {destination}")
+                links += 1
+                continue
             if url.scheme or url.netloc or not url.path:
                 continue
             if document.parent == user_guide and url.path.startswith("../reference/mcp/"):
@@ -46,6 +54,12 @@ def check() -> None:
                 target = (document.parent / unquote(url.path)).resolve()
             if not target.is_file():
                 raise SystemExit(f"Broken link in {document.relative_to(root)}: {destination}")
+            published = document == index_qmd or document.parent == user_guide
+            if published and target.is_relative_to(root / "docs"):
+                raise SystemExit(
+                    f"Broken link in {document.relative_to(root)}: {destination}. "
+                    f"The site does not publish docs/. Link to {REPOSITORY_FILES}docs/ instead."
+                )
             links += 1
 
         blocks = re.findall(r"^```json\s*\n(.*?)^```", text, flags=re.MULTILINE | re.DOTALL)
@@ -63,7 +77,7 @@ def check() -> None:
             examples += 1
 
     print(
-        f"Checked {len(documents)} Markdown/Quarto files, {links} local links and {examples} JSON examples"
+        f"Checked {len(documents)} Markdown/Quarto files, {links} repository links and {examples} JSON examples"
     )
 
 

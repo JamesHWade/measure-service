@@ -23,7 +23,7 @@ Local **stdio** is the primary development path. For shared deployments, `measur
 - **Hosted HTTP (`connect`):** Rejects `local` identity mode. Behind a trusted proxy, the service reads verified Connect caller identity (supporting Connect credentials / API visitor lookup) and scopes every read, write, batch, and capture to `connect:<UUID>`.
 
 ::: {.callout-warning title="Header parsing is NOT authentication"}
-`measure-service` does not validate bearer tokens, OAuth grants, or cryptographic header signatures on its own. A trusted reverse proxy **must** authenticate callers, strip caller-supplied identity headers, inject verified identity, configure allowed public `Host`/`Origin` authorities (see `docs/http-authorities.md`), and prevent direct network access to the loopback process.
+`measure-service` does not validate bearer tokens, OAuth grants, or cryptographic header signatures on its own. A trusted reverse proxy **must** authenticate callers, strip caller-supplied identity headers, inject verified identity, configure allowed public `Host`/`Origin` authorities (see [public hosts and origins](https://github.com/JamesHWade/measure-service/blob/main/docs/http-authorities.md)), and prevent direct network access to the loopback process.
 :::
 
 ## Hosting on Posit Connect
@@ -39,14 +39,14 @@ python scripts/build_connect_bundle.py \
   --output build/bundle
 ```
 
-Before inviting external researchers to a hosted instance, complete the qualification checklist in `docs/pilot-readiness.md`, run `measure-service-pilot` two-account checks (`docs/pilot-client.md`), and record live host evidence (`docs/pilot-host-record.md`, tracked in [issue #116](https://github.com/JamesHWade/measure-service/issues/116)).
+Before inviting external researchers to a hosted instance, complete the [qualification checklist](https://github.com/JamesHWade/measure-service/blob/main/docs/pilot-readiness.md), run the [two-account checks](https://github.com/JamesHWade/measure-service/blob/main/docs/pilot-client.md) with `measure-service-pilot`, and record [live host evidence](https://github.com/JamesHWade/measure-service/blob/main/docs/pilot-host-record.md) (tracked in [issue #116](https://github.com/JamesHWade/measure-service/issues/116)).
 
 ## Store operations, backups, and read-only access
 
 SQLite (`measure.sqlite3`) is a single-node persistent store:
 
 - **Permissions:** Newly created data directories use mode `0700`. Always point `MEASURE_MCP_DATA_DIR` at a private persistent directory, never a shared temporary path, for real measurements.
-- **Verified backup & restore:** Use `measure-service-store` (see `docs/store-recovery.md` and `docs/store-recovery-example.md`) to take consistent backups, verify digests, and test exact restoration into a separate directory.
-- **Read-only inspection:** Existing stores can be opened in read-only mode without creating or migrating tables (`docs/read-only-store.md`).
-- **Capture retention:** Temporary export and evidence captures are owner-isolated and bounded (`docs/capture-retention.md`).
-- **Project sharing & deletion (design stage):** Runtime records are currently single-owner. The proposed actor/project sharing and tombstone/purge model is documented in `docs/project-sharing-design.md` and tracked in [issue #105](https://github.com/JamesHWade/measure-service/issues/105).
+- **Verified backup & restore:** Use `measure-service-store` (see the [recovery guide](https://github.com/JamesHWade/measure-service/blob/main/docs/store-recovery.md) and its [worked example](https://github.com/JamesHWade/measure-service/blob/main/docs/store-recovery-example.md)) to take consistent backups, verify digests, and test exact restoration into a separate directory.
+- **Read-only inspection:** Existing stores can be opened in read-only mode without creating or migrating tables. See [read-only stores](https://github.com/JamesHWade/measure-service/blob/main/docs/read-only-store.md).
+- **Capture retention:** Temporary export and evidence captures are owner-isolated and bounded. See [capture retention](https://github.com/JamesHWade/measure-service/blob/main/docs/capture-retention.md).
+- **Project sharing & deletion (design stage):** Runtime records are currently single-owner. The [proposed design](https://github.com/JamesHWade/measure-service/blob/main/docs/project-sharing-design.md) covers actor/project sharing and the tombstone/purge model. It is tracked in [issue #105](https://github.com/JamesHWade/measure-service/issues/105).

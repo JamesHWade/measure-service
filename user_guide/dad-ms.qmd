@@ -35,11 +35,11 @@ measure-service-client dad dense-run --array dad-grid --time-axis 1 \
 
 ## Separating overlapping components
 
-[`measurement_analyze_dad`](../reference/mcp/measurement_analyze_dad.qmd) resolves an array or one region into one to four components, each with an elution profile and a UV spectrum. In the repository, `docs/dad-plane.md` works through an example and explains the status, purity check and limits.
+[`measurement_analyze_dad`](../reference/mcp/measurement_analyze_dad.qmd) resolves an array or one region into one to four components, each with an elution profile and a UV spectrum. The [detector guide](https://github.com/JamesHWade/measure-service/blob/main/docs/dad-plane.md) works through an example and explains the status, purity check and limits.
 
 ## Matching peaks across runs
 
-[`measurement_correspond_peaks`](../reference/mcp/measurement_correspond_peaks.qmd) links peaks between runs by retention time and, when supplied, UV spectrum. It is in the `batches` tool group. In the repository, `docs/peak-correspondence.md` shows why the spectra matter when peaks change order.
+[`measurement_correspond_peaks`](../reference/mcp/measurement_correspond_peaks.qmd) links peaks between runs by retention time and, when supplied, UV spectrum. It is in the `batches` tool group. The [peak matching guide](https://github.com/JamesHWade/measure-service/blob/main/docs/peak-correspondence.md) shows why the spectra matter when peaks change order.
 
 ## Scan-linked LC–MS extracted-ion chromatograms (XIC)
 

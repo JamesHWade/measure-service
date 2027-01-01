@@ -13,7 +13,7 @@ python -m venv .venv
 .venv/bin/python -m pip install .
 ```
 
-On Windows, replace `.venv/bin/python` with `.venv\Scripts\python.exe`. For repeatable offline installations from exact source snapshots, see `docs/local-alpha-install.md` in the repository.
+On Windows, replace `.venv/bin/python` with `.venv\Scripts\python.exe`. For repeatable offline installations from exact source snapshots, see [installing a local alpha build](https://github.com/JamesHWade/measure-service/blob/main/docs/local-alpha-install.md).
 
 ## 2. Install the analytical backends
 
