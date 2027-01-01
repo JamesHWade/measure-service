@@ -379,7 +379,8 @@ datasets, source assets, results and history, or to import that evidence into a
 new store with a fresh pending batch. Import does not recreate active historical
 claims or establish fresh numerical reproduction.
 
-This is the single-trace slice of service #11. MOCCA2 interoperability, DAD/MS,
-cross-run component assignments and calibration revisions remain separate work.
+The archive also carries [peak assignments](peak-correspondence.md) and
+stored calibration revisions. MOCCA2 interoperability and DAD/MS source
+bundles remain open under service #11.
 Optimizer campaign state and consumed observation snapshots are not modified
 by analytical batch retry, recovery or local evidence import.

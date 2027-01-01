@@ -120,13 +120,36 @@ To check it in the new store, call `measurement_save_batch_quantitation` with th
 same `method` and name the imported result in `supersedes_quantitation_id`. The
 fresh result becomes the next revision, and both stay readable for comparison.
 
+## Stored peak matches
+
+A self-contained archive includes every [assignment revision](peak-correspondence.md#save-an-assignment-with-a-batch).
+Each one keeps the supplied peak table, settings, links to the frozen batch
+inputs, R evidence and any correction reason. The `references` form retains
+the run mapping, method, revision history and digests with `spec` and `result`
+set to null. The `revision_sha256` digest binds the input and evidence digests
+to the local IDs, batch method, selected runs and revision history.
+
+After import, look up the original `correspondence_id` in the receipt's
+`correspondence_map` and pass the resulting ID to
+`measurement_get_batch_correspondence`. The new record names the local batch,
+manifest, datasets and predecessor, so its `revision_sha256` changes.
+Its `import_origin` points back to the archived record. The original `spec`,
+`result`, `assignment_revision` and timestamp stay unchanged. To append a correction, use the new batch's
+manifest digest and the latest local correspondence ID.
+
 ## Format and limits
 
-The document profile is `measure-chromatogram-batch-snapshot/1`. Its schema
-version is `1.0`, or `1.1` when the batch has stored quantitations. Version
-`1.1` adds the `quantitations` array and sets
-`availability.calibration_revisions` to `included`. Service versions that only
-know `1.0` refuse a `1.1` archive. The ZIP profile is `measure-chromatogram-batch-bundle/1` and contains
+The document profile is `measure-chromatogram-batch-snapshot/1`. Export uses the
+oldest version that can carry the saved results. Older readers reject versions
+they do not support.
+
+| Saved batch results | Schema | Additional fields |
+| --- | --- | --- |
+| Neither kind | `1.0` | None |
+| Quantitations only | `1.1` | `quantitations`, with `availability.calibration_revisions` set to `included` |
+| Peak matches, with or without quantitations | `1.2` | `correspondences`, with `availability.component_correspondences` set to `included`, plus the quantitation fields when present |
+
+The ZIP profile is `measure-chromatogram-batch-bundle/1` and contains
 exactly `manifest.json` and `snapshot.json`. Canonical JSON, strict field sets,
 finite numbers, unique IDs, dataset/source/result/evidence digests and
 cross-record bindings are checked before import. Digests establish content
@@ -134,18 +157,16 @@ identity; they do not authenticate an archive's historical author.
 
 The snapshot limit is 64 MiB, with 256 KiB additional archive overhead. A
 snapshot may contain at most 32 items, datasets and analyses, 256 attempts, 256
-runs, 1,024 control events, 64 quantitation revisions and 500,000 total raw
-points across the complete dataset closure. Existing per-record limits still
-apply. Over-budget capture rejects instead of truncating. Archive readers bound
-actual decompressed bytes and reject unknown members, duplicate names,
-encrypted files, unsupported compression, symlinks, traversal paths, malformed
-JSON and integrity failures. No files are extracted from the ZIP.
+runs, 1,024 control events, 64 quantitation revisions, 16 assignment revisions
+and 500,000 total raw points across the complete dataset closure. Existing
+per-record limits still apply. Capture fails if the evidence exceeds a limit.
+Archive readers bound actual decompressed bytes and reject unknown members,
+duplicate names, encrypted files, unsupported compression, symlinks, traversal
+paths, malformed JSON and integrity failures. No files are extracted from the ZIP.
 
 This format covers scalar single-trace chromatogram processing. It does not
-carry linked component correspondences, restore campaign/optimizer or
-historical operational state, establish physical validation, or claim MOCCA2
-interoperability. Those limits are explicit in the snapshot's availability
-fields.
+restore optimizer campaigns or historical operational state, establish physical
+validation, or claim MOCCA2 interoperability.
 
 Run the [complete synthetic example](batch-snapshot-example.md) to retain a
 partially completed source batch, import its evidence, and compare explicit

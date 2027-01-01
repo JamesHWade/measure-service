@@ -49,7 +49,7 @@ temporary store before you connect real measurements.
 | Analytical batches | `batches` | Frozen owned inputs, bounded parallel processing, retained history, portable source/result snapshots and new-store import | Single-trace processing; historical execution authority and instrument execution are not imported |
 | Peak quantitation | core | Linear response calibration from supplied standards | Caller assigns the peak; no automatic dilution, LOD or uncertainty |
 | [Batch quantitation](docs/chromatogram-batches.md#quantify-the-batch) | `batches` | One analyte calibrated from a batch's standards, with blank, QC, dilution, optional ISTD response-ratio normalization, and inverse-regression `concentration_se`; stored results keep every correction as a revision | Peaks assigned by retention window; regression SE only (not full uncertainty/validated limits); storing a result does not approve it |
-| [Peak correspondence](docs/peak-correspondence.md) | `batches` | Link peaks across runs from retention and optional UV spectra, keeping ambiguous and missing peaks explicit | Scores are not identification; the caller supplies the peaks and the result is not stored |
+| [Peak correspondence](docs/peak-correspondence.md) | `batches` | Match peaks by retention and optional UV spectra, then save and export assignment revisions with a batch | The caller supplies the peaks. Scores alone cannot identify a compound |
 | Relative SEC | core | Calibration, molecular-weight averages and distributions | Requires corrected `measure.sec`; results are relative to supplied standards |
 | [SEC-MALS](docs/analysis.md#sec-mals-concentration) | core | Absolute molecular-weight averages, radius of gyration and an uncertainty budget | Needs aligned, baseline-corrected traces and calibration constants |
 | [NMR verification](docs/nmr-verification.md) | `nmr` | Chemistry and stereo checks, 1D prediction and scoring, owned 1D traces, measured 2D planes, linked MS and IR evidence, structure refinement and reports | Needs the `nmr` Python extra. Raw Bruker data is processed in R with `measure` and imported as a bundle. The neural engines need downloaded checkpoints |
@@ -72,7 +72,7 @@ Validating a new native acquisition, numerical analysis and `measurement_capabil
 Python packages instead of R.
 
 The service does not yet implement the full MoSeS or MOCCA2 workflow. Annotating
-mass spectra, GC–MS, stored peak assignments across runs, retention-model
+mass spectra, GC–MS, retention-model
 fitting, broader BO policies and instrument adapters are
 [roadmap work](docs/roadmap.md).
 

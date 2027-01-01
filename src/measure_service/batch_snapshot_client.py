@@ -14,7 +14,7 @@ from .storage import canonical
 async def collect_batch_snapshot(
     client: Any, batch_id: str, expected_revision: int, mode: str, *, page_size: int = 48_000
 ) -> bytes:
-    from .batch_snapshot import MAX_SNAPSHOT_BYTES, snapshot_manifest
+    from .batch_snapshot import MAX_SNAPSHOT_BYTES, SUPPORTED_VERSIONS, snapshot_manifest
 
     if type(batch_id) is not str or not batch_id.strip() or len(batch_id) > 200:
         raise ValueError("batch_id must be a nonempty ID of at most 200 characters")
@@ -48,7 +48,7 @@ async def collect_batch_snapshot(
     if (
         set(manifest) != fields
         or manifest.get("profile") != "measure-chromatogram-batch-snapshot/1"
-        or manifest.get("schema_version") not in ("1.0", "1.1")
+        or manifest.get("schema_version") not in SUPPORTED_VERSIONS
         or manifest.get("mode") != mode
         or manifest.get("batch_id") != batch_id
         or type(manifest.get("batch_revision")) is not int

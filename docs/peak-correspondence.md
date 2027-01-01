@@ -53,12 +53,66 @@ you see between replicate injections.
 
 - `assignments` has one row per supplied peak. A peak with close competing
   candidates is `unresolved_ambiguous` and gets no track.
-- `matrix` has one row per track and run. A track with no peak in a run reads
-  `missing`, and its area is null, not zero.
+- `matrix` has one row per track and run. A missing peak and an unresolved
+  alternative both have null area. Check `assignment_status` to distinguish
+  them. A supplied area of zero remains zero.
 - `edges` lists every candidate link, including the refused ones, with the
   separate retention and UV scores and the reason.
 - `reference_matches` compares tracks with `reference_standards`, if you supply
   any. Standards never influence which peaks are linked.
+
+## Save an assignment with a batch
+
+`measurement_correspond_peaks` previews a match without storing it. To keep
+the evidence, call `measurement_save_batch_correspondence` with the same
+`spec`, the `batch_id` and `manifest_sha256` from
+`measurement_get_chromatogram_batch`, and a new `idempotency_key`. The service
+checks the frozen inputs and runs the same R calculation. It accepts no
+caller-supplied result.
+
+Use the batch injection ID as each observation's `run_id`. Include at least
+two injections with the same axis unit. A run must select exactly one batch
+item, so a repeated injection ID across channels is ambiguous and the save
+fails. You can use a subset of the batch. A run with no supplied peaks
+is outside the comparison. A missing cell describes an included run.
+
+The service records the batch method and the selected dataset, trace, sample,
+channel, role and units for each run. You supply the peak locations, areas,
+method labels and any spectra. The service cannot verify that you picked
+those peaks from the traces or that a proposed match identifies a compound.
+Use the trace axis unit for locations and widths. For a signal in mAU and
+time in minutes, report areas in mAU·min. The batch can still be pending.
+
+The response keeps the normalized `spec`. Its `result` contains the same
+tables as the preview, both digests, the worker fingerprint and package versions.
+Keep its `correspondence_id`. Only the owner can read or correct the batch.
+
+- Retry the same request with the same key to reopen the original record
+  without R, even after a correction. Changing the request under that key fails.
+- To correct a match, supply the complete revised `spec` with a new
+  `assignment_revision` label, the current ID in `supersedes_correspondence_id`,
+  a `reason` and a new key. Only one correction can replace the same revision.
+- Use `measurement_list_batch_correspondences` with `batch_id` to see all
+  revisions, oldest first. Read any one with
+  `measurement_get_batch_correspondence` and its `correspondence_id`. Both
+  reads work without R. Saving advances the assignment history alone.
+
+## Reopen the original after a correction
+
+With the [R backend installed](quickstart.md), run the
+[synthetic example](../examples/archive_correspondence.py) from the checkout.
+
+```sh
+MEASURE_MCP_R="$(command -v R)" python examples/archive_correspondence.py
+```
+
+Peak A/x at 5.00 min has two candidates at 4.99 and 5.01 min. Correcting
+B/z to 5.40 min leaves one match. The example restarts the service, retries
+the original save, exports a [self-contained archive](batch-snapshots.md)
+and restores it in a new temporary store. It checks both revisions against
+the original inputs and results with R disabled. Look for
+`"peak_x": ["unresolved_ambiguous", "matched"]`, `"original_area": 0` and
+`"missing": null` in the output.
 
 ## Limits
 
@@ -66,7 +120,7 @@ One call takes 2 to 500 peaks and up to 100 reference standards. Spectra need
 2 to 512 points on the same wavelengths. The service checks that their lengths
 agree, but cannot check the wavelengths.
 
-The caller supplies the peaks. The tool does not read them from stored analyses,
-and it does not store the result. Keep the response, which carries input and
-evidence digests, package versions and your `assignment_revision` label. Mass
-spectra are not accepted yet. The tests use synthetic peaks.
+A batch can keep 16 assignment revisions, each up to 1,000,000 bytes of
+canonical UTF-8 JSON including the peak inputs and results. A large comparison
+can exceed that limit even within the peak count limit. Saving then fails
+without truncating the evidence. Mass spectra are not accepted yet.

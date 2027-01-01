@@ -118,6 +118,7 @@ _SERVICE_TABLES = {
     "analysis_batch_attempts",
     "analysis_batch_control_events",
     "batch_quantitations",
+    "batch_correspondences",
     "acquisitions",
     "acquisition_files",
     "ms_traces",

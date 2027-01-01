@@ -143,6 +143,9 @@ _CATALOG_ROWS = (
     ("measurement_get_batch_quantitation", "batches"),
     ("measurement_list_batch_quantitations", "batches"),
     ("measurement_correspond_peaks", "batches"),
+    ("measurement_save_batch_correspondence", "batches"),
+    ("measurement_get_batch_correspondence", "batches"),
+    ("measurement_list_batch_correspondences", "batches"),
     ("measurement_analyze_chromatogram", "traces"),
     ("measurement_analyze_sec", "sec"),
     ("measurement_analyze_sec_mals", "sec"),
@@ -613,6 +616,16 @@ _APPLICABILITY_SPECS: dict[str, ToolApplicability] = {
         "analyze",
         declaration="Links peaks or deconvolved components across multiple runs using RT and spectral evidence, preserving elution-order swaps and ambiguity.",
         requires_r_backend=True,
+    ),
+    "measurement_save_batch_correspondence": _registry_tool(
+        "batch peak correspondence",
+        "analyze",
+        declaration="Matches caller-supplied peaks across batch injections and stores one assignment revision.",
+        requires_r_backend=True,
+    ),
+    "measurement_get_batch_correspondence": _registry_tool("batch peak correspondence", "inspect"),
+    "measurement_list_batch_correspondences": _registry_tool(
+        "batch peak correspondence", "inspect"
     ),
     # 1D chromatogram, SEC, quantitation and analysis evidence
     "measurement_analyze_chromatogram": ToolApplicability(

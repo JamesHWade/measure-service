@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import isclose
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -137,3 +138,133 @@ def correspond_peaks(
     }
     evidence["evidence_sha256"] = sha256(evidence)
     return evidence
+
+
+def validate_evidence(spec: CorrespondenceSpec, evidence: dict[str, Any]) -> None:
+    """Check the retained tables against the request without scoring peaks again."""
+    if not isinstance(evidence, dict) or set(evidence) != {
+        "profile",
+        "input_sha256",
+        "assignment_revision",
+        "tracks",
+        "assignments",
+        "edges",
+        "matrix",
+        "reference_matches",
+        "warnings",
+        "notes",
+        "provenance",
+        "evidence_sha256",
+    }:
+        raise ValueError("Unexpected correspondence evidence fields")
+    if (
+        evidence["profile"] != PROFILE
+        or evidence["assignment_revision"] != spec.assignment_revision
+        or evidence["input_sha256"] != sha256(spec.model_dump(mode="json"))
+        or evidence["evidence_sha256"]
+        != sha256({k: v for k, v in evidence.items() if k != "evidence_sha256"})
+    ):
+        raise ValueError("Correspondence evidence does not match its input, revision or digest")
+
+    provenance = evidence["provenance"]
+    if (
+        not isinstance(provenance, dict)
+        or set(provenance) != {"worker_sha256", "packages", "installed_r_code_md5", "r_version"}
+        or not isinstance(provenance["packages"], dict)
+        or not provenance["packages"].get("measure")
+        or not isinstance(provenance["installed_r_code_md5"], dict)
+        or not isinstance(provenance["r_version"], str)
+        or any(
+            not isinstance(evidence[k], list) or not all(isinstance(v, str) for v in evidence[k])
+            for k in ("warnings", "notes")
+        )
+    ):
+        raise ValueError("Malformed correspondence provenance or notes")
+
+    def rows(table):
+        values = evidence[table]
+        if not isinstance(values, list) or not all(isinstance(row, dict) for row in values):
+            raise ValueError(f"Invalid correspondence {table}")
+        if table != "edges" and any(
+            row.get("assignment_revision") != spec.assignment_revision for row in values
+        ):
+            raise ValueError(f"Unexpected assignment revision in {table}")
+        return values
+
+    observations = {(o.run_id, o.feature_id): o for o in spec.observations}
+    runs = {o.run_id for o in spec.observations}
+    assigned = {}
+    seen = set()
+    for row in rows("assignments"):
+        key = row["run_id"], row["feature_id"]
+        if key not in observations or key in seen:
+            raise ValueError("Unexpected or duplicate peak assignment")
+        seen.add(key)
+        peak = observations[key]
+        for field in ("location", "area", "height", "width", "predicted_location"):
+            # R serializes doubles as decimal JSON. Zero and null must still be exact.
+            expected = getattr(peak, field)
+            value = row[field]
+            if expected is None and value is None:
+                continue
+            if (
+                expected is None
+                or type(value) not in (int, float)
+                or not isclose(value, expected, rel_tol=1e-14)
+            ):
+                raise ValueError(f"Peak assignment changed the supplied {field}")
+        if row["method_id"] != peak.method_id or row["polarity"] != peak.polarity:
+            raise ValueError("Peak assignment changed the method or polarity")
+        if row["track_id"] is None:
+            if row["assignment_status"] != "unresolved_ambiguous":
+                raise ValueError("Unassigned peak must retain its ambiguity")
+            continue
+        if not isinstance(row["track_id"], str) or not row["track_id"].strip():
+            raise ValueError("Invalid correspondence track ID")
+        cell = row["track_id"], row["run_id"]
+        if cell in assigned or row["assignment_status"] not in ("matched", "singleton"):
+            raise ValueError("Invalid or duplicate assignment to a track in one run")
+        assigned[cell] = row
+    if seen != observations.keys():
+        raise ValueError("Assignments do not cover the supplied peaks")
+
+    tracks = {track for track, _ in assigned}
+    table = rows("tracks")
+    if len(table) != len(tracks) or {r["track_id"] for r in table} != tracks:
+        raise ValueError("Tracks do not match the peak assignments")
+    cells = {(track, run) for track in tracks for run in runs}
+    for row in rows("matrix"):
+        cell = row["track_id"], row["run_id"]
+        if cell not in cells:
+            raise ValueError("Unexpected or duplicate correspondence matrix cell")
+        cells.remove(cell)
+        match = assigned.get(cell)
+        if match is None:
+            if type(row["n_alternatives"]) is not int or row["n_alternatives"] < 0:
+                raise ValueError("Invalid count of alternative assignments")
+            status = "unresolved_ambiguous" if row["n_alternatives"] > 0 else "missing"
+            if (
+                row["assignment_status"] != status
+                or row["detection_status"] != status
+                or any(row[k] is not None for k in ("feature_id", "location", "area"))
+            ):
+                raise ValueError("Invalid missing or ambiguous correspondence cell")
+        elif (
+            row["detection_status"] != "detected"
+            or isinstance(row["area"], bool)
+            or any(
+                row[k] != match[k] for k in ("feature_id", "location", "area", "assignment_status")
+            )
+        ):
+            raise ValueError("Correspondence matrix does not match the assigned peak")
+    if cells:
+        raise ValueError("Correspondence matrix does not cover every track and run")
+    for edge in rows("edges"):
+        if edge["run_a"] == edge["run_b"] or any(
+            (edge[f"run_{end}"], edge[f"feature_{end}"]) not in observations for end in ("a", "b")
+        ):
+            raise ValueError("Correspondence edge does not join supplied peaks across runs")
+    standards = {s.analyte_id for s in spec.reference_standards or ()}
+    for match in rows("reference_matches"):
+        if match["track_id"] not in tracks or match["analyte_id"] not in standards:
+            raise ValueError("Correspondence names an unknown track or reference standard")

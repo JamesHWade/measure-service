@@ -37,6 +37,7 @@ from . import (
     campaigns,
     connect_hosting,
     correspondence,
+    correspondence_store,
     dad_analysis,
     dad_plane,
     design_lineage,
@@ -620,6 +621,12 @@ def measurement_registry_capabilities(ctx: Context) -> dict[str, Any]:
             "portable_source_bundle_restore": True,
             "historical_execution_authority_restore": False,
             "instrument_actuation": False,
+        },
+        "batch_correspondences": {
+            "profile": correspondence_store.PROFILE,
+            "run_id": "unique_batch_injection_id",
+            "revisions_per_batch": correspondence_store.MAX_REVISIONS,
+            "bytes_per_revision": correspondence_store.MAX_BYTES,
         },
         "batch_quantitations": {
             "profile": quantitation_store.PROFILE,
@@ -1895,6 +1902,48 @@ async def measurement_correspond_peaks(spec: CorrespondenceSpec, ctx: Context) -
     """Link peaks or deconvolved components across multiple chromatographic runs with explicit retention and spectral evidence, preserving elution-order swaps and ambiguity."""
     identity(ctx)
     return await asyncio.to_thread(correspondence.correspond_peaks, spec, worker=run_worker)
+
+
+@mcp.tool(annotations=RETRY_WRITE, structured_output=True)
+async def measurement_save_batch_correspondence(
+    batch_id: RecordId,
+    manifest_sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")],
+    spec: CorrespondenceSpec,
+    idempotency_key: RequestKey,
+    ctx: Context,
+    supersedes_correspondence_id: RecordId | None = None,
+    reason: Annotated[str, Field(min_length=1, max_length=2000)] | None = None,
+) -> dict[str, Any]:
+    """Match caller-supplied peaks and save an assignment revision with the batch. Each run_id must name one unique injection in the frozen manifest. A correction needs the current correspondence ID, a new assignment_revision and a reason."""
+    return await asyncio.to_thread(
+        correspondence_store.save_correspondence,
+        identity(ctx),
+        batch_id,
+        manifest_sha256,
+        spec,
+        idempotency_key,
+        supersedes_correspondence_id,
+        reason,
+        worker=run_worker,
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_get_batch_correspondence(
+    correspondence_id: RecordId, ctx: Context
+) -> dict[str, Any]:
+    """Read the exact saved peak inputs, matching settings, assignments and evidence by revision ID without running R."""
+    return correspondence_store.get_correspondence(identity(ctx), correspondence_id)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+async def measurement_list_batch_correspondences(
+    batch_id: RecordId, ctx: Context
+) -> dict[str, Any]:
+    """List all saved assignment revisions for this batch, oldest first, without peak tables."""
+    return await asyncio.to_thread(
+        correspondence_store.list_correspondences, identity(ctx), batch_id
+    )
 
 
 @mcp.tool(annotations=WRITE, structured_output=True)
