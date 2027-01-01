@@ -17,7 +17,14 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
-from . import dad_cli, local_files, ms_trace_cli, pilot_numerics, tool_catalog
+from . import (
+    dad_cli,
+    local_files,
+    ms_trace_cli,
+    pilot_numerics,
+    quantitation_cli,
+    tool_catalog,
+)
 
 CHECK_TIMEOUT_SECONDS = 120
 CHECK_PROFILE = "measure-service-client-check/1"
@@ -564,6 +571,7 @@ def _parser() -> argparse.ArgumentParser:
 
     ms_trace_cli.add_commands(subparsers)
     dad_cli.add_commands(subparsers)
+    quantitation_cli.add_commands(subparsers)
 
     config = subparsers.add_parser(
         "config", help="print a client configuration fragment without editing settings"
@@ -609,6 +617,8 @@ def main(argv: list[str] | None = None) -> int:
         return ms_trace_cli.run(args, parser)
     if args.command in ("dad", "dad-components", "dad-report"):
         return dad_cli.run(args, parser)
+    if args.command in quantitation_cli.COMMANDS:
+        return quantitation_cli.run(args, parser)
     if args.command == "config":
         paths = _runtime_paths(args, parser)
         groups = tool_catalog.TOOL_SETS["core"]

@@ -189,6 +189,13 @@ def _existing_output(path: Path) -> None:
         raise ValueError("the output directory already exists; choose a new directory")
 
 
+def _cause_message(exc: BaseException) -> str:
+    """Return a tool's own error, which the MCP transport wraps in task groups on exit."""
+    while len(children := getattr(exc, "exceptions", ())) == 1:
+        exc = children[0]
+    return str(exc)
+
+
 def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[str, str]:
     r, r_library = _validate_runtime_paths(args, parser)
     if not args.array or "\x00" in args.array:
@@ -235,11 +242,7 @@ def _dad_workflow(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
                 stderr_file.close()
         _write_report(evidence, args.output)
     except Exception as exc:
-        # The MCP transport wraps a tool error in a task group on session exit.
-        cause = exc
-        while len(children := getattr(cause, "exceptions", ())) == 1:
-            cause = children[0]
-        message = str(cause) or "DAD workflow failed"
+        message = _cause_message(exc) or "DAD workflow failed"
         if "4096 observed-point limit" in message:
             message += " Choose a narrower --time-range or --wavelength-range."
         raise ValueError(message) from exc

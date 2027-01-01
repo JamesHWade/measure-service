@@ -12,7 +12,18 @@ from typing import Any, Mapping, Sequence
 from .dad_analysis import PROFILE
 from .dad_plane import validate_range
 from .dad_report import _digest, _finite, _identifier, _text, _validate_provenance
-from .portable_report import _axis_mapper, _csv_bytes, _e, _json, _ticks, write_report_files
+from .portable_report import (
+    REPORT_STYLE,
+    _axis_label,
+    _axis_mapper,
+    _csv_bytes,
+    _e,
+    _json,
+    _short,
+    _table,
+    _ticks,
+    write_report_files,
+)
 from .storage import sha256
 
 REPORT_FILENAMES = (
@@ -160,14 +171,6 @@ def validate_dad_components(evidence: Mapping[str, Any]) -> None:
         raise ValueError("DAD component evidence does not match its SHA-256 digest")
 
 
-def _short(value: Any) -> str:
-    return "—" if value is None else format(value, ".4g")
-
-
-def _axis_label(name: str, unit: str | None) -> str:
-    return f"{name} ({unit or 'unit not declared'})"
-
-
 def _chart(
     *,
     name: str,
@@ -237,20 +240,6 @@ def _legend(entries: Sequence[tuple[str, str]]) -> str:
             for label, color in entries
         )
         + "</p>"
-    )
-
-
-def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], label: str) -> str:
-    head = "".join(f'<th scope="col">{_e(header)}</th>' for header in headers)
-    body = "".join(
-        f'<tr><th scope="row">{_e(row[0])}</th>'
-        + "".join(f"<td>{_e(cell)}</td>" for cell in row[1:])
-        + "</tr>"
-        for row in rows
-    )
-    return (
-        f'<div class="table-scroll" tabindex="0" role="region" aria-label="{_e(label)}">'
-        f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
     )
 
 
@@ -414,16 +403,7 @@ def _html(evidence: Mapping[str, Any]) -> bytes:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DAD components · {_e(evidence["array_id"])}</title>
 <style>
-* {{ box-sizing:border-box }} body {{ margin:0; background:#faf9f6; color:#182e31; font:16px/1.5 system-ui,sans-serif }}
-main {{ max-width:62rem; margin:auto; padding:clamp(1rem,4vw,3.25rem) }} h1,h2 {{ font-family:Georgia,serif; font-weight:normal; line-height:1.15 }}
-h1 {{ font-size:clamp(2rem,5vw,3.2rem); margin:.2em 0 }} h2 {{ font-size:1.65rem; margin:0 0 .55em }} h3 {{ margin:1.2rem 0 .4rem }}
-section,details {{ padding:1.3rem 0; border-top:1px solid #b5c6c3 }} a {{ color:#005951; margin-right:.7rem }} :focus-visible {{ outline:3px solid #bd5c14; outline-offset:2px }}
-.status {{ border:1px solid #b5c6c3; border-radius:6px; padding:.8rem 1rem; background:#eef5f1 }} .status.unusable,.warning {{ background:#fff5df; border:1px solid #d19a46; border-radius:6px; padding:1rem }}
-.figure {{ background:#fff; border:1px solid #b5c6c3; border-radius:6px; padding:.5rem }} svg {{ width:100%; height:auto; display:block }}
-svg text {{ font:13px system-ui,sans-serif; fill:#425557 }} svg .tag {{ font-weight:600; fill:#182e31; paint-order:stroke; stroke:#fff; stroke-width:4px }}
-.grid {{ stroke:#e3eae8 }} .axis {{ stroke:#8a9a9b }} .component,.fit {{ fill:none; stroke-width:2; stroke-linejoin:round }} .fit {{ stroke-width:7 }} .observed {{ fill:{_MEASURED} }}
-.legend {{ display:flex; flex-wrap:wrap; gap:.4rem 1.2rem }} .legend i {{ display:inline-block; width:1rem; height:.3rem; margin-right:.4rem; vertical-align:middle; border-radius:2px }}
-.table-scroll {{ overflow:auto }} table {{ border-collapse:collapse; min-width:100%; font-variant-numeric:tabular-nums }} th,td {{ text-align:left; vertical-align:top; padding:.45rem .7rem; border-bottom:1px solid #ced9d5 }} tbody th {{ font-weight:600 }} td {{ white-space:nowrap }} details td {{ white-space:normal; overflow-wrap:anywhere }} pre {{ white-space:pre-wrap; overflow-wrap:anywhere }}
+{REPORT_STYLE}
 </style></head><body><main>
 <header><h1>Separated DAD components</h1><p>Array <strong>{_e(evidence["array_id"])}</strong>, {len(evidence["times"])} times and {len(evidence["wavelengths"])} wavelengths</p>
 <p class="status{"" if usable else " unusable"}"><strong>{_e(status)}</strong>: {_e(STATUS[status])}</p></header>

@@ -23,6 +23,7 @@ from .analysis_pages import bound_backend_warnings
 from .batch_models import MAX_BATCH_ITEMS
 from .storage import sha256
 
+PROFILE = "measure-batch-quantitation/1"
 # Traces must agree on these before their peak areas can share a calibration.
 _SHARED_FIELDS = ("separation", "channel", "detector", "axis_unit", "signal_unit")
 _ROLES = ("standard", "blank", "qc", "unknown")
@@ -371,6 +372,7 @@ def quantify_batch(
         )
     worker_sha256 = getattr(output, "worker_sha256", None)
     result = {
+        "profile": PROFILE,
         "kind": "batch_quantitation",
         "qualification": "experimental",
         "retained": False,

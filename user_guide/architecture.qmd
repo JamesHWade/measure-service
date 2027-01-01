@@ -34,7 +34,7 @@ The installed distribution provides four command-line entrypoints:
 | Command | Purpose |
 | --- | --- |
 | `measure-service` | Starts the stdio MCP server (or ASGI app `measure_service.server:app` for HTTP). |
-| `measure-service-client` | Generates Claude Code / Codex MCP configs, runs installed stdio checks, and builds local DAD / XIC HTML reports. |
+| `measure-service-client` | Generates Claude Code / Codex MCP configs, runs installed stdio checks, and builds local DAD, XIC and quantitation reports. |
 | `measure-service-store` | Operator store backup, SHA-256 verification, and exact restore tooling. |
 | `measure-service-pilot` | Runs two-account pilot isolation, restart, and numerical qualification checks. |
 

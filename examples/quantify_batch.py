@@ -1,4 +1,7 @@
-"""Quantify a simulated LC batch from its standards, then print every injection."""
+"""Quantify a simulated LC batch from its standards, then print every injection.
+
+Pass a path to save the complete result as JSON.
+"""
 
 import asyncio
 import json
@@ -6,6 +9,7 @@ import math
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -122,5 +126,7 @@ def table(result: dict) -> str:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="measure-quantify-example-") as directory:
         output = asyncio.run(run(directory))
+    if len(sys.argv) > 1:
+        Path(sys.argv[1]).write_text(json.dumps(output), encoding="utf-8")
     print(table(output))
     print(json.dumps({"calibration": output["calibration"], "notes": output["notes"]}, indent=2))

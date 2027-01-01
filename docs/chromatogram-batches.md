@@ -262,13 +262,47 @@ first-order inverse-regression standard error propagated from the weighted
 calibration fit's covariance and residual standard error (scaled by
 `dilution_factor`); it is not a full uncertainty budget, confidence interval, or
 validated quantitation limit, and it does not include dilution, preparation, or
-ISTD-ratio variance. Batch quantitation also does not withhold detector-saturated
-peaks (which flatten peak tops and underestimate areas), even though single-trace
-chromatogram peak tables expose a `saturated` flag.
+ISTD-ratio variance. Detector-saturated peaks flatten at the top and
+underestimate areas. The `saturated` flag marks them when the installed `measure`
+can detect them, but their concentrations are not withheld.
 
 The result is returned, not stored. It includes the batch and source digests,
 the R package versions and its own digest, so save the response if you need it
 later.
+
+### Export the table and calibration
+
+The installed client turns a saved result into files you can open or share. The
+example saves its result when you give it a path:
+
+```sh
+MEASURE_MCP_R="$(command -v R)" python examples/quantify_batch.py result.json
+measure-service-client quantitation-report result.json --output quantitation
+```
+
+![Report for the simulated batch. The table lists each injection with its reported concentration, standard error, check and outcome. Below it, the calibration line passes through the standards and the QC. One unknown lies on the dotted part of the line, above the highest standard.](figures/batch-quantitation.png)
+
+| File | Contents |
+| --- | --- |
+| `report.html` | Results, calibration chart, warnings and limits; opens offline |
+| `results.csv` | One row per injection with units, outcome, areas and source digests |
+| `calibration.csv` | One row with the fit, its range and the reporting limits |
+| `evidence.json` | The complete result, which `quantitation-report` can read again |
+
+The simulation has no noise, so its standard errors are close to zero.
+
+An injection without a concentration keeps its row and an empty cell. `outcome`
+says why, so an empty cell is never a zero. This command needs neither R nor the
+store, and it refuses a result that no longer matches its digest.
+
+To quantify a stored batch and export it in one step, save the tool's `method`
+object as JSON:
+
+```sh
+measure-service-client quantify-batch "$BATCH_ID" method.json \
+  --store ./batch-store --output quantitation \
+  --r /absolute/path/to/R --r-library /absolute/path/to/R/library
+```
 
 ## Interpret runtime evidence
 
