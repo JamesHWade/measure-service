@@ -365,6 +365,13 @@ def test_reference_batch_matches_measure_and_an_independent_fit(tmp_path):
             }
             first = await call("measurement_quantify_chromatogram_batch", arguments)
             again = await call("measurement_quantify_chromatogram_batch", arguments)
+            save = arguments | {"idempotency_key": "save"}
+            saved = await call("measurement_save_batch_quantitation", save)
+            assert await call("measurement_save_batch_quantitation", save) == saved
+            listed = await call(
+                "measurement_list_batch_quantitations", {"batch_id": batch["batch_id"]}
+            )
+            assert [x["quantitation_id"] for x in listed["items"]] == [saved["quantitation_id"]]
             stored = {}
             for row in first["injections"]:
                 if row["analysis_id"]:
@@ -372,10 +379,12 @@ def test_reference_batch_matches_measure_and_an_independent_fit(tmp_path):
                         "measurement_read_analysis_data",
                         {"analysis_id": row["analysis_id"], "kind": "peaks"},
                     )
-            return first, again, stored
+            return first, again, saved, stored
 
-    result, again, stored = asyncio.run(exercise())
+    result, again, saved, stored = asyncio.run(exercise())
     assert again == result
+    for name in ("calibration", "injections", "warnings"):
+        assert saved["result"][name] == result[name]
 
     # The service must reproduce measure's own calculation for every injection.
     fields = {

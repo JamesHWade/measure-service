@@ -279,6 +279,14 @@ def _connect_at(path: Path) -> sqlite3.Connection:
       FOREIGN KEY(observation_id) REFERENCES analytical_observations(id),
       FOREIGN KEY(attempt_id, attempt_revision) REFERENCES attempt_revisions(attempt_id, revision)
     );
+    CREATE TABLE IF NOT EXISTS batch_quantitations (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+      batch_id TEXT NOT NULL REFERENCES analysis_batches(id),
+      analyte TEXT NOT NULL, revision INTEGER NOT NULL,
+      supersedes_id TEXT UNIQUE REFERENCES batch_quantitations(id), reason TEXT,
+      result TEXT NOT NULL, result_sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+      UNIQUE(batch_id, analyte, revision)
+    );
     CREATE TABLE IF NOT EXISTS record_annotation_revisions (
       owner TEXT NOT NULL, record_kind TEXT NOT NULL, record_id TEXT NOT NULL,
       revision INTEGER NOT NULL, digest TEXT NOT NULL, declared_by TEXT NOT NULL,

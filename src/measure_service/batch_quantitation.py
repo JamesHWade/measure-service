@@ -27,6 +27,10 @@ PROFILE = "measure-batch-quantitation/1"
 # Traces must agree on these before their peak areas can share a calibration.
 _SHARED_FIELDS = ("separation", "channel", "detector", "axis_unit", "signal_unit")
 _ROLES = ("standard", "blank", "qc", "unknown")
+_NOT_STORED = (
+    "The service does not store this result. The batch inputs are frozen, so the same call can be "
+    "repeated."
+)
 
 
 class InjectionConcentration(StrictModel):
@@ -293,9 +297,13 @@ def quantify_batch(
     batch_id: str,
     method: BatchQuantitationMethod,
     *,
+    retained: bool = False,
     worker: Callable[[dict], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Quantify one owned batch from its frozen inputs without storing a result."""
+    """Quantify one owned batch from its frozen inputs.
+
+    This function stores nothing. ``retained`` says whether the caller will.
+    """
     batch = batches.read_frozen_inputs(owner, batch_id)
     items, integration = batch["items"], batch["method"]
     _check_frozen_method(integration)
@@ -375,7 +383,7 @@ def quantify_batch(
         "profile": PROFILE,
         "kind": "batch_quantitation",
         "qualification": "experimental",
-        "retained": False,
+        "retained": retained,
         "batch_id": batch_id,
         "method": spec,
         "integration": integration,
@@ -389,7 +397,7 @@ def quantify_batch(
         "calibration": calibration,
         "injections": rows,
         "warnings": warnings,
-        "notes": output.get("notes", []),
+        "notes": [*output.get("notes", []), *([] if retained else [_NOT_STORED])],
         "provenance": {
             "batch_manifest_sha256": batch["manifest_sha256"],
             "method_sha256": sha256(spec),

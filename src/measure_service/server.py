@@ -47,6 +47,7 @@ from . import (
     ms_trace_evidence,
     nmr_sessions,
     observations,
+    quantitation_store,
     recipe_steps,
     result_tables,
     retention,
@@ -619,6 +620,12 @@ def measurement_registry_capabilities(ctx: Context) -> dict[str, Any]:
             "portable_source_bundle_restore": True,
             "historical_execution_authority_restore": False,
             "instrument_actuation": False,
+        },
+        "batch_quantitations": {
+            "profile": quantitation_store.PROFILE,
+            "history": "one_line_of_immutable_revisions_per_batch_and_analyte",
+            "corrections": "explicit_current_revision_and_reason",
+            "revisions_per_batch": quantitation_store.MAX_REVISIONS,
         },
         "analysis_data_pages": {
             "rows": analysis_pages.MAX_PAGE,
@@ -1838,6 +1845,48 @@ async def measurement_quantify_chromatogram_batch(
     """Calibrate one analyte from a batch's standards and calculate its unknowns, blanks and QCs; assigns peaks by retention window only and does not store the result."""
     return await asyncio.to_thread(
         batch_quantitation.quantify_batch, identity(ctx), batch_id, method, worker=run_worker
+    )
+
+
+@mcp.tool(annotations=RETRY_WRITE, structured_output=True)
+async def measurement_save_batch_quantitation(
+    batch_id: RecordId,
+    method: BatchQuantitationMethod,
+    idempotency_key: RequestKey,
+    ctx: Context,
+    supersedes_quantitation_id: RecordId | None = None,
+    reason: Annotated[str, Field(min_length=1, max_length=2000)] | None = None,
+) -> dict[str, Any]:
+    """Quantify a batch and store the result with its calibration as revision 1 for the analyte. To correct a stored result, name the current one it replaces and give a reason; earlier revisions are kept."""
+    return await asyncio.to_thread(
+        quantitation_store.save_quantitation,
+        identity(ctx),
+        batch_id,
+        method,
+        idempotency_key,
+        supersedes_quantitation_id,
+        reason,
+        worker=run_worker,
+    )
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_get_batch_quantitation(quantitation_id: RecordId, ctx: Context) -> dict[str, Any]:
+    """Read one stored batch quantitation with its calibration, every injection and the revisions before and after it; no R or recalculation."""
+    return quantitation_store.get_quantitation(identity(ctx), quantitation_id)
+
+
+@mcp.tool(annotations=READ, structured_output=True)
+def measurement_list_batch_quantitations(
+    batch_id: RecordId,
+    ctx: Context,
+    include_superseded: bool = False,
+    offset: Annotated[StrictInt, Field(ge=0)] = 0,
+    limit: Annotated[StrictInt, Field(ge=1, le=quantitation_store.MAX_PAGE)] = 20,
+) -> dict[str, Any]:
+    """List a batch's stored quantitations by analyte and revision, without injection rows; set include_superseded to see replaced revisions."""
+    return quantitation_store.list_quantitations(
+        identity(ctx), batch_id, include_superseded, offset, limit
     )
 
 

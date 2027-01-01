@@ -266,9 +266,44 @@ ISTD-ratio variance. Detector-saturated peaks flatten at the top and
 underestimate areas. The `saturated` flag marks them when the installed `measure`
 can detect them, but their concentrations are not withheld.
 
-The result is returned, not stored. It includes the batch and source digests,
-the R package versions and its own digest, so save the response if you need it
-later.
+`measurement_quantify_chromatogram_batch` returns the result and does not store
+it. The result includes the batch and source digests, the R package versions and
+its own digest.
+
+### Store a result and correct it
+
+`measurement_save_batch_quantitation` runs the same calculation and stores the
+result with its calibration as revision 1 for the analyte. It takes the same
+`batch_id` and `method`, plus an `idempotency_key`. The service calculates every
+stored result from the frozen batch; it does not accept concentrations from the
+caller.
+
+To correct a stored result, such as a mistyped standard concentration, save
+again with the corrected method, a new key and two more fields:
+
+- `supersedes_quantitation_id`: the current revision for that analyte
+- `reason`: why it is being replaced
+
+The correction becomes the next revision. The earlier one stays readable and
+unchanged, and names its replacement in `superseded_by_quantitation_id`.
+
+| Situation | What happens |
+| --- | --- |
+| The same request and key are sent again | The stored result is returned and R does not run |
+| The key was used for a different request | Refused |
+| The analyte already has a result and none is named | Refused; the error gives the current ID |
+| The named result was already replaced | Refused, so two corrections cannot both be current |
+| The named result is for another batch or analyte | Refused |
+
+`measurement_get_batch_quantitation` reads one revision after rechecking its
+digest. `measurement_list_batch_quantitations` lists the current results without
+their injection rows; set `include_superseded` to see the replaced ones. Neither
+needs R. A batch holds at most 64 revisions across its analytes.
+
+`revision` is assigned by the service. `calibration_revision` is still the label
+the caller gives in `method`, and the service does not check it. Storing a
+result does not review or approve it. Batch snapshots and archives do not
+include stored quantitations yet, so export the ones you need to share.
 
 ### Export the table and calibration
 
@@ -294,6 +329,14 @@ The simulation has no noise, so its standard errors are close to zero.
 An injection without a concentration keeps its row and an empty cell. `outcome`
 says why, so an empty cell is never a zero. This command needs neither R nor the
 store, and it refuses a result that no longer matches its digest.
+
+To export a stored result, give its ID and the store. The command prints the
+revision and, if the result was replaced, the ID of the newer one:
+
+```sh
+measure-service-client quantitation-report "$QUANTITATION_ID" \
+  --store ./batch-store --output stored-quantitation
+```
 
 To quantify a stored batch and export it in one step, save the tool's `method`
 object as JSON:
