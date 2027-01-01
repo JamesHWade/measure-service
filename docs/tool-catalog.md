@@ -26,9 +26,11 @@ assigns each registered tool to exactly one stable group. MCP
 [The generated reference](tools.md) lists every tool and its group.
 
 Tool descriptions take up an agent's context on every request. The full
-catalog costs about 54,000 tokens. Most work on chromatograms and SEC needs
-about 14,000 of them, so the server starts with the `core` set: `discovery`,
-`traces`, `sec` and `evidence`. To turn on every group:
+catalog costs about 68,000 tokens. Most work on chromatograms and SEC needs
+about 16,000 of them, so the server starts with the `core` set: `discovery`,
+`traces`, `sec` and `evidence`. These counts cover tool names, descriptions and
+input schemas with the `o200k_base` tokenizer. Other models count differently.
+To turn on every group:
 
 ```sh
 MEASURE_MCP_TOOL_GROUPS=all measure-service
