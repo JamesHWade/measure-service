@@ -136,6 +136,35 @@ def test_steady_programs_pass_and_report_the_time_saved(protocol: dict, record) 
     assert not result["drift"]["exceeded"]
 
 
+def test_time_saved_follows_the_gradients_the_protocol_names(
+    protocol: dict, record, tmp_path: Path
+) -> None:
+    saved = record({"three-ramp": STEADY, "ramp-hold": STEADY})["cycle_saved_min"]
+    named = {"from": "ramp-hold", "to": "three-ramp"}
+    turned = {**protocol, "design": {**protocol["design"], "time_saved": named}}
+    assert bench.score(turned, tmp_path)["cycle_saved_min"] == pytest.approx(-saved)
+
+
+def test_resolution_matches_measure_on_an_archived_run(protocol: dict) -> None:
+    """Values from ``measure_separation_objectives()`` at measure commit 8ba9c8b."""
+    peaks = [  # Experiment_128, Zenodo 22109729, CC BY 4.0
+        ("Terpyridine", 0.9765833333, 0.03666666667),
+        ("2-Bromo-5-chloropyridine", 6.016583333, 0.1),
+        ("4-Bromo-2-nitrobenzoic acid", 3.46325, 0.1233333333),
+        ("1-(p-Toluenesulfonyl)pyrrole-2-boronic acid MIDA ester", 9.486583333, 0.1366666667),
+        ("3,6-Dimethylcarbazole", 10.72325, 0.02333333333),
+        ("1,3,5-Trimethoxybenzene", 7.91325, 0.1233333333),
+        ("3-Chloro-benzo[B]thiophene-2-carboxylic acid", 10.03658333, 0.03),
+        ("unnamed", 0.55325, 0.0974478967),
+        ("unnamed", 0.6265833333, 0.0392200179),
+        ("unnamed", 0.8899166667, 0.0579611001),
+    ]
+    named = [p for p in peaks if p[0] != "unnamed"]
+    compounds = protocol["compounds"]
+    assert bench.critical_resolution(named, compounds) == pytest.approx(3.8854530743, abs=1e-6)
+    assert bench.critical_resolution(peaks, compounds) == pytest.approx(1.0783536951, abs=1e-6)
+
+
 def test_scatter_near_the_limit_is_inconclusive(record) -> None:
     result = record({"three-ramp": STEADY, "ramp-hold": [1.52, 1.60, 1.55, 1.70, 1.58, 1.65]})
     assert result["programs"]["ramp-hold"]["below_limit"] == 0

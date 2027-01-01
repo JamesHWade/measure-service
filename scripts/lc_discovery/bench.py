@@ -6,6 +6,9 @@
 ``plan`` writes the pump tables, the randomized run order and an empty peak
 table. ``score`` reads the filled ``injections.csv`` and ``peaks.csv`` in RECORD
 and applies the frozen rule. It needs only the Python standard library.
+
+`measure` owns the resolution calculation. This copy lets someone at the
+instrument score a record without R, and a test holds it to `measure`'s values.
 """
 
 from __future__ import annotations
@@ -197,8 +200,9 @@ def score(protocol: dict, record: Path) -> dict:
     spread = {c: max(t) - min(t) for c, t in times.items() if c in compounds}
 
     candidates = [n for n, p in protocol["programs"].items() if p["role"] == "candidate"]
-    slow, fast = (cycles[name] for name in candidates)
-    saved = [slow[block] - fast[block] for block in slow.keys() & fast.keys()]
+    change = protocol["design"]["time_saved"]
+    old, new = cycles[change["from"]], cycles[change["to"]]
+    saved = [old[block] - new[block] for block in old.keys() & new.keys()]
     return {
         "protocol": protocol["protocol"],
         "programs": programs,

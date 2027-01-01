@@ -41,7 +41,8 @@
   "design": {
     "seed": 20261231,
     "blocks": 6,
-    "drift_check": "past-rejection"
+    "drift_check": "past-rejection",
+    "time_saved": {"from": "three-ramp", "to": "ramp-hold"}
   },
   "rule": {
     "min_resolution": 1.5,
