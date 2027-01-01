@@ -13,15 +13,17 @@ REPORT = runpy.run_path(str(TESTS.parent / "scripts" / "report_nmr_tests.py"))
 PACKAGES = {"rdkit", "scipy", "torch"}
 
 
-def _needs_nmr_package(node: ast.AST) -> bool:
-    return any(
-        isinstance(call, ast.Call)
+def _belongs_in_the_nmr_job(node: ast.AST) -> bool:
+    needed = {
+        str(call.args[0].value).split(".")[0]
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
         and getattr(call.func, "attr", getattr(call.func, "id", ""))
         in {"importorskip", "__import__"}
         and isinstance(call.args[0], ast.Constant)
-        and str(call.args[0].value).split(".")[0] in PACKAGES
-        for call in ast.walk(node)
-    )
+    }
+    # The NMR job does not install JAX, so a test that needs it would skip there.
+    return bool(needed & PACKAGES) and "jax" not in needed
 
 
 def test_every_test_that_needs_an_nmr_package_carries_the_marker():
@@ -32,7 +34,7 @@ def test_every_test_that_needs_an_nmr_package_carries_the_marker():
             continue
         for node in ast.parse(source).body:
             marks = " ".join(ast.unparse(mark) for mark in getattr(node, "decorator_list", []))
-            if _needs_nmr_package(node) and "nmr_backend" not in marks:
+            if _belongs_in_the_nmr_job(node) and "nmr_backend" not in marks:
                 unmarked.append(f"{path.name}:{node.lineno}")
     assert not unmarked
 
