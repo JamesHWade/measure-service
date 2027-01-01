@@ -16,5 +16,7 @@ credentials and internal data. Use synthetic examples. Document current limits
 and caller-declared fields; do not claim manuscript parity from schemas or mocks.
 
 Documentation should state concrete behavior, units, provenance, ownership,
-revision and retry semantics. Keep commands executable and links relative.
+revision and retry semantics. Keep commands executable and links relative. From
+a site page to a guide in `docs/`, use the GitHub URL on `main`, because the
+site does not publish that folder.
 Regenerate docs/tools.md with scripts/render_reference.py instead of hand edits.
