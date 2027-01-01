@@ -119,6 +119,8 @@ fitting, broader BO policies and instrument adapters are
 - [Reproduce the fixed paired synthetic comparison](docs/synthetic-comparison.md)
 - [Inspect the first checked synthetic comparison](docs/synthetic-reference-results.md)
 - [Retention equations, units and qualification scope](docs/retention-model-qualification.md)
+- [Design proposal: search over method structures](docs/inverse-measurement-design.md)
+- [Offline LC method discovery results](docs/lc-method-discovery-results.md)
 - [Reproduce archived retention input qualification](docs/retention-reference-benchmark.md)
 - [MCP tool reference](docs/tools.md)
 - [Architecture and package boundaries](docs/architecture.md)

@@ -1,0 +1,437 @@
+{
+ "study": "lc-method-discovery/1",
+ "status": "offline simulation; no simulated outcome is measured evidence",
+ "software": {
+  "measure": "0.0.1.9004 at 6715779d",
+  "bo-engine": "public AccelerationConsortium/bo-mcp at 56d590b9",
+  "jax": "0.12.2",
+  "scipy": "1.18.1",
+  "numpy": "2.6.0",
+  "botorch": "0.19.0",
+  "torch": "2.16.0"
+ },
+ "cases": {
+  "anchor": "sample7c",
+  "anchor_note": "Archived MoSeS Sample7C scouting data. Its models were used while the number of draws and the penalty were chosen, so it is not blind. Its true optimum is unknown.",
+  "development": {
+   "dev-1": 9001,
+   "dev-2": 9002,
+   "dev-3": 9003,
+   "dev-4": 9004,
+   "dev-5": 9005,
+   "dev-6": 9006,
+   "dev-7": 9007,
+   "dev-8": 9008,
+   "dev-9": 9009,
+   "dev-10": 9010,
+   "dev-11": 9011,
+   "dev-12": 9012
+  },
+  "verification": {
+   "world-01": 41001,
+   "world-02": 41002,
+   "world-03": 41003,
+   "world-04": 41004,
+   "world-05": 41005,
+   "world-06": 41006,
+   "world-07": 41007,
+   "world-08": 41008,
+   "world-09": 41009,
+   "world-10": 41010,
+   "world-11": 41011,
+   "world-12": 41012,
+   "world-13": 41013,
+   "world-14": 41014,
+   "world-15": 41015,
+   "world-16": 41016,
+   "world-17": 41017,
+   "world-18": 41018,
+   "world-19": 41019,
+   "world-20": 41020,
+   "world-21": 41021,
+   "world-22": 41022,
+   "world-23": 41023,
+   "world-24": 41024,
+   "world-25": 41025,
+   "world-26": 41026,
+   "world-27": 41027,
+   "world-28": 41028,
+   "world-29": 41029,
+   "world-30": 41030,
+   "world-31": 41031,
+   "world-32": 41032,
+   "world-33": 41033,
+   "world-34": 41034,
+   "world-35": 41035,
+   "world-36": 41036,
+   "world-37": 41037,
+   "world-38": 41038,
+   "world-39": 41039,
+   "world-40": 41040,
+   "world-41": 41041,
+   "world-42": 41042,
+   "world-43": 41043,
+   "world-44": 41044,
+   "world-45": 41045,
+   "world-46": 41046,
+   "world-47": 41047,
+   "world-48": 41048
+  }
+ },
+ "admission": "A case is searched when every analyte can be calibrated at the nominal clock and at two or more alternative clocks. Admission uses scouting data only. Every drawn world stays in the count.",
+ "world_recipe": {
+  "ln_k0_sd": 0.4,
+  "exponent_log_sd": 0.1,
+  "scale_log_sd": 0.15,
+  "plates_log_sd": 0.2,
+  "hold_up_rel_sd": 0.04,
+  "dwell_rel_sd": 0.04,
+  "extra_fwhm_min": [
+   0.01,
+   0.03
+  ],
+  "time_sd_min": 0.003,
+  "width_log_sd": [
+   0.05,
+   0.25
+  ],
+  "unresolved_below": 1.0
+ },
+ "space": {
+  "fraction": [
+   0.08,
+   1.0
+  ],
+  "runtime_min": [
+   3,
+   20
+  ],
+  "min_segment_min": 0.5,
+  "max_slope_per_min": 1.35
+ },
+ "recheck_space": {
+  "revision": "lc-method-discovery-1",
+  "flow_ml_min": 0.4,
+  "hold_up_min": 0.5,
+  "dwell_min": 1.0,
+  "flush_min": 2,
+  "equilibration_min": 5,
+  "min_resolution": 1.5
+ },
+ "rules": {
+  "min_resolution": 1.5,
+  "search_resolution": 1.53,
+  "tail_widths": 1.5,
+  "neighbor_min": 0.92,
+  "neighbor_fwhm": 0.075,
+  "overhead_min": 11.25,
+  "penalty": 100.0,
+  "dwell_sd_min": 0.02,
+  "gradient_charge": 4.0
+ },
+ "budget": {
+  "unit": "one program under one parameter set",
+  "units": 160000,
+  "sets": 32,
+  "simplify_share": 0.2,
+  "simplify_tolerance_min": 0.2
+ },
+ "seeds": {
+  "development_draws": 11,
+  "sealed_draws": 7001,
+  "search": 2026,
+  "repeats": 3,
+  "bootstrap": 31
+ },
+ "acceptance": {
+  "draws": 500,
+  "quadratic_rate": 0.9,
+  "neue_kuss_rate": 0.8,
+  "true_rate": 0.9
+ },
+ "arms": {
+  "fixed-1x": {
+   "structures": "fixed",
+   "strategy": "evolution",
+   "budget": 1
+  },
+  "fixed-7x": {
+   "structures": "fixed",
+   "strategy": "evolution",
+   "budget": 7
+  },
+  "flexible-1x": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1
+  },
+  "flexible-7x": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 7
+  },
+  "any-direction-1x": {
+   "structures": "flexible-any-direction",
+   "strategy": "evolution",
+   "budget": 1
+  },
+  "random": {
+   "structures": "flexible",
+   "strategy": "random",
+   "budget": 1
+  },
+  "simplex": {
+   "structures": "flexible",
+   "strategy": "simplex",
+   "budget": 1
+  },
+  "gradient": {
+   "structures": "flexible",
+   "strategy": "gradient",
+   "budget": 1
+  },
+  "gradient-charge-2": {
+   "structures": "flexible",
+   "strategy": "gradient",
+   "budget": 1,
+   "rules": {
+    "gradient_charge": 2.0
+   }
+  },
+  "gradient-unscreened": {
+   "structures": "flexible",
+   "strategy": "gradient-unscreened",
+   "budget": 1
+  },
+  "gradient-nominal-screen": {
+   "structures": "flexible",
+   "strategy": "gradient-nominal-screen",
+   "budget": 1
+  },
+  "gradient-halving": {
+   "structures": "flexible",
+   "strategy": "gradient-halving",
+   "budget": 1
+  },
+  "warm-start": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "warm_share": 0.5
+  },
+  "sets-8": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "sets": 8
+  },
+  "nominal-only": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "sets": 1
+  },
+  "open-support": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "constrained": false
+  },
+  "coarse-model": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "sets": 1,
+   "coarse": true
+  },
+  "random-128:three-ramp": {
+   "structures": "three-ramp",
+   "strategy": "random",
+   "budget": 0.032
+  },
+  "random-128:flexible": {
+   "structures": "flexible",
+   "strategy": "random",
+   "budget": 0.032
+  },
+  "evolution-128:three-ramp": {
+   "structures": "three-ramp",
+   "strategy": "evolution",
+   "budget": 0.032
+  },
+  "evolution-128:flexible": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 0.032
+  },
+  "simplex-128:three-ramp": {
+   "structures": "three-ramp",
+   "strategy": "simplex",
+   "budget": 0.032
+  },
+  "simplex-128:flexible": {
+   "structures": "flexible",
+   "strategy": "simplex",
+   "budget": 0.032
+  },
+  "gradient-128:three-ramp": {
+   "structures": "three-ramp",
+   "strategy": "gradient",
+   "budget": 0.032
+  },
+  "gradient-128:flexible": {
+   "structures": "flexible",
+   "strategy": "gradient",
+   "budget": 0.032
+  },
+  "fixed-1x-no-neighbor": {
+   "structures": "fixed",
+   "strategy": "evolution",
+   "budget": 1,
+   "rules": {
+    "neighbor_min": -100.0
+   }
+  },
+  "flexible-1x-no-neighbor": {
+   "structures": "flexible",
+   "strategy": "evolution",
+   "budget": 1,
+   "rules": {
+    "neighbor_min": -100.0
+   }
+  }
+ },
+ "bo": {
+  "programs": 128,
+  "initial": 26,
+  "cases": 8,
+  "repeats": 2,
+  "families": [
+   "three-ramp",
+   "flexible"
+  ],
+  "against": [
+   "random",
+   "evolution",
+   "simplex",
+   "gradient"
+  ]
+ },
+ "comparisons": [
+  [
+   "fixed-7x",
+   "flexible-7x"
+  ],
+  [
+   "fixed-1x",
+   "flexible-1x"
+  ],
+  [
+   "fixed-7x",
+   "flexible-1x"
+  ],
+  [
+   "fixed-1x-no-neighbor",
+   "flexible-1x-no-neighbor"
+  ],
+  [
+   "flexible-1x",
+   "flexible-7x"
+  ],
+  [
+   "flexible-1x",
+   "any-direction-1x"
+  ],
+  [
+   "flexible-1x",
+   "random"
+  ],
+  [
+   "flexible-1x",
+   "simplex"
+  ],
+  [
+   "flexible-1x",
+   "gradient"
+  ],
+  [
+   "flexible-1x",
+   "gradient-charge-2"
+  ],
+  [
+   "flexible-1x",
+   "gradient-unscreened"
+  ],
+  [
+   "flexible-1x",
+   "gradient-nominal-screen"
+  ],
+  [
+   "flexible-1x",
+   "gradient-halving"
+  ],
+  [
+   "flexible-1x",
+   "warm-start"
+  ],
+  [
+   "flexible-1x",
+   "sets-8"
+  ],
+  [
+   "flexible-1x",
+   "nominal-only"
+  ],
+  [
+   "flexible-1x",
+   "open-support"
+  ],
+  [
+   "flexible-1x",
+   "coarse-model"
+  ]
+ ],
+ "primary": 2,
+ "decision_rule": {
+  "cycle_min": 1.0,
+  "accepted_share": 0.1,
+  "false_accept_share": 0.1,
+  "accepted_repeats": 2,
+  "bootstrap": 10000,
+  "component_cycle_min": 0.25,
+  "text": "At a matched budget the flexible structure earns its complexity only if it saves at least 1.0 min of median cycle time or gains at least 0.10 in accepted share, and its false-accept share is at most 0.10 worse. A search component earns its complexity if it saves at least 0.25 min or gains at least 0.10 in accepted share against differential evolution at the same budget."
+ },
+ "preference": {
+  "owner": "Suppose; the values are illustrative inputs",
+  "no_method_min": 60,
+  "failed_release_min": [
+   10,
+   30,
+   60,
+   120,
+   240
+  ]
+ },
+ "drift": {
+  "hold_up_factor": {
+   "hold-up -5%": 0.95,
+   "hold-up +5%": 1.05
+  },
+  "dwell_shift_min": {
+   "dwell -0.1 min": -0.1,
+   "dwell +0.1 min": 0.1
+  },
+  "width_factor": {
+   "widths +10%": 1.1,
+   "widths +25%": 1.25
+  },
+  "ln_k_shift": {
+   "ln k -0.05": -0.05,
+   "ln k +0.05": 0.05
+  },
+  "slope_factor": {
+   "slope -2%": 0.98,
+   "slope +2%": 1.02
+  }
+ }
+}
