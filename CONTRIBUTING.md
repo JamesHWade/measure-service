@@ -98,7 +98,9 @@ examples, then state assumptions that affect interpretation.
   validate a real proxy, and a synthetic chromatogram does not qualify an
   instrument workflow.
 
-`scripts/check_docs.py` checks local Markdown links and JSON examples. The
+Keep links relative, except from a page in `user_guide/` or `index.qmd` to a guide
+in `docs/`. The site does not publish that folder, so use the file's GitHub URL on
+`main`. `scripts/check_docs.py` checks both kinds of link and the JSON examples. The
 reference check detects catalog drift. Executable examples are exercised over
 MCP in tests. These checks supplement review; they do not judge scientific
 claims or prose quality.

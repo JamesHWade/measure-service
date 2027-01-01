@@ -58,4 +58,5 @@ Regenerate [`docs/tools.md`](https://github.com/JamesHWade/measure-service/blob/
 - Use concrete nouns and verbs, omitting marketing claims and unsupported robustness assertions.
 - Keep units, ownership, revision rules, idempotency semantics, and failure states explicit, and distinguish caller declarations from computed facts.
 - Use synthetic or public examples only. Never include private application names, internal links, credentials, or confidential data.
-- Keep commands executable and relative links valid. `scripts/check_docs.py` verifies local links across Markdown and Quarto files and validates complete JSON payloads against live MCP schemas.
+- Keep commands executable and links relative. The one exception is a link from a site page to a guide in `docs/`. The site does not publish that folder, so use the file's GitHub URL on `main`.
+- `scripts/check_docs.py` verifies both kinds of link and validates complete JSON payloads against live MCP schemas.
