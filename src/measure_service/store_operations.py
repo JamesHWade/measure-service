@@ -73,6 +73,7 @@ _OPTIONAL_TABLE_GROUPS = (
     _OPTIONAL_ANNOTATION_TABLES,
     {"ms_traces", "ms_trace_rows"},
     {"batch_quantitations"},
+    {"batch_correspondences"},
 )
 
 

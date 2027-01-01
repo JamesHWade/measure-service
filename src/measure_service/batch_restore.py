@@ -1,7 +1,7 @@
 """Restore a self-contained chromatogram batch archive into a new local store.
 
 Restoration is a local operator action.  It validates the complete archive
-before reserving the destination, imports only datasets and ordinary analyses,
+before reserving the destination, imports datasets, analyses and saved revisions,
 and creates a new pending batch.  Archived runs, attempts, control events,
 execution tokens and idempotency keys remain evidence in the retained ZIP;
 they are never copied into the active store.
@@ -20,13 +20,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import analysis_runtime, batches, import_origins, quantitation_store
+from . import analysis_runtime, batches, correspondence_store, import_origins, quantitation_store
 from .batch_models import BatchSpec
+from .batch_snapshot import (
+    CORRESPONDENCE_SCHEMA_VERSION,
+    QUANTITATION_SCHEMA_VERSION,
+    SNAPSHOT_PROFILE,
+    SNAPSHOT_SCHEMA_VERSION,
+    SUPPORTED_VERSIONS,
+)
 from .storage import canonical, now
 
-SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
-SNAPSHOT_SCHEMA_VERSION = "1.0"
-QUANTITATION_SCHEMA_VERSION = "1.1"
 RESTORE_PROFILE = import_origins.RESTORE_PROFILE
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = MAX_SNAPSHOT_BYTES + 256 * 1024
@@ -49,6 +53,7 @@ class _RestorePlan:
     batch_spec: BatchSpec
     quantitations: tuple[dict[str, Any], ...]
     quantitation_map: dict[str, str]
+    correspondence_map: dict[str, str]
 
 
 def _text(value: Any, label: str, *, maximum: int = 200) -> str:
@@ -115,7 +120,7 @@ def _prepare_plan(
 ) -> _RestorePlan:
     if snapshot.get("profile") != SNAPSHOT_PROFILE:
         raise ValueError("Unsupported chromatogram batch snapshot profile")
-    if snapshot.get("schema_version") not in (SNAPSHOT_SCHEMA_VERSION, QUANTITATION_SCHEMA_VERSION):
+    if snapshot.get("schema_version") not in SUPPORTED_VERSIONS:
         raise ValueError("Unsupported chromatogram batch snapshot schema version")
     if snapshot.get("mode") != "self_contained":
         raise ValueError("Only self-contained snapshots can be restored")
@@ -207,6 +212,9 @@ def _prepare_plan(
         batch_spec=batch_spec,
         quantitations=quantitations,
         quantitation_map={x["quantitation_id"]: str(uuid.uuid4()) for x in quantitations},
+        correspondence_map={
+            x["correspondence_id"]: str(uuid.uuid4()) for x in snapshot.get("correspondences", ())
+        },
     )
 
 
@@ -376,6 +384,18 @@ def _restore_transaction(plan: _RestorePlan, destination: Path) -> dict[str, Any
             receipt |= {
                 "schema_version": QUANTITATION_SCHEMA_VERSION,
                 "quantitation_map": plan.quantitation_map,
+            }
+        if plan.correspondence_map:
+            correspondence_store.import_correspondences(
+                con,
+                "local",
+                new_batch_id,
+                plan.snapshot["correspondences"],
+                plan.correspondence_map,
+            )
+            receipt |= {
+                "schema_version": CORRESPONDENCE_SCHEMA_VERSION,
+                "correspondence_map": plan.correspondence_map,
             }
         import_origins.record_import(con, "local", receipt, origins)
         con.commit()

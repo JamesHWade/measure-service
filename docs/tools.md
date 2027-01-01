@@ -11,7 +11,7 @@ All tools return structured JSON. Check `isError` before reading
 Registry writes use required retry keys. Dataset and analysis writes create
 a new record each time. No tool executes an instrument command.
 
-The current catalog contains 120 tools.
+The current catalog contains 123 tools.
 
 | Tool | Group | Required arguments | Effect | Retry behavior |
 | --- | --- | --- | --- | --- |
@@ -39,6 +39,7 @@ The current catalog contains 120 tools.
 | `measurement_get_analysis` | `traces` | `analysis_id` | read | idempotent |
 | `measurement_get_analytical_import` | `batches` | `import_id` | read | idempotent |
 | `measurement_get_attempt` | `experiments` | `attempt_id` | read | idempotent |
+| `measurement_get_batch_correspondence` | `batches` | `correspondence_id` | read | idempotent |
 | `measurement_get_batch_quantitation` | `batches` | `quantitation_id` | read | idempotent |
 | `measurement_get_campaign` | `campaigns` | `campaign_id` | read | idempotent |
 | `measurement_get_campaign_consumption` | `campaigns` | `consumption_id` | read | idempotent |
@@ -67,6 +68,7 @@ The current catalog contains 120 tools.
 | `measurement_import_result_table` | `experiments` | `spec`, `idempotency_key` | write | idempotent |
 | `measurement_inspect_dataset` | `traces` | `dataset_id` | read | idempotent |
 | `measurement_list_attempts` | `experiments` | `experiment_id` | read | idempotent |
+| `measurement_list_batch_correspondences` | `batches` | `batch_id` | read | idempotent |
 | `measurement_list_batch_quantitations` | `batches` | `batch_id` | read | idempotent |
 | `measurement_list_campaign_suggestion_attempts` | `campaigns` | `campaign_id` | read | idempotent |
 | `measurement_list_evidence_snapshots` | `experiments` | — | read | idempotent |
@@ -131,6 +133,7 @@ The current catalog contains 120 tools.
 | `measurement_retry_chromatogram_batch_items` | `batches` | `batch_id`, `ordinals`, `idempotency_key`, `expected_revision` | write | idempotent |
 | `measurement_revise_attempt` | `experiments` | `attempt_id`, `expected_revision`, `spec`, `reason`, `idempotency_key` | write | idempotent |
 | `measurement_run_chromatogram_batch` | `batches` | `batch_id`, `idempotency_key`, `expected_revision` | write | idempotent |
+| `measurement_save_batch_correspondence` | `batches` | `batch_id`, `manifest_sha256`, `spec`, `idempotency_key` | write | idempotent |
 | `measurement_save_batch_quantitation` | `batches` | `batch_id`, `method`, `idempotency_key` | write | idempotent |
 | `measurement_suggest_campaign` | `campaigns` | `campaign_id`, `expected_revision`, `idempotency_key` | write | idempotent |
 | `measurement_supersede_experiment` | `experiments` | `experiment_id`, `expected_input_sha256`, `spec`, `reason`, `idempotency_key` | write | idempotent |
@@ -233,6 +236,10 @@ Read the owned receipt mapping an imported evidence snapshot to new local datase
 ### `measurement_get_attempt`
 
 Read the latest or a specific historical attempt revision, including sample/injection metadata from its linked traces.
+
+### `measurement_get_batch_correspondence`
+
+Read the exact saved peak inputs, matching settings, assignments and evidence by revision ID without running R.
 
 ### `measurement_get_batch_quantitation`
 
@@ -345,6 +352,10 @@ Inspect available traces, sample/injection identities, axes and units without re
 ### `measurement_list_attempts`
 
 List a bounded page of attempts and latest reported statuses for an owned experiment.
+
+### `measurement_list_batch_correspondences`
+
+List all saved assignment revisions for this batch, oldest first, without peak tables.
 
 ### `measurement_list_batch_quantitations`
 
@@ -601,6 +612,10 @@ Append a corrected or updated reported attempt snapshot with an explanation and 
 ### `measurement_run_chromatogram_batch`
 
 Run at most two pending items with shared bounded R capacity and atomic result retention; replaying the same request key never executes more items.
+
+### `measurement_save_batch_correspondence`
+
+Match caller-supplied peaks and save an assignment revision with the batch. Each run_id must name one unique injection in the frozen manifest. A correction needs the current correspondence ID, a new assignment_revision and a reason.
 
 ### `measurement_save_batch_quantitation`
 

@@ -14,6 +14,7 @@ def capture_document(
 ) -> dict[str, Any]:
     """Read one owner/revision-consistent snapshot; caller serializes and validates it."""
     from . import batch_snapshot as codec
+    from .correspondence_store import capture_correspondences
     from .import_origins import get_import_origin
     from .quantitation_store import capture_quantitations
 
@@ -263,11 +264,21 @@ def capture_document(
             )
             for record in capture_quantitations(con, owner, batch_id)
         ]
-        # Batches without stored quantitations keep the format that older versions read.
+        # Use the oldest format that can carry every stored revision.
         if quantitations:
             document["schema_version"] = codec.QUANTITATION_SCHEMA_VERSION
             document["quantitations"] = quantitations
             document["availability"]["calibration_revisions"] = "included"
+        matches = capture_correspondences(con, owner, batch_id)
+        if matches:
+            document["schema_version"] = codec.CORRESPONDENCE_SCHEMA_VERSION
+            document["availability"]["component_correspondences"] = "included"
+            document["correspondences"] = [
+                account(
+                    record if mode == "self_contained" else record | {"spec": None, "result": None}
+                )
+                for record in matches
+            ]
         return document
 
 

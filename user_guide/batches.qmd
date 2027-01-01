@@ -51,6 +51,10 @@ The second command exports the saved result as an HTML report, CSV tables of the
 
 To keep a result in the store, use [`measurement_save_batch_quantitation`](../reference/mcp/measurement_save_batch_quantitation.qmd). It repeats the calculation and stores the result with its calibration. To correct a standard later, save again and name the result you're replacing and the reason. Earlier revisions stay readable through [`measurement_get_batch_quantitation`](../reference/mcp/measurement_get_batch_quantitation.qmd).
 
+## Save peak matches
+
+Use [`measurement_save_batch_correspondence`](../reference/mcp/measurement_save_batch_correspondence.qmd) to match caller-supplied peaks and keep the evidence with the batch. Each run ID must name a unique injection. The [peak matching example](https://github.com/JamesHWade/measure-service/blob/main/docs/peak-correspondence.md) reopens an ambiguous assignment after a correction and import into a fresh store.
+
 ## Portable batch snapshots and new-store import
 
 Export a quiescent batch at an exact revision with [`measurement_export_chromatogram_batch`](../reference/mcp/measurement_export_chromatogram_batch.qmd), choosing explicitly between:
@@ -58,7 +62,7 @@ Export a quiescent batch at an exact revision with [`measurement_export_chromato
 - **Metadata-reference mode** (compact references and digests), or
 - **Self-contained source-asset mode** (bundles the retained source inputs alongside historical analysis outputs).
 
-Page the immutable export bytes via [`measurement_read_chromatogram_batch_export`](../reference/mcp/measurement_read_chromatogram_batch_export.qmd) (base64 byte pages keyed by `snapshot_sha256`). Importing a snapshot into a new local store creates new local dataset IDs, preserves historical analysis copies and stored quantitation revisions, and stages a fresh pending batch. Inspect the import mapping with [`measurement_get_analytical_import`](../reference/mcp/measurement_get_analytical_import.qmd).
+Page the immutable export bytes via [`measurement_read_chromatogram_batch_export`](../reference/mcp/measurement_read_chromatogram_batch_export.qmd) (base64 byte pages keyed by `snapshot_sha256`). Importing a snapshot into a new local store creates new local dataset IDs, preserves historical analyses, quantitations and peak assignment revisions, and stages a fresh pending batch. Inspect the import mapping with [`measurement_get_analytical_import`](../reference/mcp/measurement_get_analytical_import.qmd).
 
 ::: {.callout-note title="Import is not fresh execution"}
 Importing a batch snapshot preserves historical evidence and provenance without executing new numerical calculations or importing historical execution authority.

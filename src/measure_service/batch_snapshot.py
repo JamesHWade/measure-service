@@ -39,9 +39,13 @@ from .storage import canonical, sha256
 
 SNAPSHOT_PROFILE = "measure-chromatogram-batch-snapshot/1"
 SNAPSHOT_SCHEMA_VERSION = "1.0"
-# Version 1.1 is 1.0 plus the batch's stored quantitations. A batch without any
-# is still written as 1.0.
 QUANTITATION_SCHEMA_VERSION = "1.1"
+CORRESPONDENCE_SCHEMA_VERSION = "1.2"
+SUPPORTED_VERSIONS = (
+    SNAPSHOT_SCHEMA_VERSION,
+    QUANTITATION_SCHEMA_VERSION,
+    CORRESPONDENCE_SCHEMA_VERSION,
+)
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = MAX_SNAPSHOT_BYTES + 256 * 1024
 MAX_JSON_DEPTH = 64
@@ -268,12 +272,24 @@ QUANTITATION_FIELDS = {
     "result",
     "result_sha256",
 }
-_QUANTITATION_ORIGIN_FIELDS = {
-    "import_id",
-    "snapshot_sha256",
-    "source_batch_id",
-    "source_quantitation_id",
-    "imported_at",
+_CORRESPONDENCE_FIELDS = {
+    "profile",
+    "correspondence_id",
+    "batch_id",
+    "manifest_sha256",
+    "method",
+    "runs",
+    "revision",
+    "assignment_revision",
+    "supersedes_correspondence_id",
+    "revision_sha256",
+    "reason",
+    "created_at",
+    "input_sha256",
+    "evidence_sha256",
+    "spec",
+    "result",
+    "import_origin",
 }
 _PROVENANCE_FIELDS = {
     "input_sha256",
@@ -1802,17 +1818,19 @@ def _validate_success_bindings(
             _fail("non-completed item has a successful attempt")
 
 
-def _validate_quantitation_origin(origin: Any, datasets: dict[str, dict[str, Any]]) -> None:
-    _exact(origin, _QUANTITATION_ORIGIN_FIELDS, "quantitation import origin")
-    for key in ("import_id", "source_batch_id", "source_quantitation_id"):
-        _identifier(origin[key], f"quantitation import origin {key}")
-    _sha(origin["snapshot_sha256"], "quantitation import origin snapshot_sha256")
-    _timestamp(origin["imported_at"], "quantitation import origin imported_at")
+def _validate_result_origin(origin: Any, datasets: dict[str, dict[str, Any]], kind: str) -> None:
+    source_key = f"source_{kind}_id"
+    fields = {"import_id", "snapshot_sha256", "source_batch_id", source_key, "imported_at"}
+    _exact(origin, fields, f"{kind} import origin")
+    for key in ("import_id", "source_batch_id", source_key):
+        _identifier(origin[key], f"{kind} import origin {key}")
+    _sha(origin["snapshot_sha256"], f"{kind} import origin snapshot_sha256")
+    _timestamp(origin["imported_at"], f"{kind} import origin imported_at")
     shared = ("import_id", "snapshot_sha256", "source_batch_id", "imported_at")
     for dataset in datasets.values():
         imported = dataset["import_origin"]
         if imported is None or any(imported[key] != origin[key] for key in shared):
-            _fail("quantitation import origin is not bound to its batch import")
+            _fail(f"{kind} import origin is not bound to its batch import")
 
 
 def _validate_quantitation_result(
@@ -1887,7 +1905,7 @@ def _validate_quantitations(
         _timestamp(entry["created_at"], "quantitation created_at")
         _sha(entry["result_sha256"], "quantitation result_sha256")
         if entry["import_origin"] is not None:
-            _validate_quantitation_origin(entry["import_origin"], datasets)
+            _validate_result_origin(entry["import_origin"], datasets, "quantitation")
         if mode == "self_contained":
             _validate_quantitation_result(entry, batch, items)
         elif entry["result"] is not None:
@@ -1907,16 +1925,68 @@ def _validate_quantitations(
                 _fail("quantitation revision does not follow the one before it")
 
 
+def _validate_correspondences(entries, mode, batch, datasets):
+    from . import correspondence_store as store
+
+    if type(entries) is not list or not 1 <= len(entries) <= store.MAX_REVISIONS:
+        _fail("Snapshot correspondences exceed their bound")
+    ids, labels, sources = set(), set(), set()
+    previous = None
+    for revision, entry in enumerate(entries, 1):
+        _exact(entry, _CORRESPONDENCE_FIELDS, "correspondence")
+        _bounded_json(
+            {k: v for k, v in entry.items() if k not in ("import_origin", "revision_sha256")},
+            "correspondence",
+            store.MAX_BYTES,
+        )
+        identifier = _identifier(entry["correspondence_id"], "correspondence_id")
+        label = _identifier(entry["assignment_revision"], "assignment_revision")
+        if identifier in ids or label in labels:
+            _fail("Correspondence IDs and assignment revisions must be unique")
+        ids.add(identifier)
+        labels.add(label)
+        if (
+            _integer(entry["revision"], "correspondence revision") != revision
+            or entry["supersedes_correspondence_id"] != previous
+        ):
+            _fail("Correspondence revisions must form one complete ordered history")
+        if previous is not None:
+            _char_text(entry["reason"], "correction reason", maximum=store.MAX_REASON)
+        elif entry["reason"] is not None:
+            _fail("A first correspondence cannot give a correction reason")
+        previous = identifier
+        _timestamp(entry["created_at"], "correspondence created_at")
+        _sha(entry["input_sha256"], "correspondence input_sha256")
+        _sha(entry["evidence_sha256"], "correspondence evidence_sha256")
+        if entry["import_origin"] is not None:
+            origin = entry["import_origin"]
+            _validate_result_origin(origin, datasets, "correspondence")
+            if origin["source_correspondence_id"] in sources or len(sources) != revision - 1:
+                _fail("Imported correspondences must be a unique prefix of the history")
+            sources.add(origin["source_correspondence_id"])
+        store.validate_content(entry, batch, references=mode == "references")
+        if entry["revision_sha256"] != store.revision_digest(entry):
+            _fail("Correspondence revision digest does not match its history and batch")
+
+
 def validate_snapshot(document: dict[str, Any]) -> None:
     """Validate a complete portable snapshot document without I/O."""
     if type(document) is not dict:
         _fail("snapshot must be a JSON object")
     _strict_tree(document)
-    quantified = document.get("schema_version") == QUANTITATION_SCHEMA_VERSION
-    _exact(document, _TOP_FIELDS | ({"quantitations"} if quantified else set()), "snapshot")
-    if document["profile"] != SNAPSHOT_PROFILE or (
-        not quantified and document["schema_version"] != SNAPSHOT_SCHEMA_VERSION
-    ):
+    version = document.get("schema_version")
+    matched = version == CORRESPONDENCE_SCHEMA_VERSION
+    quantified = version == QUANTITATION_SCHEMA_VERSION or (matched and "quantitations" in document)
+    fields = _TOP_FIELDS.copy()
+    availability = AVAILABILITY.copy()
+    if quantified:
+        fields.add("quantitations")
+        availability["calibration_revisions"] = "included"
+    if matched:
+        fields.add("correspondences")
+        availability["component_correspondences"] = "included"
+    _exact(document, fields, "snapshot")
+    if document["profile"] != SNAPSHOT_PROFILE or version not in SUPPORTED_VERSIONS:
         _fail("unsupported snapshot profile or schema version")
     mode = document["mode"]
     if mode not in _MODES:
@@ -1981,9 +2051,9 @@ def validate_snapshot(document: dict[str, Any]) -> None:
     _validate_success_bindings(items, attempts_by_ordinal, analyses)
     if quantified:
         _validate_quantitations(document["quantitations"], mode, batch, items, datasets)
-    if document["availability"] != AVAILABILITY | (
-        {"calibration_revisions": "included"} if quantified else {}
-    ):
+    if matched:
+        _validate_correspondences(document["correspondences"], mode, batch, datasets)
+    if document["availability"] != availability:
         _fail("snapshot availability declarations are unsupported")
     if batch["counts"]["running"] != 0:
         _fail("snapshot cannot contain running items")
