@@ -28,7 +28,8 @@ baseline. To apply formatting, use `ruff format .` and `air format .`; use
 `ruff check . --fix` for supported Python fixes and review the diff.
 
 For R-backed numerical integration, install the R packages described in the
-[quickstart](docs/quickstart.md), then run:
+[quickstart](https://github.com/JamesHWade/measure-service/blob/main/docs/quickstart.md),
+then run:
 
 ```sh
 MEASURE_MCP_TEST_R="$(command -v R)" .venv/bin/python -m pytest -q
@@ -56,8 +57,9 @@ Mark any test that needs RDKit, SciPy or PyTorch with `nmr_backend`; a default
 test fails if one is missing. CI runs these commands on every pull request and
 push to `main`. The neural tests use small synthetic checkpoints on the CPU.
 Accuracy with the published NMRNet weights is a separate check that CI does not
-run. The [NMR guide](docs/nmr-verification.md) covers the download and the
-benchmark commands.
+run. The
+[NMR guide](https://github.com/JamesHWade/measure-service/blob/main/docs/nmr-verification.md)
+covers the download and the benchmark commands.
 
 ## Check the distribution
 
@@ -93,15 +95,17 @@ examples, then state assumptions that affect interpretation.
 - Use synthetic/public examples. Do not include private client names, repository
   links, sample records, credentials or internal deployment details.
 - Change the relevant contract and example in the same PR as behavior changes.
-  Regenerate [the tool reference](docs/tools.md) from registered schemas.
+  Regenerate
+  [the tool reference](https://github.com/JamesHWade/measure-service/blob/main/docs/tools.md)
+  from registered schemas.
 - State exactly what a check covers. A local HTTP identity simulation does not
   validate a real proxy, and a synthetic chromatogram does not qualify an
   instrument workflow.
 
-Keep links relative, except from a page in `user_guide/` or `index.qmd` to a guide
-in `docs/`. The site does not publish that folder, so use the file's GitHub URL on
-`main`. `scripts/check_docs.py` checks both kinds of link and the JSON examples. The
-reference check detects catalog drift. Executable examples are exercised over
+Keep links relative, except from a site page to a guide in `docs/`. Site pages are
+this file, `index.qmd` and everything in `user_guide/`. The site does not publish
+`docs/`, so use the file's GitHub URL on `main`. `scripts/check_docs.py` checks both
+kinds of link and the JSON examples. The reference check detects catalog drift. Executable examples are exercised over
 MCP in tests. These checks supplement review; they do not judge scientific
 claims or prose quality.
 

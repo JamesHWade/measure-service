@@ -21,6 +21,7 @@ def check() -> None:
     root = Path(__file__).resolve().parents[1]
     documents = [root / "README.md", root / "CONTRIBUTING.md", root / "AGENTS.md"]
     index_qmd = root / "index.qmd"
+    site_pages = {index_qmd, root / "CONTRIBUTING.md"}
     if index_qmd.is_file():
         documents.append(index_qmd)
     documents.extend(sorted((root / "docs").glob("*.md")))
@@ -54,7 +55,7 @@ def check() -> None:
                 target = (document.parent / unquote(url.path)).resolve()
             if not target.is_file():
                 raise SystemExit(f"Broken link in {document.relative_to(root)}: {destination}")
-            published = document == index_qmd or document.parent == user_guide
+            published = document in site_pages or document.parent == user_guide
             if published and target.is_relative_to(root / "docs"):
                 raise SystemExit(
                     f"Broken link in {document.relative_to(root)}: {destination}. "

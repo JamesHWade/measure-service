@@ -46,11 +46,12 @@ Build both the source archive and wheel, install the wheel into a fresh virtual 
 With [Quarto](https://quarto.org/) and `.[docs]` installed:
 
 ```sh
-.venv/bin/great-docs build
+MEASURE_MCP_TOOL_GROUPS=all .venv/bin/great-docs build
+.venv/bin/python scripts/check_site.py
 .venv/bin/great-docs preview
 ```
 
-Regenerate [`docs/tools.md`](https://github.com/JamesHWade/measure-service/blob/main/docs/tools.md) with `python scripts/render_reference.py --write` whenever MCP tool definitions change. The Great Docs MCP Reference pages introspect every tool automatically from `measure_service.server:mcp` at build time.
+Regenerate [`docs/tools.md`](https://github.com/JamesHWade/measure-service/blob/main/docs/tools.md) with `python scripts/render_reference.py --write` whenever MCP tool definitions change. Great Docs builds the MCP Reference pages from the running server, so turn on every tool group. `scripts/check_site.py` fails if a tool has no page.
 
 ## Documentation standard
 

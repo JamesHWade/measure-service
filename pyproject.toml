@@ -33,7 +33,8 @@ nmr-neural = [
   "torch>=2.1",
 ]
 docs = [
-  "great-docs>=0.17.0",
+  # 0.18 needs mcp 2. With the mcp version pinned above, it skips every tool page.
+  "great-docs>=0.17.0,<0.18",
 ]
 
 [project.scripts]
