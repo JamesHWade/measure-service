@@ -37,7 +37,13 @@ jobs:
         run: python -m pip install '.[docs]'
 
       - name: Build Great Docs site
+        env:
+          MEASURE_MCP_TOOL_GROUPS: all
         run: great-docs build
+
+      # Great Docs can skip the tool pages with only a warning.
+      - name: Check that every tool has a page
+        run: python scripts/check_site.py
 
       - name: Upload Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
